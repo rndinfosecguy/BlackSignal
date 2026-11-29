@@ -17,7 +17,8 @@ import uvicorn
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, clear_all_data, DB_PATH, count_pastes, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
-    save_triage_suggestion, find_suggestion_by_hash, get_triage_suggestion, delete_triage_suggestion
+    save_triage_suggestion, find_suggestion_by_hash, get_triage_suggestion, delete_triage_suggestion, \
+    rebuild_content_groups
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval
 import llm
 import reports
@@ -210,6 +211,7 @@ async def lifespan(app: FastAPI):
                     logger.info("Metadata backfill: %d pastes processed", total)
                 time.sleep(0.05)
             if total:
+                rebuild_content_groups()
                 logger.info("Metadata backfill complete: %d pastes", total)
         except Exception:
             logger.exception("Metadata backfill failed (non-fatal)")
@@ -412,7 +414,7 @@ def api_search(
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
-    sort: str = Query(None, description="Sort order: 'priority' or default newest"),
+    sort: str = Query(None, description="Sort order: 'priority', 'duplicates', or default newest"),
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     group_by: str = Query(None, description="Group results by column (source, content_type)"),

@@ -6,6 +6,24 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.21.0] - 2026-11-29
+
+### Added
+- **Most duplicates** sort in the toolbar Sort menu (`sort=duplicates`). It orders pastes
+  by the size of their identical-content group, while the card badge stays capped at
+  `100+`.
+
+### Changed
+- Duplicate group sizes are precomputed in a `content_groups` table, maintained on
+  upsert/delete and rebuilt at startup, after metadata backfill and after indexing. The
+  sort pages ids from an index and fetches only one page of rows, cutting the live 8.3k
+  query from seconds to milliseconds.
+- The LLM triage confirmation/loading modal now uses the app red accent instead of cyan.
+- README feature list restored the duplicate-handling and priority-queue entries and
+  lists the new sort; `API.md` documents `sort=duplicates`.
+
+---
+
 ## [1.20.0] - 2026-11-29
 
 ### Added

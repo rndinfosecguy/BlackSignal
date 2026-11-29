@@ -10,7 +10,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from indexer import walk_pastes, detect_content_type
 from database import (upsert_paste, get_indexed_ids, get_indexed_mtimes,
                       delete_paste, get_conn, get_stats, get_sources,
-                      get_content_types, get_secret_types, search_pastes)
+                      get_content_types, get_secret_types, search_pastes,
+                      rebuild_content_groups)
 from detector import scan_content
 
 logger = logging.getLogger("blacksignal")
@@ -323,6 +324,11 @@ def index_all_pastes(scan_limit=None, incremental=False):
         _last_reindex_result["duration_seconds"] = round(time.monotonic() - started, 1)
         _last_reindex_result.pop("last_error", None)
         _last_reindex_result.pop("last_error_at", None)
+
+        try:
+            rebuild_content_groups()
+        except Exception:
+            logger.exception("Content group rebuild failed (non-fatal)")
 
         _warm_os_cache()
 

@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.20.0-brightgreen)
+![Version](https://img.shields.io/badge/version-1.21.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.20.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.21.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -33,6 +33,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Personal data detection** - identifies exposed personally identifiable information: `personal_email`, `ssn` (US Social Security Numbers), `passport` (passport numbers), `btc_address` (Bitcoin wallet addresses), `eth_address` (Ethereum wallet addresses), `name_dob` (name + date of birth on the same line)
 - **Detailed paste view** - detected secrets are shown at the top. Whole paste with inline highlighting can be expanded.
 - **Triage workflow** - mark each paste as `New`, `Reviewed`, `False positive` or `Escalated`, with a note and the reviewer recorded. Filter and count by triage state, and the selection survives re-indexing (only a full purge clears it).
+- **Duplicate handling** - identical pastes are grouped by content hash. A decision can be applied to every copy, and newly indexed copies inherit the most recent decision automatically.
 - **Syntax highlighting** - highlight.js for different coding languages
 - **Dashboard** - overview tab showing technical and personal detection rates, triage progress (including a reviewed percentage), source/type distributions, and per-type breakdowns
 - **Comprehensive reindex** - optional full-content scan mode (bypasses size limits) for deep inspection of large files

@@ -116,6 +116,37 @@ def _adjust_type_counts(conn, types, delta: int) -> None:
         )
 
 
+def _adjust_group_count(conn, content_hash: Optional[str], delta: int) -> None:
+    if not content_hash:
+        return
+    conn.execute(
+        "INSERT INTO content_groups (content_hash, count) VALUES (?, ?) "
+        "ON CONFLICT(content_hash) DO UPDATE SET count = count + ?",
+        (content_hash, delta, delta),
+    )
+    conn.execute(
+        "DELETE FROM content_groups WHERE content_hash = ? AND count <= 0",
+        (content_hash,),
+    )
+
+
+def _rebuild_content_groups(conn) -> None:
+    conn.execute("DELETE FROM content_groups")
+    conn.execute("""
+        INSERT INTO content_groups (content_hash, count)
+        SELECT content_hash, COUNT(*)
+        FROM paste_meta
+        WHERE content_hash IS NOT NULL AND content_hash != ''
+        GROUP BY content_hash
+    """)
+    conn.commit()
+
+
+def rebuild_content_groups() -> None:
+    """Rebuild the duplicate-group counts (safe, idempotent)."""
+    _rebuild_content_groups(get_conn())
+
+
 def init_db():
     conn = get_conn()
     conn.execute("PRAGMA journal_mode=WAL")
@@ -168,6 +199,13 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_meta_hash ON paste_meta(content_hash);
         CREATE INDEX IF NOT EXISTS idx_meta_priority ON paste_meta(priority DESC);
         CREATE INDEX IF NOT EXISTS idx_meta_stale ON paste_meta(paste_id) WHERE triage_stale = 1;
+
+        CREATE TABLE IF NOT EXISTS content_groups (
+            content_hash TEXT PRIMARY KEY,
+            count        INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_groups_count ON content_groups(count DESC);
 
         CREATE TABLE IF NOT EXISTS triage_suggestions (
             paste_id       TEXT PRIMARY KEY,
@@ -279,6 +317,15 @@ def init_db():
                     counts.items(),
                 )
             conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    # Duplicate group counts are maintained incrementally; rebuild once when the
+    # table is empty (new install/upgrade) and metadata already exists.
+    try:
+        empty_groups = conn.execute("SELECT COUNT(*) FROM content_groups").fetchone()[0] == 0
+        if empty_groups and conn.execute("SELECT 1 FROM paste_meta LIMIT 1").fetchone():
+            _rebuild_content_groups(conn)
     except sqlite3.OperationalError:
         pass
 
@@ -400,6 +447,11 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
         (paste_id, new_hash),
     )
 
+    if old_hash != new_hash:
+        if old_hash:
+            _adjust_group_count(conn, old_hash, -1)
+        _adjust_group_count(conn, new_hash, +1)
+
     if old_types != new_types:
         _adjust_type_counts(conn, old_types - new_types, -1)
         _adjust_type_counts(conn, new_types - old_types, +1)
@@ -443,12 +495,17 @@ def delete_paste(paste_id, commit=True):
     row = conn.execute(
         "SELECT secret_types FROM pastes WHERE id = ?", (paste_id,)
     ).fetchone()
+    meta = conn.execute(
+        "SELECT content_hash FROM paste_meta WHERE paste_id = ?", (paste_id,)
+    ).fetchone()
     conn.execute("DELETE FROM pastes WHERE id = ?", (paste_id,))
     conn.execute("DELETE FROM pastes_fts WHERE id = ?", (paste_id,))
     conn.execute("DELETE FROM paste_meta WHERE paste_id = ?", (paste_id,))
     conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
     if row:
         _adjust_type_counts(conn, _split_types(row["secret_types"]), -1)
+    if meta:
+        _adjust_group_count(conn, meta["content_hash"], -1)
     if commit:
         conn.commit()
 
@@ -538,8 +595,7 @@ def search_pastes(query=None, source=None, content_type=None,
     count_sql = f"SELECT COUNT(*) FROM pastes p WHERE {where}"
     total = _execute(conn, count_sql, params).fetchone()[0]
 
-    order_sql = "m.priority DESC, p.first_seen DESC" if sort == "priority" else "p.first_seen DESC"
-    data_sql = f"""
+    select_columns = """
         SELECT p.id, p.filename, p.source, p.content_type, p.size,
                p.has_passwords, p.has_secrets, p.secret_types,
                p.first_seen, p.modified_at,
@@ -551,14 +607,48 @@ def search_pastes(query=None, source=None, content_type=None,
                    WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
                    LIMIT 100)) AS duplicate_count,
                CASE WHEN p.snippet = '' THEN substr(p.content, 1, 200) ELSE p.snippet END as snippet
-        FROM pastes p
-        LEFT JOIN paste_meta m ON m.paste_id = p.id
-        LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
-        WHERE {where}
-        ORDER BY {order_sql}
-        LIMIT ? OFFSET ?
     """
-    rows = _execute(conn, data_sql, params + [per_page, offset]).fetchall()
+
+    if sort == "duplicates":
+        # Page the ids from the precomputed group sizes first. This keeps the
+        # expensive row fetch and duplicate counts limited to one page, and lets
+        # SQLite walk idx_groups_count instead of sorting the whole table.
+        id_sql = f"""
+            SELECT p.id
+            FROM content_groups g INDEXED BY idx_groups_count
+            JOIN paste_meta m ON m.content_hash = g.content_hash
+            JOIN pastes p ON p.id = m.paste_id
+            WHERE {where}
+            ORDER BY g.count DESC
+            LIMIT ? OFFSET ?
+        """
+        ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
+        if not ids:
+            rows = []
+        else:
+            placeholders = ",".join("?" for _ in ids)
+            data_sql = f"""
+                {select_columns}
+                FROM pastes p
+                LEFT JOIN paste_meta m ON m.paste_id = p.id
+                LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
+                WHERE p.id IN ({placeholders})
+            """
+            fetched = _execute(conn, data_sql, ids).fetchall()
+            by_id = {row["id"]: row for row in fetched}
+            rows = [by_id[i] for i in ids if i in by_id]
+    else:
+        order_sql = "m.priority DESC, p.first_seen DESC" if sort == "priority" else "p.first_seen DESC"
+        data_sql = f"""
+            {select_columns}
+            FROM pastes p
+            LEFT JOIN paste_meta m ON m.paste_id = p.id
+            LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
+            WHERE {where}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+        """
+        rows = _execute(conn, data_sql, params + [per_page, offset]).fetchall()
 
     results = []
     for row in rows:
@@ -951,6 +1041,7 @@ def clear_all_data():
     conn.execute("DROP TABLE IF EXISTS secret_type_counts")
     conn.execute("DROP TABLE IF EXISTS paste_meta")
     conn.execute("DROP TABLE IF EXISTS triage_suggestions")
+    conn.execute("DROP TABLE IF EXISTS content_groups")
     conn.commit()
     conn.execute("PRAGMA synchronous=NORMAL")
     try:
@@ -993,10 +1084,13 @@ def backfill_meta(batch: int = 200) -> int:
     if not rows:
         return 0
     for r in rows:
-        conn.execute("""
+        h = content_hash(r["content"])
+        cur = conn.execute("""
             INSERT OR IGNORE INTO paste_meta (paste_id, content_hash, priority, triage_stale)
             VALUES (?, ?, ?, 0)
-        """, (r["id"], content_hash(r["content"]),
+        """, (r["id"], h,
               compute_priority(r["secret_types"], r["has_passwords"])))
+        if cur.rowcount:
+            _adjust_group_count(conn, h, 1)
     conn.commit()
     return len(rows)

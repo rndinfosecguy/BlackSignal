@@ -668,12 +668,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   />
                   <MenuButton
                     label="Sort"
-                    value={sortBy === 'priority' ? 'Priority' : 'Newest'}
+                    value={sortBy === 'priority' ? 'Priority' : sortBy === 'duplicates' ? 'Most duplicates' : 'Newest'}
                     icon={Icons.sort}
                     align="left"
                     items={[
-                      { key: 'newest', label: 'Newest', active: sortBy !== 'priority', onClick: () => handleSortChange('') },
+                      { key: 'newest', label: 'Newest', active: sortBy !== 'priority' && sortBy !== 'duplicates', onClick: () => handleSortChange('') },
                       { key: 'priority', label: 'Priority', active: sortBy === 'priority', onClick: () => handleSortChange('priority') },
+                      { key: 'duplicates', label: 'Most duplicates', active: sortBy === 'duplicates', onClick: () => handleSortChange('duplicates') },
                     ]}
                   />
                   <button onClick={toggleNeedsTriage}
@@ -962,7 +963,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
           <div onClick={e => e.stopPropagation()}
             className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
-            <div className="text-sm font-medium mb-3" style={{ color: '#00e5ff' }}>Run LLM triage?</div>
+            <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Run LLM triage?</div>
             <div className="text-xs text-[#555555] mb-5 leading-relaxed">
               The LLM will suggest a triage decision for up to{' '}
               {Math.min(stats?.total ?? 100, 100).toLocaleString()} pastes matching the current filters.
@@ -974,7 +975,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 Cancel
               </button>
               <button onClick={handleStartTriage}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#00e5ff] text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-md border border-[#ff004d] text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
                 Start
               </button>
             </div>
@@ -1033,7 +1034,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
             <div className="flex-1 overflow-y-auto px-4 pb-4">
               {(triageStarting || triageRunning) && (
                 <div className="py-8 text-center">
-                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-[#00e5ff] border-r-[#00e5ff]/60 animate-spin mb-3" />
+                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-[#ff004d] border-r-[#ff004d]/60 animate-spin mb-3" />
                   <div className="text-sm text-[#555555] mb-2">
                     {triageStarting || triageProgress?.phase !== 'analyzing'
                       ? 'Preparing triage run...'
@@ -1046,7 +1047,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   )}
                   {triageProgress && triageProgress.total > 0 && (
                     <div className="w-64 h-1.5 bg-[#1a1a1a] rounded-full overflow-hidden mt-3 mx-auto">
-                      <div className="h-full bg-[#00e5ff] rounded-full transition-all duration-500"
+                      <div className="h-full bg-[#ff004d] rounded-full transition-all duration-500"
                         style={{ width: `${Math.round(triageProgress.current / triageProgress.total * 100)}%` }} />
                     </div>
                   )}
@@ -1085,7 +1086,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     Open a paste to review, accept or dismiss its suggestion.
                   </div>
                   <button onClick={() => setShowTriageModal(false)}
-                    className="mt-5 text-xs px-4 py-1.5 rounded-md border border-[#00e5ff]/40 text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all cursor-pointer">
+                    className="mt-5 text-xs px-4 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
                     Close
                   </button>
                 </div>
