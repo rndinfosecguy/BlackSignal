@@ -316,6 +316,28 @@ function MainApp({ username, onLogout }: MainAppProps) {
     applyAll({ stale: next })
   }, [applyAll, staleOnly])
 
+  const hasActiveFilters = Boolean(
+    query || activeSources.length || activeTypes.length || activeSecretTypes.length ||
+    activeTriageStatuses.length || staleOnly || hasSecrets || dateFrom || dateTo
+  )
+
+  const handleClearAllFilters = useCallback(() => {
+    setQuery('')
+    setActiveSources([])
+    setActiveTypes([])
+    setActiveSecretTypes([])
+    setActiveTriageStatuses([])
+    setStaleOnly(false)
+    setHasSecrets(false)
+    setDateFrom('')
+    setDateTo('')
+    applyAll({
+      q: '', sources: [], types: [], secretTypes: [],
+      triageStatuses: [], stale: false, hasSecrets: false,
+      dateFrom: '', dateTo: '',
+    })
+  }, [applyAll])
+
   const handleSortChange = useCallback((next: string) => {
     setSortBy(next)
     applyAll({ sort: next })
@@ -643,6 +665,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 onSecretTypesBatch={handleSecretTypesBatch}
                 onTriageChange={handleTriageChange}
                 onStaleToggle={handleStaleToggle}
+                canClear={hasActiveFilters}
+                onClearAll={handleClearAllFilters}
                 onFiltersBatch={handleFiltersBatch}
                 onSecretTypeClear={handleSecretTypeClear}
                 onHasSecretsToggle={handleHasSecretsToggle}

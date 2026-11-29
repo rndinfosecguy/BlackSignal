@@ -6,6 +6,27 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.22.0] - 2026-11-29
+
+### Added
+- **Clear all filters** in the filter row. It resets the search term and every filter
+  (source, type, secret type, triage, stale, date) while keeping Group and Sort.
+- **Disk space indicator** in the Config tab: free bytes/percent and inodes for the
+  data volume and the container temp directory, with warnings at low levels.
+
+### Changed
+- **Faster filtering.** Secret-type filters now use a normalized
+  `paste_secret_types(paste_id, type)` table instead of four `LIKE` patterns per type.
+  List, count, stats, export, grouped view and filtered facets share the same condition
+  builder, so the improvement applies everywhere, with identical exact-token semantics.
+  List queries also fetch a page of ids first and only then load the full rows and
+  duplicate counts, so FTS and priority sorts no longer sort complete row payloads.
+- The **All N copies** action in the apply-to-identical dialog now uses the app red
+  accent instead of cyan.
+- README now documents recommended hardware tiers and what affects performance most.
+
+---
+
 ## [1.21.0] - 2026-11-29
 
 ### Added

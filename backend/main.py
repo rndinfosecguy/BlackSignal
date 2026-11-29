@@ -2,7 +2,9 @@ import os
 import csv
 import io
 import logging
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -1287,6 +1289,25 @@ def _get_file_count(path: str) -> int:
     return count
 
 
+def _filesystem_stats(path: str) -> dict:
+    """Total/free bytes and inodes for the filesystem containing ``path``."""
+    try:
+        usage = shutil.disk_usage(path)
+        st = os.statvfs(path)
+    except OSError:
+        return {}
+    total = usage.total
+    free = usage.free
+    return {
+        "total_bytes": total,
+        "free_bytes": free,
+        "used_bytes": usage.used,
+        "free_percent": round((free / total) * 100, 1) if total else 0.0,
+        "inodes_total": st.f_files,
+        "inodes_free": st.f_ffree,
+    }
+
+
 @app.get("/api/db-stats")
 def api_db_stats():
     from database import get_conn
@@ -1311,12 +1332,18 @@ def api_db_stats():
         logger.exception("Failed to count indexable files")
         indexable_count = 0
 
+    data_dir = os.path.dirname(os.path.abspath(DB_PATH)) if DB_PATH and DB_PATH != ":memory:" else os.getcwd()
+    data_disk = _filesystem_stats(data_dir)
+    temp_disk = _filesystem_stats(tempfile.gettempdir())
+
     return {
         "db_size_bytes": db_size,
         "paste_count": paste_count,
         "raw_pastes_size_bytes": raw_size,
         "raw_files_total": raw_count,
         "indexable_files_count": indexable_count,
+        "data_disk": data_disk,
+        "temp_disk": temp_disk,
     }
 
 

@@ -18,6 +18,8 @@ interface Props {
   onSecretTypesBatch: (st: string[]) => void
   onTriageChange: (t: string[]) => void
   onStaleToggle: () => void
+  canClear: boolean
+  onClearAll: () => void
   onFiltersBatch: (filters: { sources?: string[]; types?: string[]; secretTypes?: string[]; triageStatuses?: string[]; stale?: boolean; hasSecrets?: boolean; dateFrom?: string; dateTo?: string }) => void
   onSecretTypeClear: () => void
   onHasSecretsToggle: () => void
@@ -59,7 +61,7 @@ const Pill = ({ label, dotColor, onRemove, onClick }: {
   </div>
 )
 
-export default function FilterChips({ sources, types, secretTypes, activeSources, activeTypes, activeSecretTypes, activeTriageStatuses, stale, hasSecrets, dateFrom, dateTo, onSourcesChange, onTypesChange, onSecretTypeToggle, onSecretTypesBatch, onTriageChange, onStaleToggle, onSecretTypeClear, onHasSecretsToggle, onDateFromChange, onDateToChange, onFiltersBatch }: Props) {
+export default function FilterChips({ sources, types, secretTypes, activeSources, activeTypes, activeSecretTypes, activeTriageStatuses, stale, hasSecrets, dateFrom, dateTo, onSourcesChange, onTypesChange, onSecretTypeToggle, onSecretTypesBatch, onTriageChange, onStaleToggle, canClear, onClearAll, onSecretTypeClear, onHasSecretsToggle, onDateFromChange, onDateToChange, onFiltersBatch }: Props) {
   const topTypes = useMemo(() => types.slice(0, 12), [types])
 
   const [showOverlay, setShowOverlay] = useState(false)
@@ -163,6 +165,12 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
           className={`text-xs px-2.5 py-1 rounded-md border transition-all cursor-pointer ${showOverlay ? ACTIVE : INACTIVE}`}>
           + Add filter
         </button>
+        {canClear && (
+          <button onClick={onClearAll}
+            className="text-xs px-2.5 py-1 rounded-md border border-[#222222] text-[#555555] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+            Clear all
+          </button>
+        )}
       </div>
 
       {showOverlay && (

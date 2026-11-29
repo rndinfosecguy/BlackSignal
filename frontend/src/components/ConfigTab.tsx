@@ -7,6 +7,67 @@ interface DbStats {
   raw_pastes_size_bytes: number
   raw_files_total: number
   indexable_files_count: number
+  data_disk?: DiskStats
+  temp_disk?: DiskStats
+}
+
+interface DiskStats {
+  total_bytes: number
+  free_bytes: number
+  used_bytes: number
+  free_percent: number
+  inodes_total: number
+  inodes_free: number
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
+  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`
+}
+
+function DiskMeter({ label, hint, disk }: { label: string; hint: string; disk?: DiskStats }) {
+  if (!disk || !disk.total_bytes) return null
+  const usedPct = Math.min(100, Math.max(0, ((disk.total_bytes - disk.free_bytes) / disk.total_bytes) * 100))
+  const low = disk.free_percent < 5 || disk.free_bytes < 1_000_000_000
+  const warn = !low && disk.free_percent < 15
+  const color = low ? '#ff004d' : warn ? '#ffd700' : '#00ff41'
+  const inodesLow = disk.inodes_total > 0 && disk.inodes_free < 1000
+
+  return (
+    <div title={hint}>
+      <div className="flex items-baseline justify-between mb-1.5">
+        <div className="text-xs text-[#555555]">{label}</div>
+        <div className="text-[10px]" style={{ color: low || inodesLow ? '#ff004d' : warn ? '#ffd700' : '#666666' }}>
+          {disk.free_percent.toFixed(1)}% free
+        </div>
+      </div>
+      <div className="h-1.5 rounded-full bg-[#222222] overflow-hidden">
+        <div className="h-full rounded-full transition-all" style={{ width: `${usedPct}%`, backgroundColor: color }} />
+      </div>
+      <div className="mt-1.5 flex flex-wrap justify-between gap-x-3 gap-y-1 text-[11px] text-[#777777]">
+        <span>
+          <span className="text-[#c8c8c8]">{formatBytes(disk.free_bytes)}</span> free of {formatBytes(disk.total_bytes)}
+        </span>
+        {disk.inodes_total > 0 && (
+          <span className={inodesLow ? 'text-[#ff004d]' : undefined}>
+            {disk.inodes_free.toLocaleString()} inodes free
+          </span>
+        )}
+      </div>
+      {(low || inodesLow) && (
+        <div className="mt-1 text-[10px] text-[#ff004d]">
+          {low ? 'Low disk space - reindexing or writes may fail.' : 'Low inode space - creating files may fail.'}
+        </div>
+      )}
+      {warn && (
+        <div className="mt-1 text-[10px] text-[#ffd700]/80">
+          Disk space is getting low.
+        </div>
+      )}
+    </div>
+  )
 }
 
 interface IndexerInfo {
@@ -448,6 +509,14 @@ export default function ConfigTab({ onReindex }: Props) {
             <div className="text-xs text-[#ffd700]/80 mt-3"
               title="Files nested in subfolders or placed directly in raw_pastes/ are not indexed. Only files directly inside a source folder are scanned.">
               {(dbStats.raw_files_total - dbStats.indexable_files_count).toLocaleString()} file(s) won't be indexed (nested or outside source folders)
+            </div>
+          )}
+          {(dbStats.data_disk || dbStats.temp_disk) && (
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-[#222222] pt-4">
+              <DiskMeter label="Data volume" hint="Filesystem behind the database and report archive."
+                disk={dbStats.data_disk} />
+              <DiskMeter label="Container temp" hint="Filesystem used for SQLite temporary sort files."
+                disk={dbStats.temp_disk} />
             </div>
           )}
           </>

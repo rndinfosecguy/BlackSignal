@@ -709,7 +709,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                   Cancel
                 </button>
                 <button onClick={() => performSave(false, true)} disabled={triageSaving}
-                  className="rounded-md border border-[#00e5ff]/40 px-3 py-1.5 text-xs text-[#00e5ff] transition-all hover:bg-[#00e5ff]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="rounded-md border border-[#ff004d]/40 px-3 py-1.5 text-xs text-[#ff004d] transition-all hover:bg-[#ff004d]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                   All {paste?.duplicate_count && paste.duplicate_count >= 100
                     ? 'copies'
                     : `${(paste?.duplicate_count || 0) + 1} copies`}

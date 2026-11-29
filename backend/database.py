@@ -77,15 +77,11 @@ def build_filter_conditions(
             "p.id IN (SELECT paste_id FROM paste_meta WHERE triage_stale = 1)"
         )
     if secret_types:
-        st_clauses = []
-        for st in secret_types:
-            # Match exact token within comma-separated list — not substrings
-            st_clauses.append(
-                "(p.secret_types LIKE ? OR p.secret_types LIKE ?"
-                " OR p.secret_types LIKE ? OR p.secret_types LIKE ?)"
-            )
-            params.extend([f'{st},%', f'%,{st},%', f'%,{st}', st])
-        conditions.append(f"({' OR '.join(st_clauses)})")
+        placeholders = ",".join("?" for _ in secret_types)
+        conditions.append(
+            f"p.id IN (SELECT paste_id FROM paste_secret_types WHERE type IN ({placeholders}))"
+        )
+        params.extend(secret_types)
     if date_from:
         conditions.append("p.first_seen >= ?")
         params.append(date_from)
@@ -207,6 +203,14 @@ def init_db():
 
         CREATE INDEX IF NOT EXISTS idx_groups_count ON content_groups(count DESC);
 
+        CREATE TABLE IF NOT EXISTS paste_secret_types (
+            paste_id TEXT NOT NULL,
+            type     TEXT NOT NULL,
+            PRIMARY KEY (paste_id, type)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_pst_type ON paste_secret_types(type, paste_id);
+
         CREATE TABLE IF NOT EXISTS triage_suggestions (
             paste_id       TEXT PRIMARY KEY,
             content_hash   TEXT NOT NULL DEFAULT '',
@@ -308,7 +312,7 @@ def init_db():
         empty = conn.execute("SELECT COUNT(*) FROM secret_type_counts").fetchone()[0] == 0
         if empty:
             counts = {}
-            for row in conn.execute("SELECT secret_types FROM pastes WHERE secret_types != ''"):
+            for row in conn.execute("SELECT secret_types FROM pastes INDEXED BY idx_pastes_secret_types WHERE secret_types != ''"):
                 for t in _split_types(row["secret_types"]):
                     counts[t] = counts.get(t, 0) + 1
             if counts:
@@ -326,6 +330,24 @@ def init_db():
         empty_groups = conn.execute("SELECT COUNT(*) FROM content_groups").fetchone()[0] == 0
         if empty_groups and conn.execute("SELECT 1 FROM paste_meta LIMIT 1").fetchone():
             _rebuild_content_groups(conn)
+    except sqlite3.OperationalError:
+        pass
+
+    # Normalized secret-type membership for filters/facets. Built once for
+    # databases indexed before the table existed; maintained incrementally later.
+    try:
+        empty_pst = conn.execute("SELECT COUNT(*) FROM paste_secret_types").fetchone()[0] == 0
+        if empty_pst:
+            pairs = []
+            for row in conn.execute("SELECT id, secret_types FROM pastes INDEXED BY idx_pastes_secret_types WHERE secret_types != ''"):
+                for st in _split_types(row["secret_types"]):
+                    pairs.append((row["id"], st))
+            if pairs:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO paste_secret_types (paste_id, type) VALUES (?, ?)",
+                    pairs,
+                )
+            conn.commit()
     except sqlite3.OperationalError:
         pass
 
@@ -455,6 +477,18 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
     if old_types != new_types:
         _adjust_type_counts(conn, old_types - new_types, -1)
         _adjust_type_counts(conn, new_types - old_types, +1)
+        removed = old_types - new_types
+        added = new_types - old_types
+        if removed:
+            conn.executemany(
+                "DELETE FROM paste_secret_types WHERE paste_id = ? AND type = ?",
+                [(paste_id, t) for t in removed],
+            )
+        if added:
+            conn.executemany(
+                "INSERT OR IGNORE INTO paste_secret_types (paste_id, type) VALUES (?, ?)",
+                [(paste_id, t) for t in added],
+            )
 
     fts_content = content[:50000]
     existing = conn.execute("SELECT id FROM pastes_fts WHERE id = ?", (paste_id,)).fetchone()
@@ -502,6 +536,7 @@ def delete_paste(paste_id, commit=True):
     conn.execute("DELETE FROM pastes_fts WHERE id = ?", (paste_id,))
     conn.execute("DELETE FROM paste_meta WHERE paste_id = ?", (paste_id,))
     conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
+    conn.execute("DELETE FROM paste_secret_types WHERE paste_id = ?", (paste_id,))
     if row:
         _adjust_type_counts(conn, _split_types(row["secret_types"]), -1)
     if meta:
@@ -579,6 +614,23 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
     }
 
 
+def _fetch_page_rows(conn, ids, select_columns):
+    """Fetch full rows for a page of ids, preserving the given order."""
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    data_sql = f"""
+        {select_columns}
+        FROM pastes p
+        LEFT JOIN paste_meta m ON m.paste_id = p.id
+        LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
+        WHERE p.id IN ({placeholders})
+    """
+    fetched = _execute(conn, data_sql, ids).fetchall()
+    by_id = {row["id"]: row for row in fetched}
+    return [by_id[i] for i in ids if i in by_id]
+
+
 def search_pastes(query=None, source=None, content_type=None,
                   has_secrets=None, secret_types=None,
                   page=1, per_page=50, date_from=None, date_to=None,
@@ -623,32 +675,25 @@ def search_pastes(query=None, source=None, content_type=None,
             LIMIT ? OFFSET ?
         """
         ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
-        if not ids:
-            rows = []
-        else:
-            placeholders = ",".join("?" for _ in ids)
-            data_sql = f"""
-                {select_columns}
-                FROM pastes p
-                LEFT JOIN paste_meta m ON m.paste_id = p.id
-                LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
-                WHERE p.id IN ({placeholders})
-            """
-            fetched = _execute(conn, data_sql, ids).fetchall()
-            by_id = {row["id"]: row for row in fetched}
-            rows = [by_id[i] for i in ids if i in by_id]
+        rows = _fetch_page_rows(conn, ids, select_columns)
     else:
-        order_sql = "m.priority DESC, p.first_seen DESC" if sort == "priority" else "p.first_seen DESC"
-        data_sql = f"""
-            {select_columns}
-            FROM pastes p
-            LEFT JOIN paste_meta m ON m.paste_id = p.id
-            LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
+        # Fetch only the page ids first; sorting the full result via the narrow
+        # id query is much cheaper than sorting complete rows with snippets and
+        # duplicate counts, and the row payload is fetched for one page only.
+        if sort == "priority":
+            id_from = "FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id"
+            order_sql = "m.priority DESC, p.first_seen DESC"
+        else:
+            id_from = "FROM pastes p"
+            order_sql = "p.first_seen DESC"
+        id_sql = f"""
+            SELECT p.id {id_from}
             WHERE {where}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
         """
-        rows = _execute(conn, data_sql, params + [per_page, offset]).fetchall()
+        ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
+        rows = _fetch_page_rows(conn, ids, select_columns)
 
     results = []
     for row in rows:
@@ -941,27 +986,27 @@ def get_secret_types(source=None, content_type=None):
         ).fetchall()
         if rows:
             return [{"type": r["type"], "count": r["count"]} for r in rows]
-        # Empty table with no types indexed: fall through to the scan so a
-        # database indexed by an older version still answers correctly.
+        # Empty table: fall through to the normalized mapping so an older
+        # database still answers correctly.
 
-    conditions = ["secret_types != ''"]
+    conditions = []
     params = []
     if source:
-        conditions.append("source = ?")
+        conditions.append("p.source = ?")
         params.append(source)
     if content_type:
-        conditions.append("content_type = ?")
+        conditions.append("p.content_type = ?")
         params.append(content_type)
-    where = " AND ".join(conditions)
-    rows = conn.execute(f"SELECT secret_types FROM pastes WHERE {where}", params).fetchall()
-
-    counts = {}
-    for row in rows:
-        for st in _split_types(row["secret_types"]):
-            counts[st] = counts.get(st, 0) + 1
-
-    result = [{"type": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: -x[1])]
-    return result
+    where = " AND ".join(conditions) if conditions else "1=1"
+    rows = conn.execute(f"""
+        SELECT pst.type, COUNT(*) AS count
+        FROM paste_secret_types pst
+        JOIN pastes p ON p.id = pst.paste_id
+        WHERE {where}
+        GROUP BY pst.type
+        ORDER BY count DESC
+    """, params).fetchall()
+    return [{"type": r["type"], "count": r["count"]} for r in rows]
 
 
 TRIAGE_STATUSES = ("new", "reviewed", "false_positive", "escalated")
@@ -1042,6 +1087,7 @@ def clear_all_data():
     conn.execute("DROP TABLE IF EXISTS paste_meta")
     conn.execute("DROP TABLE IF EXISTS triage_suggestions")
     conn.execute("DROP TABLE IF EXISTS content_groups")
+    conn.execute("DROP TABLE IF EXISTS paste_secret_types")
     conn.commit()
     conn.execute("PRAGMA synchronous=NORMAL")
     try:
