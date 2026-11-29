@@ -11,7 +11,7 @@ import php from 'highlight.js/lib/languages/php'
 import java from 'highlight.js/lib/languages/java'
 import c from 'highlight.js/lib/languages/c'
 import markdown_h from 'highlight.js/lib/languages/markdown'
-import { fetchPasteDetail, updateTriage, applyTriageToIdentical } from '../hooks/usePastes'
+import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 
@@ -50,6 +50,9 @@ interface PasteDetailData {
   triage_updated_at?: string | null
   triage_auto?: number
   triage_source?: string
+  triage_suggestion?: string
+  triage_suggestion_confidence?: number
+  triage_suggestion_reason?: string
   duplicate_count?: number
 }
 interface Props { id: string; onClose: () => void; onTriageSaved?: () => void }
@@ -245,13 +248,21 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
         setPaste(prev => (prev ? {
           ...prev, triage_status: status, triage_note: note,
           triage_auto: 0, triage_source: '',
+          triage_suggestion: undefined,
+          triage_suggestion_confidence: undefined,
+          triage_suggestion_reason: undefined,
         } : prev))
         setTriageStatus(status)
         setTriageNote(note)
         setTriageMsg(`Applied to ${res.updated} copies`)
       } else {
         const updated = await updateTriage(id, { status, note })
-        setPaste(prev => (prev ? { ...prev, ...updated } : prev))
+        setPaste(prev => (prev ? {
+          ...prev, ...updated,
+          triage_suggestion: undefined,
+          triage_suggestion_confidence: undefined,
+          triage_suggestion_reason: undefined,
+        } : prev))
         setTriageStatus(updated.triage_status)
         setTriageNote(updated.triage_note)
         setTriageMsg(reset ? 'Reset to new' : 'Saved')
@@ -274,6 +285,50 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
     }
   }
 
+  const handleAcceptSuggestion = async () => {
+    if (!paste || triageSaving) return
+    setTriageSaving(true)
+    setTriageMsg(null)
+    try {
+      const updated = await acceptTriageSuggestion(id)
+      setPaste(prev => (prev ? {
+        ...prev, ...updated,
+        triage_suggestion: undefined,
+        triage_suggestion_confidence: undefined,
+        triage_suggestion_reason: undefined,
+      } : prev))
+      setTriageStatus(updated.triage_status)
+      setTriageNote(updated.triage_note)
+      setTriageMsg('Suggestion accepted')
+      onTriageSaved?.()
+    } catch (e: unknown) {
+      setTriageMsg(e instanceof Error ? e.message : 'Failed to accept suggestion')
+    } finally {
+      setTriageSaving(false)
+    }
+  }
+
+  const handleDismissSuggestion = async () => {
+    if (!paste || triageSaving) return
+    setTriageSaving(true)
+    setTriageMsg(null)
+    try {
+      await dismissTriageSuggestion(id)
+      setPaste(prev => (prev ? {
+        ...prev,
+        triage_suggestion: undefined,
+        triage_suggestion_confidence: undefined,
+        triage_suggestion_reason: undefined,
+      } : prev))
+      setTriageMsg('Suggestion dismissed')
+      onTriageSaved?.()
+    } catch (e: unknown) {
+      setTriageMsg(e instanceof Error ? e.message : 'Failed to dismiss suggestion')
+    } finally {
+      setTriageSaving(false)
+    }
+  }
+
   // modified_at is stored as epoch seconds; triage_updated_at is ISO-8601.
   const changedSinceTriage = (() => {
     if (!paste?.triage_updated_at || !paste?.modified_at) return false
@@ -285,6 +340,13 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
 
   const currentTriage = TRIAGE_OPTIONS.find(o => o.id === triageStatus) || TRIAGE_OPTIONS[0]
   const savedTriage = TRIAGE_OPTIONS.find(o => o.id === (paste?.triage_status || 'new')) || TRIAGE_OPTIONS[0]
+  const suggestion = paste?.triage_suggestion ? {
+    label: paste.triage_suggestion === 'false_positive' ? 'False positive'
+      : paste.triage_suggestion === 'escalated' ? 'Escalated' : 'Reviewed',
+    color: paste.triage_suggestion === 'false_positive' ? '#ffd700'
+      : paste.triage_suggestion === 'escalated' ? '#ff004d' : '#00ff41',
+    pct: Math.round((paste.triage_suggestion_confidence ?? 0) * 100),
+  } : null
   const triageDirty = !!paste &&
     (triageStatus !== (paste.triage_status || 'new') ||
      triageNote !== (paste.triage_note || ''))
@@ -398,6 +460,32 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                 <code className="rounded bg-[#00e5ff]/10 px-1.5 py-0.5 text-[10px]">{paste.triage_source}</code>
               </div>
             ) : null}
+
+            {suggestion && (
+              <div className="mb-3 rounded-lg border p-3"
+                style={{ borderColor: `${suggestion.color}33`, backgroundColor: `${suggestion.color}0d` }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-[#999999]">
+                    LLM suggests{' '}
+                    <span className="font-medium" style={{ color: suggestion.color }}>{suggestion.label}</span>
+                    <span className="text-[#666666]"> · {suggestion.pct}%</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button onClick={handleAcceptSuggestion} disabled={triageSaving}
+                      className="rounded-md border border-[#00ff41]/40 px-2.5 py-1 text-[11px] text-[#00ff41] transition-all hover:bg-[#00ff41]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                      Accept
+                    </button>
+                    <button onClick={handleDismissSuggestion} disabled={triageSaving}
+                      className="rounded-md px-2 py-1 text-[11px] text-[#666666] transition-colors hover:text-[#bbbbbb] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                {paste.triage_suggestion_reason && (
+                  <div className="mt-1 text-[11px] leading-relaxed text-[#777777]">{paste.triage_suggestion_reason}</div>
+                )}
+              </div>
+            )}
 
             <div className="mb-2 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">

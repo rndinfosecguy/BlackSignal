@@ -11,12 +11,53 @@ import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
 import LoginScreen from './components/LoginScreen'
-import { usePastes } from './hooks/usePastes'
-import type { FilterState } from './hooks/usePastes'
+import MenuButton from './components/MenuButton'
+import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun } from './hooks/usePastes'
+import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
 
 type AuthState = 'checking' | 'authenticated' | 'unauthenticated'
+
+const Icons = {
+  group: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </svg>
+  ),
+  sort: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h10M4 12h7M4 18h4" />
+      <path d="m17 14 3 3 3-3" transform="translate(-2 0)" />
+    </svg>
+  ),
+  download: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 21h14" />
+    </svg>
+  ),
+  sparkles: (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3v4M12 17v4M3 12h4M17 12h4" />
+      <path d="m5.6 5.6 2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" />
+    </svg>
+  ),
+  bolt: (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+    </svg>
+  ),
+}
 
 export default function App() {
   const [authState, setAuthState] = useState<AuthState>('checking')
@@ -105,6 +146,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [showLlmReport, setShowLlmReport] = useState(false)
   const [llmConfigured, setLlmConfigured] = useState(false)
   const [confirmLlmCancel, setConfirmLlmCancel] = useState(false)
+  const [confirmTriage, setConfirmTriage] = useState(false)
+  const [confirmTriageCancel, setConfirmTriageCancel] = useState(false)
+  const [showTriageModal, setShowTriageModal] = useState(false)
+  const [triageStarting, setTriageStarting] = useState(false)
+  const [triageRunning, setTriageRunning] = useState(false)
+  const [triageProgress, setTriageProgress] = useState<TriageRunProgress | null>(null)
+  const [triageError, setTriageError] = useState<string | null>(null)
   const reportPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const needsTriagePrevSort = useRef('')
 
@@ -394,6 +442,90 @@ function MainApp({ username, onLogout }: MainAppProps) {
     document.body.removeChild(a)
   }
 
+  const exportHref = (format: 'csv' | 'json') => {
+    const parts: string[] = [`format=${format}`]
+    if (query) parts.push(`q=${encodeURIComponent(query)}`)
+    activeSources.forEach(s => parts.push(`source=${encodeURIComponent(s)}`))
+    activeTypes.forEach(t => parts.push(`content_type=${encodeURIComponent(t)}`))
+    if (hasSecrets) parts.push('has_secrets=true')
+    activeSecretTypes.forEach(st => parts.push(`secret_type=${encodeURIComponent(st)}`))
+    activeTriageStatuses.forEach(ts => parts.push(`triage_status=${encodeURIComponent(ts)}`))
+    if (staleOnly) parts.push('stale=true')
+    if (dateFrom) parts.push(`date_from=${encodeURIComponent(dateFrom)}`)
+    if (dateTo) parts.push(`date_to=${encodeURIComponent(dateTo)}`)
+    return `/api/pastes/export?${parts.join('&')}`
+  }
+
+  const handleStartTriage = async () => {
+    setConfirmTriage(false)
+    setTriageError(null)
+    setTriageProgress(null)
+    setTriageStarting(true)
+    setShowTriageModal(true)
+    try {
+      const res = await startTriage({
+        q: query,
+        sources: activeSources,
+        types: activeTypes,
+        secretTypes: activeSecretTypes.length ? activeSecretTypes : undefined,
+        triageStatuses: activeTriageStatuses.length ? activeTriageStatuses : undefined,
+        stale: staleOnly || undefined,
+        hasSecrets,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+      }, 100)
+      setTriageStarting(false)
+      if (res.total === 0) {
+        setTriageError('No pastes matched the current filters.')
+        return
+      }
+      setTriageProgress({ running: true, current: 0, total: res.total, phase: 'analyzing' })
+      setTriageRunning(true)
+    } catch (e: unknown) {
+      setTriageStarting(false)
+      setTriageError(e instanceof Error ? e.message : 'Failed to start LLM triage')
+    }
+  }
+
+  const handleCloseTriageModal = () => {
+    if (triageStarting) return
+    if (triageRunning) {
+      setConfirmTriageCancel(true)
+      return
+    }
+    setShowTriageModal(false)
+  }
+
+  const handleCancelTriage = async () => {
+    await cancelTriageRun()
+    setConfirmTriageCancel(false)
+    setTriageStarting(false)
+    setTriageRunning(false)
+    setShowTriageModal(false)
+  }
+
+  // Poll the triage run and refresh the list when it finishes.
+  useEffect(() => {
+    if (!triageRunning) return
+    let cancelled = false
+    const poll = async () => {
+      const st = await fetchTriageProgress()
+      if (cancelled || !st) return
+      setTriageProgress(st)
+      if (!st.running) {
+        setTriageRunning(false)
+        if (st.error) setTriageError(st.error)
+        applyAll({})
+      }
+    }
+    poll()
+    const id = setInterval(poll, 2000)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [triageRunning])
+
   const indexing = indexStatus.running
 
   const progressPct = indexStatus.total > 0
@@ -520,54 +652,82 @@ function MainApp({ username, onLogout }: MainAppProps) {
             </div>
 
             <div className="space-y-3">
-              {/* Group toggle + Export */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-2 items-center">
-                  <span className="text-xs text-[#444444] mr-1">Group</span>
-                  <button onClick={() => { setGroupBy(''); applyAll({ groupBy: '' }) }}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${!groupBy ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#666666] hover:border-[#444444] hover:text-[#888888]'}`}>
-                    None
-                  </button>
-                  <button onClick={() => { setGroupBy('source'); applyAll({ groupBy: 'source' }) }}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${groupBy === 'source' ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#555555]'}`}>
-                    Source
-                  </button>
-                  <button onClick={() => { setGroupBy('content_type'); applyAll({ groupBy: 'content_type' }) }}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${groupBy === 'content_type' ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#555555]'}`}>
-                    Type
-                  </button>
-                  <span className="text-[#333333] text-xs mx-1">|</span>
+              {/* View + action toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1e1e1e] bg-[#101010] px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <MenuButton
+                    label="Group"
+                    value={groupBy === 'source' ? 'Source' : groupBy === 'content_type' ? 'Content type' : 'None'}
+                    icon={Icons.group}
+                    align="left"
+                    items={[
+                      { key: 'none', label: 'None', active: !groupBy, onClick: () => { setGroupBy(''); applyAll({ groupBy: '' }) } },
+                      { key: 'source', label: 'Source', active: groupBy === 'source', onClick: () => { setGroupBy('source'); applyAll({ groupBy: 'source' }) } },
+                      { key: 'type', label: 'Content type', active: groupBy === 'content_type', onClick: () => { setGroupBy('content_type'); applyAll({ groupBy: 'content_type' }) } },
+                    ]}
+                  />
+                  <MenuButton
+                    label="Sort"
+                    value={sortBy === 'priority' ? 'Priority' : 'Newest'}
+                    icon={Icons.sort}
+                    align="left"
+                    items={[
+                      { key: 'newest', label: 'Newest', active: sortBy !== 'priority', onClick: () => handleSortChange('') },
+                      { key: 'priority', label: 'Priority', active: sortBy === 'priority', onClick: () => handleSortChange('priority') },
+                    ]}
+                  />
                   <button onClick={toggleNeedsTriage}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${activeNeedsTriage ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#555555] hover:border-[#444444] hover:text-[#888888]'}`}>
+                    title="Show unreviewed pastes, priority-sorted"
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors cursor-pointer ${
+                      activeNeedsTriage
+                        ? 'border-[#ffd700]/60 bg-[#ffd700]/10 text-[#ffd700]'
+                        : 'border-[#242424] bg-[#151515] text-[#7a7a7a] hover:border-[#3a3a3a] hover:text-[#d0d0d0]'
+                    }`}>
+                    {Icons.bolt}
                     Needs triage
                   </button>
-                  <span className="text-[#333333] text-xs mx-1">|</span>
-                  <span className="text-xs text-[#444444] mr-1">Sort</span>
-                  <button onClick={() => handleSortChange('')}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${sortBy === '' ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#555555] hover:border-[#444444] hover:text-[#888888]'}`}>
-                    Newest
-                  </button>
-                  <button onClick={() => handleSortChange('priority')}
-                    className={`text-xs px-3 py-1.5 rounded-md border transition-all cursor-pointer ${sortBy === 'priority' ? 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] text-[#555555] hover:border-[#444444] hover:text-[#888888]'}`}>
-                    Priority
-                  </button>
                 </div>
-                <div className="flex flex-wrap gap-2 items-center">
-                  <span className="text-xs text-[#444444] mr-1">Export</span>
-                  <a href={`/api/pastes/export?format=csv${query ? `&q=${encodeURIComponent(query)}` : ''}${activeSources.map(s => `&source=${encodeURIComponent(s)}`).join('')}${activeTypes.map(t => `&content_type=${encodeURIComponent(t)}`).join('')}${hasSecrets ? '&has_secrets=true' : ''}${activeSecretTypes.map(st => `&secret_type=${encodeURIComponent(st)}`).join('')}${activeTriageStatuses.map(ts => `&triage_status=${encodeURIComponent(ts)}`).join('')}${staleOnly ? '&stale=true' : ''}${dateFrom ? `&date_from=${encodeURIComponent(dateFrom)}` : ''}${dateTo ? `&date_to=${encodeURIComponent(dateTo)}` : ''}`}
-                    className="text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:border-[#444444] hover:text-[#888888] transition-all cursor-pointer no-underline">
-                    CSV
-                  </a>
-                  <a href={`/api/pastes/export?format=json${query ? `&q=${encodeURIComponent(query)}` : ''}${activeSources.map(s => `&source=${encodeURIComponent(s)}`).join('')}${activeTypes.map(t => `&content_type=${encodeURIComponent(t)}`).join('')}${hasSecrets ? '&has_secrets=true' : ''}${activeSecretTypes.map(st => `&secret_type=${encodeURIComponent(st)}`).join('')}${activeTriageStatuses.map(ts => `&triage_status=${encodeURIComponent(ts)}`).join('')}${staleOnly ? '&stale=true' : ''}${dateFrom ? `&date_from=${encodeURIComponent(dateFrom)}` : ''}${dateTo ? `&date_to=${encodeURIComponent(dateTo)}` : ''}`}
-                    className="text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:border-[#444444] hover:text-[#888888] transition-all cursor-pointer no-underline">
-                    JSON
-                  </a>
-                  <span className="text-[#333333] text-xs">|</span>
-                  <button onClick={handleLlmReport} disabled={llmReportRunning || !llmConfigured}
-                    className="text-xs px-3 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 hover:border-[#ff004d] transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                    title={!llmConfigured ? 'Add an OpenRouter API key in the Config tab to enable' : ''}>
-                    {llmReportRunning ? 'Generating...' : 'LLM Report'}
-                  </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <MenuButton
+                    label="AI"
+                    value={llmReportRunning
+                      ? 'Report...'
+                      : (triageStarting || triageRunning)
+                        ? `Triage ${triageProgress?.current ?? 0}/${triageProgress?.total ?? 0}`
+                        : undefined}
+                    icon={Icons.sparkles}
+                    accent="#00e5ff"
+                    busy={llmReportRunning || triageStarting || triageRunning}
+                    disabled={!llmConfigured}
+                    title={!llmConfigured ? 'Add an OpenRouter API key in the Config tab to enable' : 'LLM actions'}
+                    items={[
+                      {
+                        key: 'report',
+                        label: llmReportRunning ? 'Generating report...' : 'LLM Report',
+                        description: 'Batch analysis of the filtered pastes',
+                        disabled: llmReportRunning,
+                        onClick: handleLlmReport,
+                      },
+                      {
+                        key: 'triage',
+                        label: (triageStarting || triageRunning)
+                          ? `Triaging ${triageProgress?.current ?? 0}/${triageProgress?.total ?? 0}`
+                          : 'Triage suggestions',
+                        description: 'Suggest a status for each paste',
+                        disabled: triageStarting || triageRunning,
+                        onClick: () => setConfirmTriage(true),
+                      },
+                    ]}
+                  />
+                  <MenuButton
+                    label="Export"
+                    icon={Icons.download}
+                    items={[
+                      { key: 'csv', label: 'CSV', description: 'Spreadsheet-friendly export', href: exportHref('csv') },
+                      { key: 'json', label: 'JSON', description: 'Full structured export', href: exportHref('json') },
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -797,6 +957,31 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} />}
 
+      {confirmTriage && (
+        <div onClick={() => setConfirmTriage(false)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
+          <div onClick={e => e.stopPropagation()}
+            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
+            <div className="text-sm font-medium mb-3" style={{ color: '#00e5ff' }}>Run LLM triage?</div>
+            <div className="text-xs text-[#555555] mb-5 leading-relaxed">
+              The LLM will suggest a triage decision for up to{' '}
+              {Math.min(stats?.total ?? 100, 100).toLocaleString()} pastes matching the current filters.
+              Suggestions are not applied automatically. This uses OpenRouter credits.
+            </div>
+            <div className="flex items-center gap-3 justify-center">
+              <button onClick={() => setConfirmTriage(false)}
+                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                Cancel
+              </button>
+              <button onClick={handleStartTriage}
+                className="text-xs px-4 py-1.5 rounded-md border border-[#00e5ff] text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all cursor-pointer">
+                Start
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* LLM Report cancel confirmation */}
       {confirmLlmCancel && (
         <div onClick={() => setConfirmLlmCancel(false)}
@@ -833,6 +1018,107 @@ function MainApp({ username, onLogout }: MainAppProps) {
       )}
 
       {/* LLM Report modal */}
+      {showTriageModal && (
+        <div onClick={handleCloseTriageModal}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-4">
+          <div onClick={e => e.stopPropagation()}
+            className="bg-[#0d0d0d] border border-[#222222] rounded-xl w-full max-w-lg max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-[#222222]">
+              <div className="text-sm text-[#e8e8e8] font-medium">
+                {(triageStarting || triageRunning) ? 'Generating triage suggestions...' : 'LLM Triage'}
+              </div>
+              <button onClick={handleCloseTriageModal}
+                className="text-[#666666] hover:text-[#ff004d] text-lg transition-all leading-none cursor-pointer">&times;</button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 pb-4">
+              {(triageStarting || triageRunning) && (
+                <div className="py-8 text-center">
+                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-[#00e5ff] border-r-[#00e5ff]/60 animate-spin mb-3" />
+                  <div className="text-sm text-[#555555] mb-2">
+                    {triageStarting || triageProgress?.phase !== 'analyzing'
+                      ? 'Preparing triage run...'
+                      : 'Analyzing pastes with LLM...'}
+                  </div>
+                  {triageProgress && (
+                    <div className="text-xs text-[#444444]">
+                      {triageProgress.current} / {triageProgress.total} pastes
+                    </div>
+                  )}
+                  {triageProgress && triageProgress.total > 0 && (
+                    <div className="w-64 h-1.5 bg-[#1a1a1a] rounded-full overflow-hidden mt-3 mx-auto">
+                      <div className="h-full bg-[#00e5ff] rounded-full transition-all duration-500"
+                        style={{ width: `${Math.round(triageProgress.current / triageProgress.total * 100)}%` }} />
+                    </div>
+                  )}
+                  {triageProgress && ((triageProgress.suggested ?? 0) > 0 || (triageProgress.cached ?? 0) > 0) && (
+                    <div className="text-[11px] text-[#555555] mt-2">
+                      {triageProgress.suggested ?? 0} new · {triageProgress.cached ?? 0} cached
+                    </div>
+                  )}
+                  <button onClick={handleCloseTriageModal}
+                    className="mt-5 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {!triageRunning && triageError && (
+                <div className="py-8 text-center">
+                  <div className="text-sm text-[#ff004d] mb-1">Triage failed</div>
+                  <div className="text-xs text-[#555555]">{triageError}</div>
+                  <button onClick={() => setShowTriageModal(false)}
+                    className="mt-4 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                    Close
+                  </button>
+                </div>
+              )}
+              {!triageStarting && !triageRunning && !triageError && triageProgress && (
+                <div className="py-8 text-center">
+                  <div className="text-sm text-[#e8e8e8] mb-2">
+                    {triageProgress.cancelled ? 'Triage cancelled' : 'Triage complete'}
+                  </div>
+                  <div className="text-xs text-[#555555]">
+                    {triageProgress.suggested ?? 0} new suggestion{(triageProgress.suggested ?? 0) === 1 ? '' : 's'}
+                    {' · '}
+                    {triageProgress.cached ?? 0} reused from cache
+                  </div>
+                  <div className="text-xs text-[#555555] mt-3">
+                    Open a paste to review, accept or dismiss its suggestion.
+                  </div>
+                  <button onClick={() => setShowTriageModal(false)}
+                    className="mt-5 text-xs px-4 py-1.5 rounded-md border border-[#00e5ff]/40 text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all cursor-pointer">
+                    Close
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmTriageCancel && (
+        <div onClick={() => setConfirmTriageCancel(false)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
+          <div onClick={e => e.stopPropagation()}
+            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
+            <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Cancel LLM triage?</div>
+            <div className="text-xs text-[#555555] mb-5">
+              Suggestions are still generating. Closing will cancel the run; suggestions already created are kept.
+            </div>
+            <div className="flex items-center gap-3 justify-center">
+              <button onClick={handleCancelTriage}
+                className="text-sm px-5 py-2 rounded-md transition-all cursor-pointer"
+                style={{ border: '1px solid #ff004d', color: '#ff004d', backgroundColor: 'transparent' }}>
+                Yes, cancel
+              </button>
+              <button onClick={() => setConfirmTriageCancel(false)}
+                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showLlmReport && (
         <div onClick={handleCloseLlmReport}
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-4">

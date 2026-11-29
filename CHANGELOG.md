@@ -6,6 +6,52 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.20.0] - 2026-11-29
+
+### Added
+- **LLM triage suggestions (opt-in).** Runs the configured OpenRouter model over the
+  filtered pastes and suggests `reviewed`, `false_positive` or `escalated`, with a
+  confidence score and a short reason. Only findings, metadata, a 4 KB content sample and
+  token-shaped candidates from the full paste are sent; suggestions are cached by content
+  hash, and every run supports progress, cancellation and a 100-paste default (server
+  maximum 500).
+- Suggestions are **never applied automatically**:
+  - cards show a small `LLM FP 91%` badge with the reason in the tooltip;
+  - the detail panel shows the suggestion, reason and **Accept / Dismiss** actions;
+  - accepting applies the suggested status through the normal triage path.
+- **API:** `POST /api/llm/triage`, `GET /api/llm/triage-status`,
+  `POST /api/llm/triage-cancel`, `POST /api/pastes/{id}/triage/suggestion/accept`,
+  `DELETE /api/pastes/{id}/triage/suggestion`.
+
+### Changed
+- **LLM triage uses the same loading modal as batch reports**: spinner, paste progress
+  bar, new/cached counts, cancel confirmation, and a completion/error summary instead of
+  a page banner.
+- **Pastes toolbar redesigned**: Group/Sort dropdowns and the **Needs triage** preset on
+  the left, Export and AI menus on the right. This replaces 12 separate buttons with
+  five compact controls.
+- Suggestions live in a `triage_suggestions` table keyed by paste id and content hash.
+  A suggestion is hidden/invalidated when the paste content changes, and is cleared by a
+  manual triage, auto-copy or apply-to-identical action.
+- **Better triage judgement.** Triage uses a stronger 70B model by default (override with
+  `TRIAGE_MODEL`), scans the full paste for token-shaped values the regex detector may
+  have missed (GitHub/AWS/Stripe/OpenAI tokens, private-key blocks, JWTs, password
+  assignments), and applies stricter labels: a wrong detector finding is
+  `false_positive`, "no sensitive data" with findings present is corrected to
+  `false_positive`, and test/demo credentials are `false_positive` unless the paste also
+  contains a live-looking high-entropy token, which escalates instead.
+- `API.md` documents the new endpoints; the README feature list and version link were
+  updated.
+
+### Fixed
+- Saving a manual triage now clears the suggestion in the open detail view immediately.
+  Accepting or dismissing a suggestion also refreshes the overview so the tile badge
+  disappears, and dismissing an already-cleared suggestion is a no-op instead of an error.
+- LLM triage starts polling only after the run is claimed, so the completion summary
+  shows the real new/cached counts instead of a stale `0 new · 0 cached` state.
+
+---
+
 ## [1.19.0] - 2026-11-28
 
 ### Added

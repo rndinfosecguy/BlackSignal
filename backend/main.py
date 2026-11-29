@@ -16,7 +16,8 @@ import uvicorn
 
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, clear_all_data, DB_PATH, count_pastes, \
-    QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES
+    QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
+    save_triage_suggestion, find_suggestion_by_hash, get_triage_suggestion, delete_triage_suggestion
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval
 import llm
 import reports
@@ -742,6 +743,7 @@ def api_llm_key_delete():
 # Hard cap on pastes per report run. Enforced with a cheap COUNT before any
 # paste content is loaded, so an unfiltered run over a large DB fails fast.
 MAX_REPORT_PASTES = 500
+MAX_TRIAGE_PASTES = 500
 
 
 def _build_detailed_findings(findings: list, max_rows: int = 2000) -> str:
@@ -1032,6 +1034,147 @@ def api_llm_report_status():
 def api_llm_report_cancel():
     llm.cancel_report()
     return {"status": "cancelled"}
+
+
+def _run_triage_suggestions(ids: list[str]) -> None:
+    """Background worker: generate triage suggestions for a list of paste ids."""
+    cached = 0
+    suggested = 0
+    try:
+        for i, pid in enumerate(ids, 1):
+            if llm.is_triage_cancelled():
+                return
+            paste = get_paste_by_id(pid)
+            if not paste:
+                continue
+            content_hash = paste.get("content_hash") or ""
+            if not content_hash:
+                continue
+
+            existing = get_triage_suggestion(pid)
+            if (existing
+                    and existing.get("prompt_version") == llm.TRIAGE_PROMPT_VERSION
+                    and existing.get("model") == llm.TRIAGE_MODEL):
+                cached += 1
+                llm.set_triage_progress(i, cached=cached, suggested=suggested)
+                continue
+
+            copy = find_suggestion_by_hash(
+                content_hash, llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION
+            )
+            if copy:
+                save_triage_suggestion(
+                    pid, content_hash, copy["suggestion"], copy["confidence"],
+                    copy["reason"], llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION,
+                )
+                cached += 1
+            else:
+                try:
+                    res = llm.suggest_triage(paste)
+                except Exception as exc:
+                    logger.warning("Triage suggestion failed for %s: %s", pid, exc)
+                    res = None
+                if res:
+                    save_triage_suggestion(
+                        pid, content_hash, res["suggestion"], res["confidence"],
+                        res["reason"], llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION,
+                    )
+                    suggested += 1
+            llm.set_triage_progress(i, cached=cached, suggested=suggested)
+        llm.finish_triage()
+    except Exception as exc:
+        logger.exception("Triage suggestion run failed")
+        llm.finish_triage(str(exc))
+
+
+@app.post("/api/llm/triage")
+def api_llm_triage(
+    q: str = Query("", description="Search query"),
+    source: list[str] = Query([], description="Source filter (repeatable)"),
+    content_type: list[str] = Query([], description="Content type filter (repeatable)"),
+    has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
+    secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    triage_status: list[str] = Query([], description="Triage status filter (OR)"),
+    stale: bool = Query(False, description="Only pastes changed since they were triaged"),
+    date_from: str = Query(None, description="Filter by first_seen >= (YYYY-MM-DD)"),
+    date_to: str = Query(None, description="Filter by first_seen <= (YYYY-MM-DD)"),
+    limit: int = Query(100, ge=1, le=MAX_TRIAGE_PASTES),
+):
+    if not llm.is_configured():
+        raise HTTPException(status_code=400, detail="OpenRouter not configured")
+
+    query_norm = normalize_fts_query(q)
+    has_sec = _parse_bool(has_secrets)
+    secret_types = secret_type if secret_type else None
+    try:
+        total = count_pastes(
+            query=query_norm,
+            source=source or None,
+            content_type=content_type or None,
+            has_secrets=has_sec,
+            secret_types=secret_types,
+            date_from=date_from,
+            date_to=date_to,
+            triage_status=triage_status or None,
+            stale=stale,
+        )
+        if total == 0:
+            return {"status": "done", "total": 0}
+        rows = list(export_pastes(
+            query=query_norm,
+            source=source or None,
+            content_type=content_type or None,
+            has_secrets=has_sec,
+            secret_types=secret_types,
+            include_content=False,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            triage_status=triage_status or None,
+            stale=stale,
+        ))
+    except QueryError:
+        raise HTTPException(status_code=400, detail="Invalid search query")
+
+    if not llm.begin_triage(len(rows)):
+        raise HTTPException(status_code=409, detail="A triage run is already in progress")
+
+    ids = [row["id"] for row in rows]
+    threading.Thread(target=_run_triage_suggestions, args=(ids,), daemon=True).start()
+    return {"status": "started", "total": len(ids)}
+
+
+@app.get("/api/llm/triage-status")
+def api_llm_triage_status():
+    return llm.get_triage_progress()
+
+
+@app.post("/api/llm/triage-cancel")
+def api_llm_triage_cancel():
+    llm.cancel_triage()
+    return {"status": "cancelled"}
+
+
+@app.post("/api/pastes/{paste_id}/triage/suggestion/accept")
+def api_accept_triage_suggestion(paste_id: str, request: Request):
+    suggestion = get_triage_suggestion(paste_id)
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="No suggestion for this paste")
+    reviewer = getattr(request.state, "user", None) or "system"
+    updated = update_triage(
+        paste_id, status=suggestion["suggestion"], note=None, reviewer=reviewer
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Paste not found")
+    clear_stats_cache()
+    return updated
+
+
+@app.delete("/api/pastes/{paste_id}/triage/suggestion")
+def api_dismiss_triage_suggestion(paste_id: str):
+    if not delete_triage_suggestion(paste_id):
+        raise HTTPException(status_code=404, detail="No suggestion for this paste")
+    return {"status": "dismissed"}
 
 
 @app.get("/api/llm/report-download")

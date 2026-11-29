@@ -38,6 +38,9 @@ export interface PasteResult {
   triage_updated_at?: string | null
   triage_auto?: number
   triage_source?: string
+  triage_suggestion?: string
+  triage_suggestion_confidence?: number
+  triage_suggestion_reason?: string
   duplicate_count?: number
   modified_at?: string | null
 }
@@ -328,4 +331,56 @@ export async function applyTriageToIdentical(
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
   return data as { updated: number }
+}
+export interface TriageRunProgress {
+  running: boolean
+  current: number
+  total: number
+  phase: string
+  error?: string | null
+  cancelled?: boolean
+  cached?: number
+  suggested?: number
+}
+
+export async function startTriage(
+  state: FilterState,
+  limit = 100,
+): Promise<{ status: string; total: number }> {
+  const qs = queryString(state)
+  const res = await fetch(`${API_BASE}/llm/triage?${qs ? `${qs}&` : ''}limit=${limit}`, {
+    method: 'POST',
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data as { status: string; total: number }
+}
+
+export async function fetchTriageProgress(): Promise<TriageRunProgress | null> {
+  return fetchJson<TriageRunProgress>(`${API_BASE}/llm/triage-status`)
+}
+
+export async function cancelTriageRun(): Promise<void> {
+  await fetch(`${API_BASE}/llm/triage-cancel`, { method: 'POST' })
+}
+
+export async function acceptTriageSuggestion(id: string): Promise<TriageState> {
+  const res = await fetch(`${API_BASE}/pastes/${encodeURIComponent(id)}/triage/suggestion/accept`, {
+    method: 'POST',
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data as TriageState
+}
+
+export async function dismissTriageSuggestion(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/pastes/${encodeURIComponent(id)}/triage/suggestion`, {
+    method: 'DELETE',
+  })
+  // Already gone (e.g. cleared by a manual triage) is not an error.
+  if (res.status === 404) return
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.detail || `HTTP ${res.status}`)
+  }
 }

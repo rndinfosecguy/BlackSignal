@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.19.0-brightgreen)
+![Version](https://img.shields.io/badge/version-1.20.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.19.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.20.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -42,6 +42,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Export findings** - download search results as CSV or JSON with the current filter state
 - **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment. Requires an OpenRouter API key (see [LLM Integration](#llm-integration-optional)).
 - **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report..
+- **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Escalated` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
 - **Authentication** - credentials auto-generated on first boot and stored in `data/.credentials`. The session cookie persists across refreshes (7 days), and HTTP Basic is available for API clients such as `curl`.
 
@@ -53,7 +54,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 | Database | SQLite 3 + FTS5 (full-text) |
 | Frontend | React, Vite, Tailwind CSS v4, highlight.js |
 | Reverse proxy / auth | nginx + app-level auth (cookie session / HTTP Basic) |
-| LLM (optional) | OpenRouter API (`meta-llama/llama-3.1-8b-instruct`) |
+| LLM (optional) | OpenRouter API (`llama-3.1-8b` for reports, `llama-3.3-70b` for triage) |
 | Runtime | Docker / docker-compose |
 
 ## Architecture
@@ -180,7 +181,8 @@ Settings live in `data/settings.json` (file mode `0600` - treat it like a secret
 ### Usage
 
 - **Per paste** - open a paste and click **Analyze with LLM** for a structured analysis. The model looks for sensitive values and for **relationships/combinations** across lines (credential bundles, PII composites, infrastructure maps).
-- **Batch** - apply filters, then click **LLM Report** next to the export buttons. Every visible paste is analyzed individually; findings are deduplicated and correlated across pastes, and the report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
+- **Batch** - apply filters, then open the **AI** menu on the Pastes toolbar and choose **LLM Report**. Every visible paste is analyzed individually. Report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
+- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Escalated` for the filtered set.
 - **Consistent structure** - analyses are requested as JSON, validated, and rendered deterministically, so every report has the same sections regardless of model wording. The structured result is stored as `analysis.json` next to the report.
 - **Risk score** - each report carries a 0-100 score with the scale printed in the report: 0-24 Low, 25-49 Medium, 50-74 High, 75-100 Critical. The score is derived from the identified findings (severity, combination/context findings, category breadth, and cross-paste reuse), not proposed by the model, so it always reflects what was actually found. The Report Archive shows a colour-coded rating badge per entry (or "No rating" for legacy/unstructured reports).
 - **Archive** - every analysis is saved automatically and listed in the **Report Archive** tab.

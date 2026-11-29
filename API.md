@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.19.0**
+Current version: **1.20.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -16,6 +16,8 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/pastes/{id}` | Full paste content + detected secrets + triage state, `duplicate_count`, and auto-triage provenance |
 | PATCH | `/api/pastes/{id}/triage` | Update triage for one paste. Body: `{ "status"?: "new"\|"reviewed"\|"false_positive"\|"escalated", "note"?: "..." }`. Reviewer is taken from the session. Returns `{ triage_status, triage_note, triage_reviewer, triage_updated_at, triage_auto, triage_source }` |
 | POST | `/api/pastes/{id}/triage/identical` | Apply one decision to every paste with the same content hash. Body: `{ "status": "...", "note"?: "..." }`. Returns `{ updated: N }` |
+| POST | `/api/pastes/{id}/triage/suggestion/accept` | Apply the stored LLM suggestion through the normal triage path. Returns the updated triage state |
+| DELETE | `/api/pastes/{id}/triage/suggestion` | Dismiss the stored LLM suggestion for one paste |
 | GET | `/api/stats` | Filter-aware counts (pastes/secrets/passwords/sources) plus triage counts (`unreviewed`, `reviewed`, `false_positive`, `escalated`, with `*_all` totals). Params: same filter params as `/api/pastes` (no pagination), including `stale` |
 | GET | `/api/sources` | Source distribution. Optional: `?content_type=` |
 | GET | `/api/types` | Content-type distribution. Optional: `?source=` |
@@ -25,7 +27,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/indexer-info` | Update auto-index interval. Body: `{ "interval_seconds": N }` (minimum 3600) |
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex) |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive |
-| GET | `/api/version` | App version: `{ version: "1.19.0" }` |
+| GET | `/api/version` | App version: `{ version: "1.20.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |
@@ -39,6 +41,9 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/llm/report` | Start a batch report for the filtered pastes. Same filter params as `/api/pastes/export` |
 | GET | `/api/llm/report-status` | Report progress: `{ running, current, total, phase, final_report, error }` |
 | POST | `/api/llm/report-cancel` | Cancel an in-progress report |
+| POST | `/api/llm/triage` | Start a triage suggestion run over the filtered pastes. Params: same filters as `/api/pastes/export` plus `limit` (default 100, max 500) |
+| GET | `/api/llm/triage-status` | Triage run progress: `{ running, current, total, phase, error, cancelled, cached, suggested }` |
+| POST | `/api/llm/triage-cancel` | Cancel an in-progress triage suggestion run |
 | GET | `/api/llm/report-download` | Backward-compatible alias: newest archived batch report as a ZIP |
 | GET | `/api/reports` | List archived LLM reports: `{ reports: [{ id, type, created_at, title, paste_count?, risk_level?, risk_score? }] }` |
 | DELETE | `/api/reports` | Purge every archived report: `{ deleted: N }` |

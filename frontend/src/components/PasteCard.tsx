@@ -6,6 +6,7 @@ interface Props {
   has_passwords: boolean; has_secrets: boolean; secret_types: string[]; snippet: string
   first_seen: string
   triage_status?: string; triage_note?: string; triage_auto?: number
+  triage_suggestion?: string; triage_suggestion_confidence?: number; triage_suggestion_reason?: string
   duplicate_count?: number
   onClick: (id: string) => void
 }
@@ -24,9 +25,16 @@ const TRIAGE_BADGES: Record<string, { label: string; color: string }> = {
 }
 
 export default memo(function PasteCard(props: Props) {
-  const { id, filename, source, content_type, size, has_passwords, has_secrets, secret_types, snippet, first_seen, triage_status, triage_note, triage_auto, duplicate_count, onClick } = props
+  const { id, filename, source, content_type, size, has_passwords, has_secrets, secret_types, snippet, first_seen, triage_status, triage_note, triage_auto, triage_suggestion, triage_suggestion_confidence, triage_suggestion_reason, duplicate_count, onClick } = props
   const secretTypes = (secret_types || []).slice(0, 3)
   const badge = TRIAGE_BADGES[triage_status || ''] || null
+  const suggestion = triage_suggestion ? {
+    label: triage_suggestion === 'false_positive' ? 'FP'
+      : triage_suggestion === 'escalated' ? 'Esc' : 'Reviewed',
+    color: triage_suggestion === 'false_positive' ? '#ffd700'
+      : triage_suggestion === 'escalated' ? '#ff004d' : '#00ff41',
+    pct: Math.round((triage_suggestion_confidence ?? 0) * 100),
+  } : null
 
   // Format first_seen to a short readable date
   const indexedDate = first_seen ? first_seen.slice(0, 10) : ''
@@ -72,6 +80,13 @@ export default memo(function PasteCard(props: Props) {
 
       <div className="mt-2 flex items-end justify-between gap-2 min-w-0">
         <div className="flex flex-wrap gap-1 min-w-0">
+          {suggestion && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap"
+              style={{ color: suggestion.color, borderColor: `${suggestion.color}55`, backgroundColor: `${suggestion.color}14` }}
+              title={`LLM suggests ${suggestion.label === 'FP' ? 'false positive' : suggestion.label.toLowerCase()} (${suggestion.pct}%)${triage_suggestion_reason ? ` - ${triage_suggestion_reason}` : ''}`}>
+              LLM {suggestion.label} {suggestion.pct}%
+            </span>
+          )}
           {secretTypes.map(t => (
             <span key={t} className="text-[10px] px-1.5 py-0.5 rounded bg-[#ff004d]/5 text-[#ff004d]/70 break-all">{t}</span>
           ))}

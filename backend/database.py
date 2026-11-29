@@ -169,6 +169,19 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_meta_priority ON paste_meta(priority DESC);
         CREATE INDEX IF NOT EXISTS idx_meta_stale ON paste_meta(paste_id) WHERE triage_stale = 1;
 
+        CREATE TABLE IF NOT EXISTS triage_suggestions (
+            paste_id       TEXT PRIMARY KEY,
+            content_hash   TEXT NOT NULL DEFAULT '',
+            suggestion     TEXT NOT NULL DEFAULT '',
+            confidence     REAL NOT NULL DEFAULT 0,
+            reason         TEXT NOT NULL DEFAULT '',
+            model          TEXT NOT NULL DEFAULT '',
+            prompt_version INTEGER NOT NULL DEFAULT 1,
+            created_at     TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_suggestion_hash ON triage_suggestions(content_hash);
+
         CREATE INDEX IF NOT EXISTS idx_pastes_source ON pastes(source, triage_status, has_secrets, has_passwords, content_type);
         CREATE INDEX IF NOT EXISTS idx_pastes_content_type ON pastes(content_type, triage_status, has_secrets, has_passwords, source);
         CREATE INDEX IF NOT EXISTS idx_pastes_has_secrets ON pastes(has_secrets);
@@ -381,6 +394,12 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
             triage_stale=excluded.triage_stale
     """, (paste_id, new_hash, compute_priority(secret_types, has_passwords), stale))
 
+    # A suggestion only applies to the content it was generated from.
+    conn.execute(
+        "DELETE FROM triage_suggestions WHERE paste_id = ? AND content_hash != ?",
+        (paste_id, new_hash),
+    )
+
     if old_types != new_types:
         _adjust_type_counts(conn, old_types - new_types, -1)
         _adjust_type_counts(conn, new_types - old_types, +1)
@@ -413,6 +432,7 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
             """, (src["triage_status"], src["triage_note"], src["triage_reviewer"],
                   _now_iso(), src["id"], paste_id))
             conn.execute("UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?", (paste_id,))
+            conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
 
     if commit:
         conn.commit()
@@ -426,6 +446,7 @@ def delete_paste(paste_id, commit=True):
     conn.execute("DELETE FROM pastes WHERE id = ?", (paste_id,))
     conn.execute("DELETE FROM pastes_fts WHERE id = ?", (paste_id,))
     conn.execute("DELETE FROM paste_meta WHERE paste_id = ?", (paste_id,))
+    conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
     if row:
         _adjust_type_counts(conn, _split_types(row["secret_types"]), -1)
     if commit:
@@ -465,12 +486,15 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
                p.first_seen, p.modified_at,
                p.triage_status, p.triage_note, p.triage_reviewer, p.triage_updated_at,
                p.triage_auto,
+               s.suggestion AS triage_suggestion,
+               s.confidence AS triage_suggestion_confidence,
                (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
                    WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
                    LIMIT 100)) AS duplicate_count,
                CASE WHEN p.snippet = '' THEN substr(p.content, 1, 200) ELSE p.snippet END as snippet
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
+        LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
         WHERE {where} AND {col_expr} = ?
         ORDER BY p.first_seen DESC
         LIMIT ?
@@ -521,12 +545,15 @@ def search_pastes(query=None, source=None, content_type=None,
                p.first_seen, p.modified_at,
                p.triage_status, p.triage_note, p.triage_reviewer, p.triage_updated_at,
                p.triage_auto,
+               s.suggestion AS triage_suggestion,
+               s.confidence AS triage_suggestion_confidence,
                (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
                    WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
                    LIMIT 100)) AS duplicate_count,
                CASE WHEN p.snippet = '' THEN substr(p.content, 1, 200) ELSE p.snippet END as snippet
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
+        LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
         WHERE {where}
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?
@@ -651,6 +678,7 @@ def update_triage(paste_id: str, status: Optional[str] = None,
     conn = get_conn()
     cursor = conn.execute(f"UPDATE pastes SET {', '.join(sets)} WHERE id = ?", params)
     conn.execute("UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?", (paste_id,))
+    conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
     conn.commit()
     if cursor.rowcount == 0:
         return None
@@ -661,6 +689,65 @@ def update_triage(paste_id: str, status: Optional[str] = None,
         (paste_id,),
     ).fetchone()
     return dict(row)
+
+
+TRIAGE_SUGGESTIONS = ("reviewed", "false_positive", "escalated")
+
+
+def save_triage_suggestion(paste_id: str, content_hash: str, suggestion: str,
+                           confidence: float, reason: str, model: str,
+                           prompt_version: int) -> None:
+    if suggestion not in TRIAGE_SUGGESTIONS:
+        raise ValueError("Invalid triage suggestion")
+    conn = get_conn()
+    conn.execute("""
+        INSERT INTO triage_suggestions
+            (paste_id, content_hash, suggestion, confidence, reason, model, prompt_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(paste_id) DO UPDATE SET
+            content_hash=excluded.content_hash,
+            suggestion=excluded.suggestion,
+            confidence=excluded.confidence,
+            reason=excluded.reason,
+            model=excluded.model,
+            prompt_version=excluded.prompt_version,
+            created_at=excluded.created_at
+    """, (paste_id, content_hash, suggestion, float(confidence), reason or "",
+          model or "", int(prompt_version), _now_iso()))
+    conn.commit()
+
+
+def get_triage_suggestion(paste_id: str) -> Optional[dict]:
+    """Return the suggestion only if it was generated for the current content."""
+    conn = get_conn()
+    row = conn.execute("""
+        SELECT s.suggestion, s.confidence, s.reason, s.model, s.prompt_version, s.created_at
+        FROM triage_suggestions s
+        JOIN paste_meta m ON m.paste_id = s.paste_id
+        WHERE s.paste_id = ? AND s.content_hash = m.content_hash
+    """, (paste_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def find_suggestion_by_hash(content_hash: str, model: str, prompt_version: int) -> Optional[dict]:
+    """Find an existing suggestion for identical content to avoid re-billing."""
+    if not content_hash:
+        return None
+    conn = get_conn()
+    row = conn.execute("""
+        SELECT paste_id, suggestion, confidence, reason, model, prompt_version
+        FROM triage_suggestions
+        WHERE content_hash = ? AND model = ? AND prompt_version = ?
+        LIMIT 1
+    """, (content_hash, model, prompt_version)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_triage_suggestion(paste_id: str) -> bool:
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
@@ -695,6 +782,11 @@ def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
         "UPDATE paste_meta SET triage_stale = 0 WHERE content_hash = ?",
         (row["content_hash"],),
     )
+    conn.execute(
+        "DELETE FROM triage_suggestions WHERE paste_id IN "
+        "(SELECT paste_id FROM paste_meta WHERE content_hash = ?)",
+        (row["content_hash"],),
+    )
     conn.commit()
     return len(ids)
 
@@ -704,11 +796,15 @@ def get_paste_by_id(paste_id):
     row = conn.execute(
         """
         SELECT p.*, m.content_hash, m.priority,
+               s.suggestion AS triage_suggestion,
+               s.confidence AS triage_suggestion_confidence,
+               s.reason AS triage_suggestion_reason,
                (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
                    WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
                    LIMIT 100)) AS duplicate_count
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
+        LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
         WHERE p.id = ?
         """,
         (paste_id,),
@@ -854,6 +950,7 @@ def clear_all_data():
     conn.execute("DROP TABLE IF EXISTS pastes")
     conn.execute("DROP TABLE IF EXISTS secret_type_counts")
     conn.execute("DROP TABLE IF EXISTS paste_meta")
+    conn.execute("DROP TABLE IF EXISTS triage_suggestions")
     conn.commit()
     conn.execute("PRAGMA synchronous=NORMAL")
     try:
