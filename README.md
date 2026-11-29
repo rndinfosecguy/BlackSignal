@@ -33,18 +33,15 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Personal data detection** - identifies exposed personally identifiable information: `personal_email`, `ssn` (US Social Security Numbers), `passport` (passport numbers), `btc_address` (Bitcoin wallet addresses), `eth_address` (Ethereum wallet addresses), `name_dob` (name + date of birth on the same line)
 - **Detailed paste view** - detected secrets are shown at the top. Whole paste with inline highlighting can be expanded.
 - **Triage workflow** - mark each paste as `New`, `Reviewed`, `False positive` or `Escalated`, with a note and the reviewer recorded. Filter and count by triage state, and the selection survives re-indexing (only a full purge clears it).
-- **Duplicate handling** - identical pastes are grouped by content hash. A decision can be applied to every copy, and newly indexed copies inherit the most recent decision automatically.
-- **Priority queue** - a deterministic priority score from the detected categories (private keys first, then credentials/tokens, then PII), with **Priority / Newest** sorting and a **Needs triage** preset for all unreviewed pastes. Pastes changed after review can be filtered separately.
 - **Syntax highlighting** - highlight.js for different coding languages
 - **Dashboard** - overview tab showing technical and personal detection rates, triage progress (including a reviewed percentage), source/type distributions, and per-type breakdowns
 - **Comprehensive reindex** - optional full-content scan mode (bypasses size limits) for deep inspection of large files
 - **Periodic re-indexing** - automatic daily scan for new/changed pastes (interval configurable in the Config tab)
 - **Export findings** - download search results as CSV or JSON with the current filter state
-- **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment. Requires an OpenRouter API key (see [LLM Integration](#llm-integration-optional)).
-- **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report..
+- **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment.
+- **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report.
 - **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Escalated` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
-- **Authentication** - credentials auto-generated on first boot and stored in `data/.credentials`. The session cookie persists across refreshes (7 days), and HTTP Basic is available for API clients such as `curl`.
 
 ## Tech Stack
 
@@ -163,7 +160,7 @@ Visit `http://localhost:9090`
 
 ## LLM Integration (optional)
 
-The LLM features are **disabled by default** and entirely opt-in - without an API key the app behaves exactly as before. When enabled, paste content (first 200 KB per paste) is sent to [OpenRouter](https://openrouter.ai) for analysis. Obviously you need a balance on your [OpenRouter](https://openrouter.ai) account.
+The LLM features are **disabled by default** and entirely opt-in - without an API key the app behaves exactly as before. When enabled, you have a few more features to analyse and triage pastes. The project currently just supports [OpenRouter](https://openrouter.ai).
 
 ### Enable
 
@@ -176,22 +173,23 @@ The LLM features are **disabled by default** and entirely opt-in - without an AP
 }
 ```
 
-Settings live in `data/settings.json` (file mode `0600` - treat it like a secret). Older installs that still have `data/openrouter.json` are migrated automatically on startup (the old file is renamed to `openrouter.json.migrated`).
-
 ### Usage
 
 - **Per paste** - open a paste and click **Analyze with LLM** for a structured analysis. The model looks for sensitive values and for **relationships/combinations** across lines (credential bundles, PII composites, infrastructure maps).
-- **Batch** - apply filters, then open the **AI** menu on the Pastes toolbar and choose **LLM Report**. Every visible paste is analyzed individually. Report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
-- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Escalated` for the filtered set.
-- **Consistent structure** - analyses are requested as JSON, validated, and rendered deterministically, so every report has the same sections regardless of model wording. The structured result is stored as `analysis.json` next to the report.
-- **Risk score** - each report carries a 0-100 score with the scale printed in the report: 0-24 Low, 25-49 Medium, 50-74 High, 75-100 Critical. The score is derived from the identified findings (severity, combination/context findings, category breadth, and cross-paste reuse), not proposed by the model, so it always reflects what was actually found. The Report Archive shows a colour-coded rating badge per entry (or "No rating" for legacy/unstructured reports).
+- **Batch** - apply filters, then open the **AI** menu on the Pastes toolbar and choose **LLM Report**. Every paste matching your filters is analysed individually. The overall report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
+- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Escalated` for your current filter settings.
+- **Risk score** - each report carries a 0-100 score with the scale printed in the report: 0-24 Low, 25-49 Medium, 50-74 High, 75-100 Critical. The score is derived from the identified findings (severity, combination/context findings, category breadth, and cross-paste reuse).
 - **Archive** - every analysis is saved automatically and listed in the **Report Archive** tab.
 
 ### Limits
 
-- Only the first **200 KB** of each paste is analyzed.
-- Batch reports cover at most **500** pastes per run.
+- Only the first **200 KB** of each paste get analysed.
+- Batch reports cover at most **500** pastes per run (triage suggestions at most **100**).
 - The archive keeps the newest `REPORT_ARCHIVE_MAX` reports (default **100**).
+
+### Models used
+- `llama-3.1-8b` for reports
+- `llama-3.3-70b` for triage
 
 ## API Documentation
 
