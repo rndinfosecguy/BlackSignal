@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
-import { sourceColor, renderMarkdown } from './lib/utils'
+import { sourceColor, renderMarkdown, usageCostLabel, formatUsd, formatTokens } from './lib/utils'
+import type { LlmUsageTotals } from './lib/utils'
 import { checkSession, logout } from './lib/auth'
 import { lockScroll } from './lib/scrollLock'
 import SearchBar from './components/SearchBar'
@@ -140,9 +141,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [reindexToast, setReindexToast] = useState<string | null>(null)
   const [showLoadingOverlay, setShowLoadingOverlay] = useState(false)
   const [llmReportRunning, setLlmReportRunning] = useState(false)
-  const [llmReportProgress, setLlmReportProgress] = useState<{ current: number; total: number; phase?: string } | null>(null)
+  const [llmReportProgress, setLlmReportProgress] = useState<{ current: number; total: number; phase?: string; usage?: LlmUsageTotals | null } | null>(null)
   const [llmReportResult, setLlmReportResult] = useState<string | null>(null)
+  const [llmReportUsage, setLlmReportUsage] = useState<LlmUsageTotals | null>(null)
   const [llmReportError, setLlmReportError] = useState<string | null>(null)
+  const [llmBudget, setLlmBudget] = useState<{
+    monthly_budget_usd: number | null
+    month_cost_usd: number
+    month_unknown_cost_calls: number
+    percent: number
+    warn: boolean
+    over: boolean
+  } | null>(null)
   const [showLlmReport, setShowLlmReport] = useState(false)
   const [llmConfigured, setLlmConfigured] = useState(false)
   const [confirmLlmCancel, setConfirmLlmCancel] = useState(false)
@@ -167,12 +177,23 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setReindexToast(`Reindex complete: ${parts.join(', ')}`)
   }, [lastReindexResult])
 
+  const refreshLlmBudget = async () => {
+    try {
+      const res = await fetch('/api/llm/usage?days=7')
+      const data = await res.json()
+      if (data?.budget) setLlmBudget(data.budget)
+    } catch {
+      /* budget warning is informational only */
+    }
+  }
+
   // Fetch LLM config status for the report button
   useEffect(() => {
     fetch('/api/llm/config')
       .then(r => r.json())
       .then(d => setLlmConfigured(d.configured))
       .catch(() => setLlmConfigured(false))
+    refreshLlmBudget()
   }, [])
 
   // Show loading overlay when filters take > 1 second
@@ -380,6 +401,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
       return
     }
     setLlmReportResult(null)
+    setLlmReportUsage(null)
     setLlmReportError(null)
     setLlmReportRunning(true)
     setLlmReportProgress(null)
@@ -414,10 +436,16 @@ function MainApp({ username, onLogout }: MainAppProps) {
           const pr = await fetch('/api/llm/report-status')
           const pd = await pr.json()
           if (pd.running) {
-            setLlmReportProgress({ current: pd.current || 0, total: pd.total || 0, phase: pd.phase })
+            setLlmReportProgress({
+              current: pd.current || 0,
+              total: pd.total || 0,
+              phase: pd.phase,
+              usage: pd.usage ?? null,
+            })
           } else {
             clearInterval(poll)
             setLlmReportRunning(false)
+            setLlmReportUsage(pd.usage ?? null)
             if (pd.final_report) {
               setLlmReportResult(pd.final_report)
             } else if (pd.error) {
@@ -741,7 +769,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                           : 'Triage suggestions',
                         description: 'Suggest a status for each paste',
                         disabled: triageStarting || triageRunning,
-                        onClick: () => setConfirmTriage(true),
+                        onClick: () => { refreshLlmBudget(); setConfirmTriage(true) },
                       },
                     ]}
                   />
@@ -993,6 +1021,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
               {Math.min(stats?.total ?? 100, 100).toLocaleString()} pastes matching the current filters.
               Suggestions are not applied automatically. This uses OpenRouter credits.
             </div>
+            {llmBudget?.warn && (
+              <div className="text-[11px] text-[#ffd700] mb-4 leading-relaxed">
+                Monthly tracked LLM spend is {formatUsd(llmBudget.month_cost_usd)}
+                {llmBudget.monthly_budget_usd
+                  ? ` of $${llmBudget.monthly_budget_usd.toFixed(2)} (${llmBudget.percent}%)`
+                  : ''}.
+                This warning does not block the run.
+                {(llmBudget.month_unknown_cost_calls ?? 0) > 0 && (
+                  <> Some calls did not report a cost, so spend may be higher.</>
+                )}
+              </div>
+            )}
             <div className="flex items-center gap-3 justify-center">
               <button onClick={() => setConfirmTriage(false)}
                 className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
@@ -1106,6 +1146,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     {' · '}
                     {triageProgress.cached ?? 0} reused from cache
                   </div>
+                  {triageProgress.usage && triageProgress.usage.calls > 0 && (() => {
+                    const cost = usageCostLabel(triageProgress.usage)
+                    return (
+                      <div className="text-[11px] text-[#666666] mt-2" title={cost.title}>
+                        Cost: <span className={cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}>{cost.text}</span>
+                        {' · '}{formatTokens(triageProgress.usage.total_tokens)} tokens
+                        {(triageProgress.usage.cached_calls ?? 0) > 0 && (
+                          <> · {triageProgress.usage.cached_calls} cached ($0.00)</>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <div className="text-xs text-[#555555] mt-3">
                     Open a paste to review, accept or dismiss its suggestion.
                   </div>
@@ -1196,6 +1248,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   </button>
                 </div>
               )}
+              {llmReportResult && llmReportUsage && llmReportUsage.calls > 0 && (() => {
+                const cost = usageCostLabel(llmReportUsage)
+                return (
+                  <div className="pt-3 text-[11px] text-[#666666]" title={cost.title}>
+                    Report cost: <span className={cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}>{cost.text}</span>
+                    {' · '}{formatTokens(llmReportUsage.total_tokens)} tokens
+                    {(llmReportUsage.unknown_cost_calls ?? 0) > 0 && (
+                      <> · {llmReportUsage.unknown_cost_calls} call(s) without cost</>
+                    )}
+                  </div>
+                )
+              })()}
               {llmReportResult && (
                 <div className="py-4">
                   <div className="text-sm leading-relaxed" dangerouslySetInnerHTML={{ __html: renderMarkdown(llmReportResult) }} />

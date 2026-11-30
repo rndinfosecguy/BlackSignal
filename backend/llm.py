@@ -37,6 +37,7 @@ _report_progress = {
     "final_report": None,
     "error": None,
     "cancelled": False,
+    "usage": None,
     "_per_paste_files": None,
 }
 
@@ -58,12 +59,12 @@ def get_report_files() -> list[dict] | None:
 
 def reset_report_progress() -> None:
     with _report_progress_lock:
-        _report_progress.update(running=False, current=0, total=0, phase="", final_report=None, error=None, cancelled=False, _per_paste_files=None)
+        _report_progress.update(running=False, current=0, total=0, phase="", final_report=None, error=None, cancelled=False, usage=None, _per_paste_files=None)
 
 
 def _set_report_running(total: int) -> None:
     with _report_progress_lock:
-        _report_progress.update(running=True, current=0, total=total, phase="analyzing", final_report=None, error=None, cancelled=False, _per_paste_files=None)
+        _report_progress.update(running=True, current=0, total=total, phase="analyzing", final_report=None, error=None, cancelled=False, usage=None, _per_paste_files=None)
 
 
 def begin_report() -> bool:
@@ -78,7 +79,8 @@ def begin_report() -> bool:
             return False
         _report_progress.update(
             running=True, current=0, total=0, phase="preparing",
-            final_report=None, error=None, cancelled=False, _per_paste_files=None,
+            final_report=None, error=None, cancelled=False, usage=None,
+            _per_paste_files=None,
         )
         return True
 
@@ -90,20 +92,31 @@ def _set_report_progress(current: int, phase: str = "") -> None:
             _report_progress["phase"] = phase
 
 
-def _set_report_done(report: str, per_paste_files: list[dict] | None = None) -> None:
+def _set_report_done(report: str, per_paste_files: list[dict] | None = None,
+                     usage: dict | None = None) -> None:
     with _report_progress_lock:
         _report_progress.update(
             running=False,
             final_report=report,
             phase="complete",
             current=_report_progress["total"],
+            usage=usage,
             _per_paste_files=per_paste_files,
         )
 
 
-def _set_report_error(error: str) -> None:
+def _set_report_error(error: str, usage: dict | None = None) -> None:
     with _report_progress_lock:
         _report_progress.update(running=False, phase="error", error=error)
+        if usage is not None:
+            _report_progress["usage"] = usage
+
+
+def _set_report_usage(usage: dict | None) -> None:
+    if usage is None:
+        return
+    with _report_progress_lock:
+        _report_progress["usage"] = usage
 
 
 def cancel_report() -> None:
@@ -138,10 +151,57 @@ def get_key_preview() -> str:
     return settings.get_key_preview()
 
 
+def _record_usage(usage_ctx: dict | None, model: str, usage: dict | None = None,
+                  cost_status: str | None = None, success: bool = True,
+                  error: str | None = None) -> None:
+    """Persist token/cost usage for one request. Never raises.
+
+    OpenRouter returns ``usage.cost`` for paid requests; no cost is estimated
+    when it is missing, so totals only ever contain reported spend.
+    """
+    if not usage_ctx:
+        return
+    try:
+        import database
+
+        usage = usage or {}
+        prompt = int(usage.get("prompt_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        total = int(usage.get("total_tokens") or (prompt + completion))
+        raw_cost = usage.get("cost", usage.get("cost_usd"))
+        cost = None
+        if raw_cost is not None:
+            try:
+                cost = float(raw_cost)
+            except (TypeError, ValueError):
+                cost = None
+        status = cost_status or ("ok" if cost is not None else "unavailable")
+        database.record_llm_usage(
+            feature=usage_ctx.get("feature") or "unknown",
+            model=model,
+            run_id=usage_ctx.get("run_id") or "",
+            paste_id=usage_ctx.get("paste_id"),
+            report_id=usage_ctx.get("report_id"),
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=total,
+            cost_usd=cost,
+            cost_status=status,
+            success=success,
+            error=error[:500] if error else None,
+        )
+    except Exception:
+        logger.exception("Failed to record LLM usage (non-fatal)")
+
+
 def _call_llm(messages: list, temperature: float = 0.3,
               max_tokens: int = 2000, json_mode: bool = False,
-              model: str | None = None) -> str:
+              model: str | None = None,
+              usage_ctx: dict | None = None) -> str:
     """Send a chat request to OpenRouter and return the response text.
+
+    When ``usage_ctx`` is supplied the request's token usage and reported cost
+    are recorded against its feature/run/paste context.
 
     Raises:
         ValueError: if OpenRouter is not configured.
@@ -151,8 +211,9 @@ def _call_llm(messages: list, temperature: float = 0.3,
     if not key:
         raise ValueError("OpenRouter not configured - add a key in the Config tab")
 
+    resolved_model = model or MODEL
     payload = {
-        "model": model or MODEL,
+        "model": resolved_model,
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": temperature,
@@ -182,13 +243,28 @@ def _call_llm(messages: list, temperature: float = 0.3,
             detail = e.read().decode("utf-8")[:200]
         except Exception:
             pass
-        raise RuntimeError(
-            f"OpenRouter API error (HTTP {e.code}): {detail or e.reason}"
-        ) from e
+        message = f"OpenRouter API error (HTTP {e.code}): {detail or e.reason}"
+        _record_usage(usage_ctx, resolved_model, success=False, error=message)
+        raise RuntimeError(message) from e
     except URLError as e:
-        raise RuntimeError(f"OpenRouter connection failed: {e.reason}") from e
+        message = f"OpenRouter connection failed: {e.reason}"
+        _record_usage(usage_ctx, resolved_model, success=False, error=message)
+        raise RuntimeError(message) from e
     except OSError as e:
-        raise RuntimeError(f"OpenRouter request failed: {e}") from e
+        message = f"OpenRouter request failed: {e}"
+        _record_usage(usage_ctx, resolved_model, success=False, error=message)
+        raise RuntimeError(message) from e
+    except ValueError as e:
+        message = f"OpenRouter returned invalid JSON: {e}"
+        _record_usage(usage_ctx, resolved_model, success=False, error=message)
+        raise RuntimeError(message) from e
+
+    # Record usage before parsing the choice: the request was paid for even if
+    # the response shape is unexpected.
+    _record_usage(
+        usage_ctx, resolved_model,
+        usage=data.get("usage") if isinstance(data, dict) else None,
+    )
 
     try:
         choice = data["choices"][0]["message"]
@@ -221,8 +297,12 @@ def _fallback_markdown(raw: str, title: str | None = None) -> str:
     return "\n".join(out)
 
 
-def summarize_paste(paste_id: str, content: str, title: str | None = None) -> dict:
+def summarize_paste(paste_id: str, content: str, title: str | None = None,
+                    usage_ctx: dict | None = None) -> dict:
     """Analyse one paste and return ``{structured, analysis, markdown}``.
+
+    ``usage_ctx`` (feature/run_id/paste_id/report_id) is forwarded so every
+    request, including the JSON repair retry, is tracked.
 
     Raises:
         ValueError: if OpenRouter is not configured.
@@ -232,7 +312,8 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None) -> di
     hints = structure.hint_block(truncated)
     messages = analysis.build_single_messages(truncated, hints)
 
-    raw = _call_llm(messages, temperature=0.1, max_tokens=3000, json_mode=True)
+    raw = _call_llm(messages, temperature=0.1, max_tokens=3000, json_mode=True,
+                    usage_ctx=usage_ctx)
     obj = analysis.extract_json(raw)
 
     if obj is None:
@@ -243,6 +324,7 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None) -> di
                 {"role": "user", "content": analysis.REPAIR_PROMPT},
             ],
             temperature=0.1, max_tokens=3000, json_mode=True,
+            usage_ctx=usage_ctx,
         )
         obj = analysis.extract_json(repaired)
         if obj is None:
@@ -262,10 +344,11 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None) -> di
     }
 
 
-def summarize_batch(compact: str) -> dict:
+def summarize_batch(compact: str, usage_ctx: dict | None = None) -> dict:
     """Generate the batch narrative (summary/risk/highlights) from aggregated JSON."""
     messages = analysis.build_batch_messages(compact)
-    raw = _call_llm(messages, temperature=0.1, max_tokens=1500, json_mode=True)
+    raw = _call_llm(messages, temperature=0.1, max_tokens=1500, json_mode=True,
+                    usage_ctx=usage_ctx)
     obj = analysis.extract_json(raw)
 
     if obj is None:
@@ -275,6 +358,7 @@ def summarize_batch(compact: str) -> dict:
                 {"role": "user", "content": analysis.BATCH_REPAIR_PROMPT},
             ],
             temperature=0.1, max_tokens=1500, json_mode=True,
+            usage_ctx=usage_ctx,
         )
         obj = analysis.extract_json(repaired)
         if obj is None:
@@ -334,6 +418,8 @@ _triage_progress = {
     "cancelled": False,
     "cached": 0,
     "suggested": 0,
+    "run_id": None,
+    "usage": None,
 }
 
 
@@ -342,15 +428,22 @@ def get_triage_progress() -> dict:
         return dict(_triage_progress)
 
 
-def begin_triage(total: int) -> bool:
+def begin_triage(total: int, run_id: str | None = None) -> bool:
     with _triage_lock:
         if _triage_progress["running"]:
             return False
         _triage_progress.update(
             running=True, current=0, total=total, phase="analyzing",
             error=None, cancelled=False, cached=0, suggested=0,
+            run_id=run_id, usage=None,
         )
         return True
+
+
+def set_triage_usage(usage: dict | None) -> None:
+    """Attach the aggregate tracked usage for the current triage run."""
+    with _triage_lock:
+        _triage_progress["usage"] = usage
 
 
 def set_triage_progress(current: int, phase: str | None = None,
@@ -566,11 +659,12 @@ def _finalize_triage_suggestion(parsed: dict | None, findings: list,
     return parsed
 
 
-def suggest_triage(paste: dict) -> dict | None:
+def suggest_triage(paste: dict, usage_ctx: dict | None = None) -> dict | None:
     """Ask the model for a triage suggestion. Returns None on unusable output."""
     messages = build_triage_messages(paste)
     findings = paste.get("secrets_detail") or []
-    raw = _call_llm(messages, temperature=0.1, max_tokens=300, json_mode=True, model=TRIAGE_MODEL)
+    raw = _call_llm(messages, temperature=0.1, max_tokens=300, json_mode=True,
+                    model=TRIAGE_MODEL, usage_ctx=usage_ctx)
     parsed = _finalize_triage_suggestion(
         normalize_triage_suggestion(analysis.extract_json(raw)), findings, paste
     )
@@ -582,6 +676,7 @@ def suggest_triage(paste: dict) -> dict | None:
             {"role": "user", "content": TRIAGE_REPAIR_PROMPT},
         ],
         temperature=0.1, max_tokens=300, json_mode=True, model=TRIAGE_MODEL,
+        usage_ctx=usage_ctx,
     )
     return _finalize_triage_suggestion(
         normalize_triage_suggestion(analysis.extract_json(repaired)), findings, paste

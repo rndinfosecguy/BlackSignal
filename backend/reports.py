@@ -143,8 +143,20 @@ def _prune() -> None:
 
 # ── save ─────────────────────────────────────────────────────────────────────
 
+def _apply_usage(meta: dict, usage: dict | None) -> None:
+    """Copy tracked LLM usage into report metadata (archive display)."""
+    if not usage:
+        return
+    meta["cost_usd"] = usage.get("cost_usd")
+    meta["cost_known_calls"] = usage.get("known_cost_calls", 0)
+    meta["cost_unknown_calls"] = usage.get("unknown_cost_calls", 0)
+    meta["cost_cached_calls"] = usage.get("cached_calls", 0)
+    meta["total_tokens"] = usage.get("total_tokens", 0)
+    meta["cost_complete"] = usage.get("cost_complete", True)
+
+
 def save_single(paste_meta: dict, markdown: str, model: str | None = None,
-                analysis: dict | None = None) -> str:
+                analysis: dict | None = None, usage: dict | None = None) -> str:
     """Persist a single-paste analysis. Returns the new report id."""
     report_id = _new_id()
     path = os.path.join(base_dir(), report_id)
@@ -171,6 +183,7 @@ def save_single(paste_meta: dict, markdown: str, model: str | None = None,
     if isinstance(risk, dict):
         meta["risk_level"] = risk.get("level")
         meta["risk_score"] = risk.get("score")
+    _apply_usage(meta, usage)
     _write_atomic(os.path.join(path, "meta.json"), json.dumps(meta, indent=2))
     _write_atomic(os.path.join(path, "report.md"), markdown)
     if analysis is not None:
@@ -182,7 +195,8 @@ def save_single(paste_meta: dict, markdown: str, model: str | None = None,
 def save_batch(meta_fields: dict, markdown: str,
                per_paste_files: list[dict], model: str | None = None,
                pastes: list[dict] | None = None,
-               analysis: dict | None = None) -> str:
+               analysis: dict | None = None,
+               usage: dict | None = None) -> str:
     """Persist a multi-paste report plus its per-paste analyses.
 
     ``pastes`` is the structured list of pastes included in the report
@@ -210,6 +224,7 @@ def save_batch(meta_fields: dict, markdown: str,
     if isinstance(risk, dict):
         meta["risk_level"] = risk.get("level")
         meta["risk_score"] = risk.get("score")
+    _apply_usage(meta, usage)
     _write_atomic(os.path.join(path, "meta.json"), json.dumps(meta, indent=2))
     _write_atomic(os.path.join(path, "report.md"), markdown)
     if pastes is not None:

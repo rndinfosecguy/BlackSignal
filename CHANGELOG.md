@@ -6,6 +6,29 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.23.0] - 2026-11-30
+
+### Added
+- **LLM cost tracking.** Every OpenRouter request records its feature, model, run,
+  token counts and the provider-reported `usage.cost` in a new `llm_usage` table.
+  Costs are never estimated: when OpenRouter does not return a cost the call is marked
+  unavailable and any known total is shown as a lower bound.
+- Triage and batch report modals show the tracked cost, token total and cached count
+  for the run. Archived reports store the same usage in `meta.json`.
+- The Config tab has an **LLM usage** card with today, 7-day, 30-day and all-time
+  totals, per-feature and per-model breakdowns, recent runs, and an optional monthly
+  budget warning. The warning appears in the Config tab and the triage confirmation,
+  and never blocks a run.
+
+### Changed
+- `/api/llm/triage-status` and `/api/llm/report-status` include a `usage` object for
+  the current run.
+- `POST /api/llm/summarize/{id}` returns the tracked `usage` for the analysis.
+- `GET /api/reports` metadata includes the tracked cost and token fields for new
+  reports.
+
+---
+
 ## [1.22.0] - 2026-11-29
 
 ### Added

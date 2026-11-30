@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.22.0-brightgreen)
+![Version](https://img.shields.io/badge/version-1.23.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.22.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.23.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -42,6 +42,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment.
 - **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report.
 - **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Escalated` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
+- **LLM usage tracking (optional)** - records token counts and the cost reported by OpenRouter for every request. An optional monthly budget warning is available.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
 
 ## Tech Stack

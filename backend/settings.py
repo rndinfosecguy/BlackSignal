@@ -4,7 +4,8 @@ Single store for runtime configuration, including the OpenRouter API key:
 
     {
       "reindex_interval": 86400,
-      "openrouter_key": "sk-or-v1-..."
+      "openrouter_key": "sk-or-v1-...",
+      "llm_monthly_budget_usd": 5
     }
 
 Writes are atomic (temp file + ``os.replace``) and the file is ``0600`` because
@@ -104,6 +105,40 @@ def get_key_preview() -> str:
     if not key or len(key) < 8:
         return ""
     return f"{key[:8]}...{key[-4:]}"
+
+
+# ── LLM monthly budget warning ───────────────────────────────────────────────
+
+def get_llm_monthly_budget() -> float | None:
+    """Return the optional monthly spend warning threshold in USD."""
+    value = load().get("llm_monthly_budget_usd")
+    try:
+        budget = float(value)
+    except (TypeError, ValueError):
+        return None
+    return budget if budget > 0 else None
+
+
+def set_llm_monthly_budget(budget: float | None) -> None:
+    """Persist the monthly budget warning threshold (``None``/0 clears it)."""
+    value = None
+    if budget is not None:
+        try:
+            value = float(budget)
+        except (TypeError, ValueError):
+            raise ValueError("Budget must be a number")
+        if value < 0:
+            raise ValueError("Budget must be zero or greater")
+        if value == 0:
+            value = None
+
+    def _apply(data: dict) -> None:
+        if value is None:
+            data.pop("llm_monthly_budget_usd", None)
+        else:
+            data["llm_monthly_budget_usd"] = round(value, 2)
+
+    _update(_apply)
 
 
 # ── migration ────────────────────────────────────────────────────────────────

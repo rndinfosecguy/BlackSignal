@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from urllib.parse import unquote, urlsplit
@@ -20,7 +21,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_content_types, get_secret_types, get_stats, get_stats_filtered, clear_all_data, DB_PATH, count_pastes, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
     save_triage_suggestion, find_suggestion_by_hash, get_triage_suggestion, delete_triage_suggestion, \
-    rebuild_content_groups
+    rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval
 import llm
 import reports
@@ -685,8 +686,15 @@ def api_llm_summarize(paste_id: str):
     if not content:
         raise HTTPException(status_code=400, detail="Paste has no content")
     title = f"{paste.get('source', '?')}:{paste.get('filename') or paste_id}"
+    run_id = uuid.uuid4().hex
+    usage_ctx = {
+        "feature": "summarize",
+        "run_id": run_id,
+        "paste_id": paste_id,
+    }
     try:
-        result = llm.summarize_paste(paste_id, content, title=title)
+        result = llm.summarize_paste(paste_id, content, title=title,
+                                     usage_ctx=usage_ctx)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -694,6 +702,7 @@ def api_llm_summarize(paste_id: str):
         raise HTTPException(status_code=502, detail=str(e))
 
     markdown = result["markdown"]
+    usage = get_llm_usage_run(run_id)
 
     # Persist to the report archive (best-effort — never fail the analysis).
     report_id = None
@@ -707,6 +716,7 @@ def api_llm_summarize(paste_id: str):
             markdown,
             model=llm.MODEL,
             analysis=result.get("analysis"),
+            usage=usage,
         )
     except Exception:
         logger.exception("Failed to archive single-paste report %s", paste_id)
@@ -716,7 +726,36 @@ def api_llm_summarize(paste_id: str):
         "analysis": result.get("analysis"),
         "structured": result.get("structured", False),
         "report_id": report_id,
+        "usage": usage,
     }
+
+
+@app.get("/api/llm/usage")
+def api_llm_usage(days: int = Query(30, ge=1, le=3650)):
+    """Tracked OpenRouter usage: totals, per-feature/model, daily, recent runs."""
+    summary = get_llm_usage_summary(days)
+    budget = settings.get_llm_monthly_budget()
+    month = summary["totals"]["month"]
+    percent = round((month["cost_usd"] / budget) * 100, 1) if budget else 0.0
+    summary["budget"] = {
+        "monthly_budget_usd": budget,
+        "month_cost_usd": month["cost_usd"],
+        "month_unknown_cost_calls": month["unknown_cost_calls"],
+        "percent": percent,
+        "warn": bool(budget and percent >= 80),
+        "over": bool(budget and month["cost_usd"] >= budget),
+    }
+    return summary
+
+
+@app.post("/api/llm/budget")
+def api_llm_budget(body: dict = Body(...)):
+    """Set or clear the monthly spend warning threshold (warn-only, never blocks)."""
+    try:
+        settings.set_llm_monthly_budget(body.get("monthly_budget_usd"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"monthly_budget_usd": settings.get_llm_monthly_budget()}
 
 
 @app.get("/api/llm/key")
@@ -856,6 +895,9 @@ def api_llm_report(
         llm.reset_report_progress()
         return {"status": "done", "report": "No pastes matched the current filters."}
 
+    run_id = uuid.uuid4().hex
+    report_ctx = {"feature": "report", "run_id": run_id}
+
     def _generate():
         llm._set_report_running(total)
         per_paste_files: list[dict] = []
@@ -868,8 +910,10 @@ def api_llm_report(
 
         for i, row in enumerate(rows):
             if llm.is_report_cancelled():
+                llm._set_report_usage(get_llm_usage_run(run_id))
                 return
             if llm.get_report_progress().get("phase") == "error":
+                llm._set_report_usage(get_llm_usage_run(run_id))
                 return
             pid = row.get("id", "unknown")
             row_source = row.get("source", "?")
@@ -922,7 +966,10 @@ def api_llm_report(
             )
 
             try:
-                result = llm.summarize_paste(pid, content, title=title)
+                result = llm.summarize_paste(
+                    pid, content, title=title,
+                    usage_ctx={**report_ctx, "paste_id": pid},
+                )
                 structured = result.get("analysis") if result.get("structured") else None
                 if structured:
                     entry["findings"] = len(structured.get("findings") or [])
@@ -944,10 +991,13 @@ def api_llm_report(
             llm._set_report_progress(i + 1)
 
         if llm.is_report_cancelled():
+            llm._set_report_usage(get_llm_usage_run(run_id))
             return
         llm._set_report_progress(total, phase="aggregating")
         if not per_paste_files:
-            llm._set_report_error("No summaries could be generated")
+            llm._set_report_error(
+                "No summaries could be generated", get_llm_usage_run(run_id)
+            )
             return
 
         filters = {
@@ -990,9 +1040,9 @@ def api_llm_report(
         }, separators=(",", ":"))
 
         try:
-            narrative = llm.summarize_batch(compact)
+            narrative = llm.summarize_batch(compact, usage_ctx=report_ctx)
         except (ValueError, RuntimeError) as e:
-            llm._set_report_error(str(e))
+            llm._set_report_error(str(e), get_llm_usage_run(run_id))
             return
         # The rating is derived from the identified findings (and correlations).
         narrative["risk"] = analysis.compute_risk(deduped, correlations)
@@ -1006,7 +1056,8 @@ def api_llm_report(
             total_analyzed=len(pastes_meta),
             regex_findings_markdown=_build_detailed_findings(regex_findings),
         )
-        llm._set_report_done(report_text, per_paste_files)
+        usage = get_llm_usage_run(run_id)
+        llm._set_report_done(report_text, per_paste_files, usage=usage)
 
         # Persist to the report archive (best-effort — never fail the run).
         try:
@@ -1022,6 +1073,7 @@ def api_llm_report(
                     "correlations": correlations,
                     "analysed": analysed,
                 },
+                usage=usage,
             )
         except Exception:
             logger.exception("Failed to archive batch report")
@@ -1040,13 +1092,21 @@ def api_llm_report_cancel():
     return {"status": "cancelled"}
 
 
-def _run_triage_suggestions(ids: list[str]) -> None:
+def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
     """Background worker: generate triage suggestions for a list of paste ids."""
     cached = 0
     suggested = 0
+
+    def _record_cached(pid: str) -> None:
+        record_llm_usage(
+            "triage", llm.TRIAGE_MODEL, run_id=run_id, paste_id=pid,
+            cost_usd=0.0, cost_status="cached",
+        )
+
     try:
         for i, pid in enumerate(ids, 1):
             if llm.is_triage_cancelled():
+                llm.set_triage_usage(get_llm_usage_run(run_id))
                 return
             paste = get_paste_by_id(pid)
             if not paste:
@@ -1059,6 +1119,7 @@ def _run_triage_suggestions(ids: list[str]) -> None:
             if (existing
                     and existing.get("prompt_version") == llm.TRIAGE_PROMPT_VERSION
                     and existing.get("model") == llm.TRIAGE_MODEL):
+                _record_cached(pid)
                 cached += 1
                 llm.set_triage_progress(i, cached=cached, suggested=suggested)
                 continue
@@ -1071,10 +1132,15 @@ def _run_triage_suggestions(ids: list[str]) -> None:
                     pid, content_hash, copy["suggestion"], copy["confidence"],
                     copy["reason"], llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION,
                 )
+                _record_cached(pid)
                 cached += 1
             else:
                 try:
-                    res = llm.suggest_triage(paste)
+                    res = llm.suggest_triage(
+                        paste,
+                        usage_ctx={"feature": "triage", "run_id": run_id,
+                                   "paste_id": pid},
+                    )
                 except Exception as exc:
                     logger.warning("Triage suggestion failed for %s: %s", pid, exc)
                     res = None
@@ -1085,9 +1151,11 @@ def _run_triage_suggestions(ids: list[str]) -> None:
                     )
                     suggested += 1
             llm.set_triage_progress(i, cached=cached, suggested=suggested)
+        llm.set_triage_usage(get_llm_usage_run(run_id))
         llm.finish_triage()
     except Exception as exc:
         logger.exception("Triage suggestion run failed")
+        llm.set_triage_usage(get_llm_usage_run(run_id))
         llm.finish_triage(str(exc))
 
 
@@ -1140,12 +1208,13 @@ def api_llm_triage(
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
 
-    if not llm.begin_triage(len(rows)):
+    run_id = uuid.uuid4().hex
+    if not llm.begin_triage(len(rows), run_id=run_id):
         raise HTTPException(status_code=409, detail="A triage run is already in progress")
 
     ids = [row["id"] for row in rows]
-    threading.Thread(target=_run_triage_suggestions, args=(ids,), daemon=True).start()
-    return {"status": "started", "total": len(ids)}
+    threading.Thread(target=_run_triage_suggestions, args=(ids, run_id), daemon=True).start()
+    return {"status": "started", "total": len(ids), "run_id": run_id}
 
 
 @app.get("/api/llm/triage-status")

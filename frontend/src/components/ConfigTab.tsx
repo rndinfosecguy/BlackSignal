@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { lockScroll } from '../lib/scrollLock'
+import { usageCostLabel, formatUsd, formatTokens } from '../lib/utils'
+import type { LlmUsageTotals } from '../lib/utils'
 
 interface DbStats {
   db_size_bytes: number
@@ -76,6 +78,54 @@ interface IndexerInfo {
   running: boolean
 }
 
+interface UsageGroup extends LlmUsageTotals {
+  name: string
+}
+
+interface UsageRun {
+  run_id: string
+  feature: string
+  started_at: string
+  finished_at: string
+  calls: number
+  total_tokens: number
+  cost_usd: number
+  unknown_cost_calls: number
+  cached_calls: number
+  cost_complete: boolean
+}
+
+interface LlmBudget {
+  monthly_budget_usd: number | null
+  month_cost_usd: number
+  month_unknown_cost_calls: number
+  percent: number
+  warn: boolean
+  over: boolean
+}
+
+interface LlmUsageSummary {
+  window_days: number
+  totals: {
+    today: LlmUsageTotals
+    days_7: LlmUsageTotals
+    days_30: LlmUsageTotals
+    all: LlmUsageTotals
+    month: LlmUsageTotals
+  }
+  features: UsageGroup[]
+  models: UsageGroup[]
+  daily: { date: string; calls: number; total_tokens: number; cost_usd: number; unknown_cost_calls: number }[]
+  runs: UsageRun[]
+  budget: LlmBudget
+}
+
+const FEATURE_LABELS: Record<string, string> = {
+  triage: 'Triage suggestions',
+  report: 'Batch reports',
+  summarize: 'Single analyses',
+}
+
 interface LastReindex {
   indexed: number
   deleted: number
@@ -86,6 +136,49 @@ interface LastReindex {
   last_attempt_at?: string
   last_error?: string | null
   last_error_at?: string
+}
+
+function UsageTotal({ label, usage }: { label: string; usage: LlmUsageTotals }) {
+  const cost = usageCostLabel(usage)
+  return (
+    <div>
+      <div className="text-xs text-[#555555] mb-1">{label}</div>
+      <div className={`text-sm ${cost.partial ? 'text-[#ffd700]' : 'text-[#e8e8e8]'}`} title={cost.title}>
+        {cost.text}
+      </div>
+      <div className="text-[10px] text-[#666666] mt-0.5">
+        {usage.calls > 0 ? `${formatTokens(usage.total_tokens)} tokens · ${usage.calls} call${usage.calls === 1 ? '' : 's'}` : 'No calls'}
+      </div>
+    </div>
+  )
+}
+
+function UsageTable({ title, rows, label }: {
+  title: string
+  rows: UsageGroup[]
+  label: (name: string) => string
+}) {
+  if (rows.length === 0) return null
+  return (
+    <div>
+      <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">{title}</div>
+      <div className="space-y-1">
+        {rows.map(row => {
+          const cost = usageCostLabel(row)
+          return (
+            <div key={row.name} className="grid grid-cols-[1fr_auto_auto_auto] items-baseline gap-3 text-xs">
+              <span className="text-[#c8c8c8] truncate" title={label(row.name)}>{label(row.name)}</span>
+              <span className="text-[#555555] text-right tabular-nums">{row.calls}</span>
+              <span className="text-[#777777] text-right tabular-nums">{formatTokens(row.total_tokens)}</span>
+              <span className={`text-right tabular-nums ${cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}`} title={cost.title}>
+                {cost.text}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 interface Props {
@@ -107,6 +200,11 @@ export default function ConfigTab({ onReindex }: Props) {
   const [editingInterval, setEditingInterval] = useState(false)
   const [intervalValue, setIntervalValue] = useState('')
   const [intervalError, setIntervalError] = useState<string | null>(null)
+  const [usage, setUsage] = useState<LlmUsageSummary | null>(null)
+  const [usageDays, setUsageDays] = useState(30)
+  const [budgetInput, setBudgetInput] = useState('')
+  const [budgetMsg, setBudgetMsg] = useState<string | null>(null)
+  const [savingBudget, setSavingBudget] = useState(false)
 
   useEffect(() => {
     fetch('/api/db-stats')
@@ -118,6 +216,20 @@ export default function ConfigTab({ onReindex }: Props) {
       .then(d => setKeyPreview(d.key_preview || ''))
       .catch(() => {})
   }, [])
+
+  // Tracked LLM usage (Config-only). Refetched when the range changes.
+  useEffect(() => {
+    let cancelled = false
+    fetch(`/api/llm/usage?days=${usageDays}`)
+      .then(r => r.json())
+      .then((d: LlmUsageSummary) => {
+        if (cancelled) return
+        setUsage(d)
+        setBudgetInput(d.budget?.monthly_budget_usd ? String(d.budget.monthly_budget_usd) : '')
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [usageDays])
 
   // Indexer state changes at runtime (reindex runs, interval changes) — keep the
   // in-memory endpoints fresh while this tab is open instead of a one-shot read.
@@ -247,6 +359,34 @@ export default function ConfigTab({ onReindex }: Props) {
   const triggerReindex = (mode: string) => {
     setConfirmReindex(null)
     onReindex(mode)
+  }
+
+  const handleSaveBudget = async () => {
+    const trimmed = budgetInput.trim()
+    const value = trimmed === '' ? null : parseFloat(trimmed)
+    if (value !== null && (isNaN(value) || value < 0)) {
+      setBudgetMsg('Enter a positive amount, or leave it blank to disable.')
+      return
+    }
+    setSavingBudget(true)
+    setBudgetMsg(null)
+    try {
+      const res = await fetch('/api/llm/budget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monthly_budget_usd: value }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Failed to save budget')
+      setBudgetMsg(value ? 'Budget warning saved.' : 'Budget warning disabled.')
+      const refreshed = await fetch(`/api/llm/usage?days=${usageDays}`).then(r => r.json())
+      setUsage(refreshed)
+      setTimeout(() => setBudgetMsg(null), 3000)
+    } catch (e: unknown) {
+      setBudgetMsg(e instanceof Error ? e.message : 'Failed to save budget')
+    } finally {
+      setSavingBudget(false)
+    }
   }
 
   const fmt = (bytes: number): string => {
@@ -604,6 +744,127 @@ export default function ConfigTab({ onReindex }: Props) {
               <div className="text-xs text-[#00ff41]">{saveMsg}</div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* LLM usage section */}
+      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
+        <div className="flex items-center justify-between mb-4 gap-3">
+          <div className="text-xs text-[#888888] font-medium uppercase tracking-wider">
+            LLM usage
+          </div>
+          <div className="flex items-center gap-1">
+            {[7, 30, 90].map(days => (
+              <button key={days} onClick={() => setUsageDays(days)}
+                className={`text-[10px] px-2 py-1 rounded border transition-all cursor-pointer ${
+                  usageDays === days
+                    ? 'border-[#00e5ff] text-[#00e5ff]'
+                    : 'border-[#222222] text-[#555555] hover:text-[#888888]'
+                }`}>
+                {days}d
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {usage ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <UsageTotal label="Today" usage={usage.totals.today} />
+              <UsageTotal label="7 days" usage={usage.totals.days_7} />
+              <UsageTotal label="30 days" usage={usage.totals.days_30} />
+              <UsageTotal label="All time" usage={usage.totals.all} />
+            </div>
+
+            {usage.totals.all.unknown_cost_calls > 0 && (
+              <div className="text-[11px] text-[#ffd700]/80"
+                title="Costs come only from OpenRouter's usage.cost; they are never estimated.">
+                {usage.totals.all.unknown_cost_calls.toLocaleString()} call(s) did not return a cost.
+                Known totals are lower bounds.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5 border-t border-[#222222] pt-4">
+              <UsageTable title={`By feature (${usage.window_days}d)`}
+                rows={usage.features}
+                label={name => FEATURE_LABELS[name] || name} />
+              <UsageTable title={`By model (${usage.window_days}d)`}
+                rows={usage.models}
+                label={name => name || 'unknown'} />
+            </div>
+
+            <div className="border-t border-[#222222] pt-4">
+              <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">
+                Monthly budget warning
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[#555555]">$</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={budgetInput}
+                  onChange={e => setBudgetInput(e.target.value)}
+                  placeholder="No limit"
+                  className="w-28 bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1 text-xs text-[#e8e8e8] outline-none focus:border-[#ffd700] transition-colors"
+                />
+                <button onClick={handleSaveBudget} disabled={savingBudget}
+                  className="text-[11px] px-2.5 py-1 rounded-md border border-[#ffd700]/40 text-[#ffd700] hover:bg-[#ffd700]/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  {savingBudget ? 'Saving...' : 'Save'}
+                </button>
+                <span className="text-[11px] text-[#666666]">
+                  Tracked this month: {formatUsd(usage.budget.month_cost_usd)}
+                  {usage.budget.monthly_budget_usd
+                    ? ` of $${usage.budget.monthly_budget_usd.toFixed(2)} (${usage.budget.percent}%)`
+                    : ''}
+                </span>
+              </div>
+              {budgetMsg && <div className="text-[11px] text-[#00ff41] mt-1.5">{budgetMsg}</div>}
+              {usage.budget.warn && (
+                <div className="text-[11px] text-[#ffd700] mt-1.5">
+                  Monthly tracked spend is at {usage.budget.percent}% of the warning threshold.
+                  {usage.budget.month_unknown_cost_calls > 0 && ' Some calls did not report a cost, so spend may be higher.'}
+                  {' '}Runs are never blocked.
+                </div>
+              )}
+              <div className="text-[10px] text-[#555555] mt-1">
+                Warning only. Leave blank to disable.
+              </div>
+            </div>
+
+            <div className="border-t border-[#222222] pt-4">
+              <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">
+                Recent runs
+              </div>
+              {usage.runs.length === 0 ? (
+                <div className="text-xs text-[#555555]">No LLM runs in this period.</div>
+              ) : (
+                <div className="space-y-1">
+                  {usage.runs.slice(0, 10).map(run => {
+                    const cost = usageCostLabel(run)
+                    return (
+                      <div key={`${run.run_id}-${run.feature}`}
+                        className="flex items-baseline gap-3 text-xs">
+                        <span className="text-[#555555] whitespace-nowrap">
+                          {new Date(run.started_at).toLocaleString()}
+                        </span>
+                        <span className="text-[#c8c8c8] flex-1 truncate">
+                          {FEATURE_LABELS[run.feature] || run.feature}
+                        </span>
+                        <span className="text-[#555555] tabular-nums">{run.calls} calls</span>
+                        <span className="text-[#777777] tabular-nums">{formatTokens(run.total_tokens)}</span>
+                        <span className={`tabular-nums ${cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}`} title={cost.title}>
+                          {cost.text}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs text-[#555555]">Loading...</div>
         )}
       </div>
     </div>

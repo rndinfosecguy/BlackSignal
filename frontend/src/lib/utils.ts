@@ -116,6 +116,81 @@ export function renderMarkdown(text: string): string {
   return wrapped.join('\n')
 }
 
+export interface LlmUsageTotals {
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cost_usd: number
+  known_cost_calls: number
+  unknown_cost_calls: number
+  cached_calls: number
+  failed_calls: number
+  cost_complete: boolean
+}
+
+/** Format a small USD amount without rounding real spend down to $0.00. */
+export function formatUsd(cost: number): string {
+  const value = Number.isFinite(cost) ? cost : 0
+  if (value <= 0) return '$0.00'
+  if (value >= 1) return `$${value.toFixed(2)}`
+  if (value >= 0.01) return `$${value.toFixed(3)}`
+  if (value >= 0.0001) return `$${value.toFixed(4)}`
+  return '<$0.0001'
+}
+
+/**
+ * Cost label for a tracked usage aggregate. OpenRouter does not always return
+ * `usage.cost`; missing costs are never estimated, so a partial total is shown
+ * with a lower bound and an explicit unknown-call count.
+ */
+export interface UsageCostInput {
+  calls: number
+  cost_usd: number
+  known_cost_calls?: number
+  unknown_cost_calls?: number
+}
+
+export function usageCostLabel(usage?: UsageCostInput | null): {
+  text: string
+  title: string
+  partial: boolean
+  unknown: boolean
+} {
+  if (!usage || usage.calls === 0) {
+    return { text: '--', title: 'No LLM calls recorded', partial: false, unknown: false }
+  }
+  if ((usage.unknown_cost_calls ?? 0) === 0) {
+    return {
+      text: formatUsd(usage.cost_usd),
+      title: 'Cost reported by OpenRouter',
+      partial: false,
+      unknown: false,
+    }
+  }
+  if ((usage.known_cost_calls ?? 0) > 0) {
+    return {
+      text: `≥${formatUsd(usage.cost_usd)}`,
+      title: `${usage.unknown_cost_calls} call(s) did not return usage.cost; total is a lower bound`,
+      partial: true,
+      unknown: false,
+    }
+  }
+  return {
+    text: 'unavailable',
+    title: `OpenRouter did not return usage.cost for ${usage.unknown_cost_calls} call(s)`,
+    partial: true,
+    unknown: true,
+  }
+}
+
+export function formatTokens(tokens: number): string {
+  const value = Math.max(0, tokens || 0)
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
+  return value.toLocaleString()
+}
+
 export function sourceColor(source: string): string {
   let hash = 0
   for (let i = 0; i < source.length; i++)

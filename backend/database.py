@@ -3,7 +3,7 @@ import os
 import json
 import hashlib
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 DB_PATH = os.environ.get("DB_PATH", "/app/data/pastes.db")
@@ -223,6 +223,27 @@ def init_db():
         );
 
         CREATE INDEX IF NOT EXISTS idx_suggestion_hash ON triage_suggestions(content_hash);
+
+        CREATE TABLE IF NOT EXISTS llm_usage (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at        TEXT NOT NULL,
+            feature           TEXT NOT NULL,
+            model             TEXT NOT NULL DEFAULT '',
+            run_id            TEXT NOT NULL DEFAULT '',
+            paste_id          TEXT,
+            report_id         TEXT,
+            prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            total_tokens      INTEGER NOT NULL DEFAULT 0,
+            cost_usd          REAL,
+            cost_status       TEXT NOT NULL DEFAULT 'unavailable',
+            success           INTEGER NOT NULL DEFAULT 1,
+            error             TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_llm_usage_run ON llm_usage(run_id);
+        CREATE INDEX IF NOT EXISTS idx_llm_usage_feature ON llm_usage(feature, created_at DESC);
 
         CREATE INDEX IF NOT EXISTS idx_pastes_source ON pastes(source, triage_status, has_secrets, has_passwords, content_type);
         CREATE INDEX IF NOT EXISTS idx_pastes_content_type ON pastes(content_type, triage_status, has_secrets, has_passwords, source);
@@ -1064,6 +1085,191 @@ def get_stats_filtered(conditions, params):
         result[key] = row[key]
         result[f"{key}_all"] = all_row[key]
     return result
+
+
+# ── LLM usage tracking ──────────────────────────────────────────────────────
+
+LLM_COST_STATUSES = ("ok", "unavailable", "cached")
+
+_USAGE_AGG = """
+    SELECT COUNT(*) AS calls,
+           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+           COALESCE(SUM(total_tokens), 0) AS total_tokens,
+           COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+           SUM(CASE WHEN cost_status = 'ok' THEN 1 ELSE 0 END) AS known_cost_calls,
+           SUM(CASE WHEN cost_status = 'unavailable' THEN 1 ELSE 0 END) AS unknown_cost_calls,
+           SUM(CASE WHEN cost_status = 'cached' THEN 1 ELSE 0 END) AS cached_calls,
+           SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failed_calls
+    FROM llm_usage
+"""
+
+
+def _usage_dict(row) -> dict:
+    if row is None:
+        return {
+            "calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+            "total_tokens": 0, "cost_usd": 0.0, "known_cost_calls": 0,
+            "unknown_cost_calls": 0, "cached_calls": 0, "failed_calls": 0,
+            "cost_complete": True,
+        }
+    out = {key: row[key] for key in row.keys()}
+    out["cost_usd"] = round(float(out.get("cost_usd") or 0.0), 6)
+    for key in ("calls", "prompt_tokens", "completion_tokens", "total_tokens",
+                "known_cost_calls", "unknown_cost_calls", "cached_calls",
+                "failed_calls"):
+        out[key] = int(out.get(key) or 0)
+    # Complete means every paid call reported a cost. Cached calls cost nothing
+    # and are not counted as unknown.
+    out["cost_complete"] = out["unknown_cost_calls"] == 0
+    return out
+
+
+def record_llm_usage(feature: str, model: str = "", run_id: str = "",
+                     paste_id: Optional[str] = None,
+                     report_id: Optional[str] = None,
+                     prompt_tokens: int = 0, completion_tokens: int = 0,
+                     total_tokens: int = 0, cost_usd: Optional[float] = None,
+                     cost_status: str = "unavailable", success: bool = True,
+                     error: Optional[str] = None) -> None:
+    """Record one OpenRouter request (or one cached suggestion). Best-effort."""
+    status = cost_status if cost_status in LLM_COST_STATUSES else "unavailable"
+    if cost_usd is not None:
+        try:
+            cost_usd = float(cost_usd)
+        except (TypeError, ValueError):
+            cost_usd = None
+    if status == "ok" and cost_usd is None:
+        status = "unavailable"
+    if status == "cached":
+        cost_usd = 0.0
+    prompt_tokens = max(0, int(prompt_tokens or 0))
+    completion_tokens = max(0, int(completion_tokens or 0))
+    total_tokens = max(0, int(total_tokens or (prompt_tokens + completion_tokens)))
+
+    conn = get_conn()
+    conn.execute(
+        """INSERT INTO llm_usage
+           (created_at, feature, model, run_id, paste_id, report_id,
+            prompt_tokens, completion_tokens, total_tokens, cost_usd,
+            cost_status, success, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (_now_iso(), feature or "unknown", model or "", run_id or "",
+         paste_id, report_id, prompt_tokens, completion_tokens, total_tokens,
+         cost_usd, status, 1 if success else 0, error),
+    )
+    conn.commit()
+
+
+def get_llm_usage_run(run_id: str) -> dict:
+    """Aggregate tracked usage for one run (report, triage batch, summary)."""
+    if not run_id:
+        return _usage_dict(None)
+    conn = get_conn()
+    row = conn.execute(
+        _USAGE_AGG + " WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    return _usage_dict(row)
+
+
+def get_llm_usage_summary(days: int = 30) -> dict:
+    """Totals, per-feature/model breakdown, daily series and recent runs."""
+    days = max(1, min(int(days or 30), 3650))
+    now = datetime.now(timezone.utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    window_start = (now - timedelta(days=days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    conn = get_conn()
+
+    def _since(moment: datetime) -> dict:
+        iso = moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+        row = conn.execute(_USAGE_AGG + " WHERE created_at >= ?", (iso,)).fetchone()
+        return _usage_dict(row)
+
+    totals = {
+        "today": _since(today_start),
+        "days_7": _since(now - timedelta(days=7)),
+        "days_30": _since(now - timedelta(days=30)),
+        "all": _usage_dict(conn.execute(_USAGE_AGG).fetchone()),
+        "month": _since(month_start),
+    }
+
+    window_iso = window_start.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def _group(column: str) -> list[dict]:
+        rows = conn.execute(
+            "SELECT " + column + " AS name, "
+            "COUNT(*) AS calls, "
+            "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
+            "COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
+            "COALESCE(SUM(total_tokens), 0) AS total_tokens, "
+            "COALESCE(SUM(cost_usd), 0.0) AS cost_usd, "
+            "SUM(CASE WHEN cost_status = 'ok' THEN 1 ELSE 0 END) AS known_cost_calls, "
+            "SUM(CASE WHEN cost_status = 'unavailable' THEN 1 ELSE 0 END) AS unknown_cost_calls, "
+            "SUM(CASE WHEN cost_status = 'cached' THEN 1 ELSE 0 END) AS cached_calls "
+            "FROM llm_usage WHERE created_at >= ? GROUP BY " + column +
+            " ORDER BY cost_usd DESC, calls DESC",
+            (window_iso,),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = {key: row[key] for key in row.keys()}
+            item["cost_usd"] = round(float(item.get("cost_usd") or 0.0), 6)
+            item["cost_complete"] = int(item.get("unknown_cost_calls") or 0) == 0
+            out.append(item)
+        return out
+
+    daily_rows = conn.execute(
+        "SELECT substr(created_at, 1, 10) AS day, "
+        "COUNT(*) AS calls, "
+        "COALESCE(SUM(total_tokens), 0) AS total_tokens, "
+        "COALESCE(SUM(cost_usd), 0.0) AS cost_usd, "
+        "SUM(CASE WHEN cost_status = 'unavailable' THEN 1 ELSE 0 END) AS unknown_cost_calls "
+        "FROM llm_usage WHERE created_at >= ? GROUP BY day ORDER BY day",
+        (window_iso,),
+    ).fetchall()
+    by_day = {row["day"]: row for row in daily_rows}
+    daily = []
+    for offset in range(days):
+        day = (window_start + timedelta(days=offset)).date().isoformat()
+        row = by_day.get(day)
+        daily.append({
+            "date": day,
+            "calls": int(row["calls"]) if row else 0,
+            "total_tokens": int(row["total_tokens"]) if row else 0,
+            "cost_usd": round(float(row["cost_usd"] or 0.0), 6) if row else 0.0,
+            "unknown_cost_calls": int(row["unknown_cost_calls"] or 0) if row else 0,
+        })
+
+    run_rows = conn.execute(
+        "SELECT run_id, feature, MIN(created_at) AS started_at, "
+        "MAX(created_at) AS finished_at, COUNT(*) AS calls, "
+        "COALESCE(SUM(total_tokens), 0) AS total_tokens, "
+        "COALESCE(SUM(cost_usd), 0.0) AS cost_usd, "
+        "SUM(CASE WHEN cost_status = 'ok' THEN 1 ELSE 0 END) AS known_cost_calls, "
+        "SUM(CASE WHEN cost_status = 'unavailable' THEN 1 ELSE 0 END) AS unknown_cost_calls, "
+        "SUM(CASE WHEN cost_status = 'cached' THEN 1 ELSE 0 END) AS cached_calls "
+        "FROM llm_usage WHERE created_at >= ? AND run_id != '' "
+        "GROUP BY run_id, feature ORDER BY finished_at DESC LIMIT 20",
+        (window_iso,),
+    ).fetchall()
+    runs = []
+    for row in run_rows:
+        item = {key: row[key] for key in row.keys()}
+        item["cost_usd"] = round(float(item.get("cost_usd") or 0.0), 6)
+        item["cost_complete"] = int(item.get("unknown_cost_calls") or 0) == 0
+        runs.append(item)
+
+    return {
+        "window_days": days,
+        "totals": totals,
+        "features": _group("feature"),
+        "models": _group("model"),
+        "daily": daily,
+        "runs": runs,
+    }
 
 
 def clear_all_data():

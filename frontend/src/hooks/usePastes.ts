@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import type { LlmUsageTotals } from '../lib/utils'
 
 const API_BASE = '/api'
 
@@ -341,6 +342,8 @@ export interface TriageRunProgress {
   cancelled?: boolean
   cached?: number
   suggested?: number
+  run_id?: string | null
+  usage?: LlmUsageTotals | null
 }
 
 export async function startTriage(
