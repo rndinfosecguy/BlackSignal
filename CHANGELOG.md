@@ -6,6 +6,15 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.23.1] - 2026-12-01
+
+### Fixed
+- The duplicate indicator on paste cards now shows the total number of pastes with
+  that content, including the card itself, instead of only the other copies. A paste
+  with no identical copy still shows no number.
+
+---
+
 ## [1.23.0] - 2026-11-30
 
 ### Added

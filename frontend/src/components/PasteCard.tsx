@@ -63,8 +63,8 @@ export default memo(function PasteCard(props: Props) {
             <span className="text-[10px] text-[#00e5ff]" title="Auto-applied from identical paste">auto</span>
           ) : null}
           {duplicate_count && duplicate_count > 0 ? (
-            <span className="text-[10px] text-[#666666]" title={`${duplicate_count}${duplicate_count >= 100 ? '+' : ''} identical paste(s)`}>
-              &times;{duplicate_count}{duplicate_count >= 100 ? '+' : ''}
+            <span className="text-[10px] text-[#666666]" title={`${duplicate_count + 1}${duplicate_count >= 100 ? '+' : ''} pastes with identical content`}>
+              &times;{duplicate_count + 1}{duplicate_count >= 100 ? '+' : ''}
             </span>
           ) : null}
           {triage_note && triage_note.length > 0 && (
