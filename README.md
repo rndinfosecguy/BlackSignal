@@ -47,6 +47,59 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **LLM usage tracking (optional)** - records token counts and the cost reported by OpenRouter for every request. An optional monthly budget warning is available.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
 
+## Quick Start
+
+### 0. Install required software
+```bash
+./setup.sh
+```
+
+### 1. Prepare your data
+
+Place pastes into `raw_pastes/`, one subfolder per source site (name = source):
+
+Example
+```
+raw_pastes/
+├── pastebin/
+├── github/
+├── dpaste/
+└── pastesio/
+```
+
+### 2. Run
+
+```bash
+docker compose up -d --build
+```
+
+> Default port is `9090`. Edit in `docker-compose.yml`.
+
+On first boot the app indexes every paste file in `raw_pastes/` and prints generated credentials. During indexing the web UI shows a progress bar with file count; once complete it automatically switches to the normal interface.
+
+```
+┌──────────────────────────────────────┐
+│     BlackSignal Web App Credentials  │
+│                                      │
+│  URL:     http://localhost:9090      │
+│  Username: admin                     │
+│  Password: <random>                  │
+└──────────────────────────────────────┘
+```
+
+The credentials are persisted in the folder `data`. To set a fixed password in the docker compose file, add:
+
+```yaml
+environment:
+  - AUTH_PASSWORD=your-password
+```
+
+If you change the published port, also set `PUBLIC_URL` in `docker-compose.yml` (e.g. `http://localhost:8080`) so the first-boot credentials show the correct address.
+
+### 3. Open
+
+Visit `http://localhost:9090`
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -132,59 +185,6 @@ BlackSignal/
 ├── API.md               # REST API reference
 └── docker-compose.yml
 ```
-
-## Quick Start
-
-### 0. Install required software
-```bash
-./setup.sh
-```
-
-### 1. Prepare your data
-
-Place pastes into `raw_pastes/`, one subfolder per source site (name = source):
-
-Example
-```
-raw_pastes/
-├── pastebin/
-├── github/
-├── dpaste/
-└── pastesio/
-```
-
-### 2. Run
-
-```bash
-docker compose up -d --build
-```
-
-> Default port is `9090`. Edit in `docker-compose.yml`.
-
-On first boot the app indexes every paste file in `raw_pastes/` and prints generated credentials. During indexing the web UI shows a progress bar with file count; once complete it automatically switches to the normal interface.
-
-```
-┌──────────────────────────────────────┐
-│     BlackSignal Web App Credentials  │
-│                                      │
-│  URL:     http://localhost:9090      │
-│  Username: admin                     │
-│  Password: <random>                  │
-└──────────────────────────────────────┘
-```
-
-The credentials are persisted in the folder `data`. To set a fixed password in the docker compose file, add:
-
-```yaml
-environment:
-  - AUTH_PASSWORD=your-password
-```
-
-If you change the published port, also set `PUBLIC_URL` in `docker-compose.yml` (e.g. `http://localhost:8080`) so the first-boot credentials show the correct address.
-
-### 3. Open
-
-Visit `http://localhost:9090`
 
 ## LLM Integration (optional)
 
