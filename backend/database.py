@@ -220,6 +220,7 @@ def init_db():
             reason         TEXT NOT NULL DEFAULT '',
             model          TEXT NOT NULL DEFAULT '',
             prompt_version INTEGER NOT NULL DEFAULT 1,
+            run_id         TEXT NOT NULL DEFAULT '',
             created_at     TEXT NOT NULL DEFAULT ''
         );
 
@@ -326,6 +327,18 @@ def init_db():
     try:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_pastes_triage ON pastes(triage_status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_pastes_triage_first ON pastes(triage_status, first_seen DESC)")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    # Auto-apply candidate selection needs the run that produced a suggestion.
+    try:
+        conn.execute("ALTER TABLE triage_suggestions ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_run ON triage_suggestions(run_id)")
         conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -966,14 +979,15 @@ TRIAGE_SUGGESTIONS = ("reviewed", "false_positive", "escalated")
 
 def save_triage_suggestion(paste_id: str, content_hash: str, suggestion: str,
                            confidence: float, reason: str, model: str,
-                           prompt_version: int) -> None:
+                           prompt_version: int, run_id: str = "") -> None:
     if suggestion not in TRIAGE_SUGGESTIONS:
         raise ValueError("Invalid triage suggestion")
     conn = get_conn()
     conn.execute("""
         INSERT INTO triage_suggestions
-            (paste_id, content_hash, suggestion, confidence, reason, model, prompt_version, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (paste_id, content_hash, suggestion, confidence, reason, model,
+             prompt_version, run_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(paste_id) DO UPDATE SET
             content_hash=excluded.content_hash,
             suggestion=excluded.suggestion,
@@ -981,10 +995,22 @@ def save_triage_suggestion(paste_id: str, content_hash: str, suggestion: str,
             reason=excluded.reason,
             model=excluded.model,
             prompt_version=excluded.prompt_version,
+            run_id=excluded.run_id,
             created_at=excluded.created_at
     """, (paste_id, content_hash, suggestion, float(confidence), reason or "",
-          model or "", int(prompt_version), _now_iso()))
+          model or "", int(prompt_version), run_id or "", _now_iso()))
     conn.commit()
+
+
+def set_triage_suggestion_run(paste_id: str, run_id: str) -> bool:
+    """Mark an existing cached suggestion as used by a new run."""
+    conn = get_conn()
+    cur = conn.execute(
+        "UPDATE triage_suggestions SET run_id = ? WHERE paste_id = ?",
+        (run_id or "", paste_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def get_triage_suggestion(paste_id: str) -> Optional[dict]:
@@ -1018,6 +1044,120 @@ def delete_triage_suggestion(paste_id: str) -> bool:
     cur = conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
     conn.commit()
     return cur.rowcount > 0
+
+
+def get_triage_suggestions_for_run(run_id: str) -> list[dict]:
+    """Candidate suggestions produced by one triage run."""
+    if not run_id:
+        return []
+    conn = get_conn()
+    rows = conn.execute("""
+        SELECT s.paste_id, s.content_hash, s.suggestion, s.confidence,
+               s.reason, s.model, s.prompt_version, s.run_id, s.created_at,
+               p.filename, p.source, p.first_seen, p.triage_status,
+               m.content_hash AS current_hash
+        FROM triage_suggestions s
+        JOIN pastes p ON p.id = s.paste_id
+        LEFT JOIN paste_meta m ON m.paste_id = s.paste_id
+        WHERE s.run_id = ? AND s.suggestion = 'false_positive'
+        ORDER BY s.confidence DESC, p.first_seen DESC
+    """, (run_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_new_identical(content_hash: str) -> int:
+    """Number of pastes with this content that are still untriaged."""
+    if not content_hash:
+        return 0
+    conn = get_conn()
+    return int(conn.execute(
+        """SELECT COUNT(*) FROM paste_meta m JOIN pastes p ON p.id = m.paste_id
+           WHERE m.content_hash = ? AND p.triage_status = 'new'""",
+        (content_hash,),
+    ).fetchone()[0])
+
+
+def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
+                             actor: str = "system") -> dict:
+    """Apply auto false-positive groups to every untriaged identical paste.
+
+    Each group is a content hash plus the LLM reason. Existing decisions,
+    including escalations, are never overwritten.
+    """
+    conn = get_conn()
+    updated_at = _now_iso()
+    applied_groups = 0
+    applied_pastes = 0
+    skipped_groups = 0
+    paste_ids: list[str] = []
+
+    for group in groups:
+        content_hash = group.get("content_hash") or ""
+        if not content_hash:
+            skipped_groups += 1
+            continue
+        rows = conn.execute(
+            """SELECT p.id, p.filename, p.source, p.triage_status, p.triage_note,
+                      p.triage_reviewer, p.triage_updated_at, p.triage_auto,
+                      p.triage_source, m.content_hash
+               FROM paste_meta m JOIN pastes p ON p.id = m.paste_id
+               WHERE m.content_hash = ?""",
+            (content_hash,),
+        ).fetchall()
+        if not rows:
+            skipped_groups += 1
+            continue
+        targets = [r for r in rows if r["triage_status"] == "new"]
+        if not targets:
+            skipped_groups += 1
+            continue
+
+        reason = " ".join(str(group.get("reason") or "").split())
+        note = (f"LLM auto: {reason}" if reason else "LLM auto")[:2000]
+        triage_source = f"llm:{model}" if model else "llm"
+        new = {
+            "triage_status": "false_positive",
+            "triage_note": note,
+            "triage_reviewer": actor or "system",
+            "triage_updated_at": updated_at,
+            "triage_auto": 1,
+            "triage_source": triage_source,
+        }
+        for r in targets:
+            old = _triage_snapshot(r)
+            conn.execute(
+                """UPDATE pastes SET triage_status = ?, triage_note = ?,
+                          triage_reviewer = ?, triage_updated_at = ?,
+                          triage_auto = 1, triage_source = ?
+                   WHERE id = ?""",
+                ("false_positive", note, actor or "system", updated_at,
+                 triage_source, r["id"]),
+            )
+            conn.execute(
+                "UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?",
+                (r["id"],),
+            )
+            conn.execute(
+                "DELETE FROM triage_suggestions WHERE paste_id = ?", (r["id"],)
+            )
+            _insert_triage_event(
+                conn, paste_id=r["id"], paste_source=r["source"],
+                paste_filename=r["filename"], content_hash=r["content_hash"],
+                batch_id=batch_id, source="auto_llm", old=old, new=new,
+                actor=actor or "system",
+            )
+            paste_ids.append(r["id"])
+        applied_groups += 1
+        applied_pastes += len(targets)
+
+    conn.commit()
+    return {
+        "applied_groups": applied_groups,
+        "applied_pastes": applied_pastes,
+        "skipped_groups": skipped_groups,
+        "paste_ids": paste_ids,
+        "batch_id": batch_id,
+    }
 
 
 def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
@@ -1093,7 +1233,13 @@ class TriageUndoError(Exception):
 _EVENT_SELECT = """
     SELECT e.*,
            CASE WHEN p.id IS NULL THEN 0 ELSE 1 END AS paste_exists,
+           CASE WHEN p.id IS NULL THEN 1
+                WHEN p.first_seen IS NOT NULL
+                     AND datetime(e.created_at) < datetime(p.first_seen)
+                THEN 1 ELSE 0 END AS historical,
            CASE WHEN e.undone = 0 AND p.id IS NOT NULL
+                     AND (p.first_seen IS NULL
+                          OR datetime(e.created_at) >= datetime(p.first_seen))
                      AND e.id = (SELECT MAX(x.id) FROM triage_events x
                                  WHERE x.paste_id = e.paste_id)
                 THEN 1 ELSE 0 END AS undoable,
@@ -1108,7 +1254,8 @@ _EVENT_SELECT = """
 
 def _event_dict(row) -> dict:
     d = dict(row)
-    d["historical"] = not bool(d.pop("paste_exists", 1))
+    paste_exists = bool(d.pop("paste_exists", 1))
+    d["historical"] = bool(d.pop("historical", 0)) or not paste_exists
     d["undoable"] = bool(d.pop("undoable", 0))
     d["content_changed"] = bool(d.pop("content_changed", 0))
     d["undone"] = bool(d.get("undone"))
@@ -1278,13 +1425,15 @@ def _undo_event(conn, event_id: int, actor: str) -> dict:
         raise TriageUndoError("Triage event not found", "not_found")
     if ev["undone"]:
         raise TriageUndoError("This event was already undone")
+    if not ev["paste_exists"]:
+        raise TriageUndoError("The paste no longer exists", "missing")
+    if ev["historical"]:
+        raise TriageUndoError("Historical events cannot be undone", "historical")
     latest = conn.execute(
         "SELECT MAX(id) FROM triage_events WHERE paste_id = ?", (ev["paste_id"],)
     ).fetchone()[0]
     if latest != ev["id"]:
         raise TriageUndoError("A newer triage change exists for this paste")
-    if not ev["paste_exists"]:
-        raise TriageUndoError("The paste no longer exists", "missing")
 
     paste = conn.execute(
         """SELECT p.id, p.filename, p.source, p.triage_status, p.triage_note,

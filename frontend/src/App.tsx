@@ -14,7 +14,7 @@ import ReportArchive from './components/ReportArchive'
 import TriageActivity from './components/TriageActivity'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
-import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun } from './hooks/usePastes'
+import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, undoTriageBatch } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
@@ -121,7 +121,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     pastes, total, page, totalPages, loading, error,
     sources, types, secretTypes, stats, indexStatus, version,
     lastReindexResult, groupedData,
-    applyFilters, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
+    applyFilters, refreshPastes, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   } = usePastes()
 
   const [query, setQuery] = useState('')
@@ -164,6 +164,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [triageRunning, setTriageRunning] = useState(false)
   const [triageProgress, setTriageProgress] = useState<TriageRunProgress | null>(null)
   const [triageError, setTriageError] = useState<string | null>(null)
+  const [autoApplyBusy, setAutoApplyBusy] = useState(false)
+  const [autoApplyMsg, setAutoApplyMsg] = useState<string | null>(null)
+  const [autoApplyError, setAutoApplyError] = useState<string | null>(null)
   const reportPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const needsTriagePrevSort = useRef('')
 
@@ -511,6 +514,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setConfirmTriage(false)
     setTriageError(null)
     setTriageProgress(null)
+    setAutoApplyMsg(null)
+    setAutoApplyError(null)
     setTriageStarting(true)
     setShowTriageModal(true)
     try {
@@ -555,6 +560,59 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setShowTriageModal(false)
   }
 
+  const handleApplyAuto = async () => {
+    const runId = triageProgress?.auto_run_id || triageProgress?.run_id
+    if (!runId || autoApplyBusy) return
+    setAutoApplyBusy(true)
+    setAutoApplyError(null)
+    setAutoApplyMsg(null)
+    try {
+      const res = await applyTriageAuto(runId)
+      setTriageProgress(prev => prev ? {
+        ...prev,
+        auto_candidate_groups: res.candidate_groups,
+        auto_candidate_pastes: res.candidate_pastes,
+        auto_applied_groups: res.applied_groups,
+        auto_applied_pastes: res.applied_pastes,
+        auto_batch_id: res.batch_id,
+      } : prev)
+      setAutoApplyMsg(
+        `Applied ${res.applied_pastes} paste${res.applied_pastes === 1 ? '' : 's'}`
+        + (res.skipped_groups > 0 ? `, skipped ${res.skipped_groups} group${res.skipped_groups === 1 ? '' : 's'}` : ''),
+      )
+      refreshPastes()
+    } catch (e: unknown) {
+      setAutoApplyError(e instanceof Error ? e.message : 'Auto-apply failed')
+    } finally {
+      setAutoApplyBusy(false)
+    }
+  }
+
+  const handleUndoAuto = async () => {
+    const batchId = triageProgress?.auto_batch_id
+    if (!batchId || autoApplyBusy) return
+    setAutoApplyBusy(true)
+    setAutoApplyError(null)
+    setAutoApplyMsg(null)
+    try {
+      const res = await undoTriageBatch(batchId)
+      setTriageProgress(prev => prev ? {
+        ...prev,
+        auto_candidate_groups: 0,
+        auto_candidate_pastes: 0,
+        auto_applied_groups: 0,
+        auto_applied_pastes: 0,
+        auto_batch_id: null,
+      } : prev)
+      setAutoApplyMsg(`Undid ${res.undone} change${res.undone === 1 ? '' : 's'}`)
+      refreshPastes()
+    } catch (e: unknown) {
+      setAutoApplyError(e instanceof Error ? e.message : 'Undo failed')
+    } finally {
+      setAutoApplyBusy(false)
+    }
+  }
+
   // Poll the triage run and refresh the list when it finishes.
   useEffect(() => {
     if (!triageRunning) return
@@ -566,7 +624,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
       if (!st.running) {
         setTriageRunning(false)
         if (st.error) setTriageError(st.error)
-        applyAll({})
+        refreshPastes()
       }
     }
     poll()
@@ -1164,6 +1222,60 @@ function MainApp({ username, onLogout }: MainAppProps) {
                       </div>
                     )
                   })()}
+                  {!triageProgress.cancelled
+                    && triageProgress.auto_mode
+                    && triageProgress.auto_mode !== 'off'
+                    && (
+                      <div className="mx-auto mt-3 max-w-sm rounded-lg border border-[#ff004d]/25 bg-[#ff004d]/5 px-3 py-2.5 text-left">
+                        {(triageProgress.auto_applied_pastes ?? 0) > 0 ? (
+                          <>
+                            <div className="text-[11px] text-[#e8e8e8]">
+                              Auto-applied to {(triageProgress.auto_applied_pastes ?? 0).toLocaleString()} paste
+                              {(triageProgress.auto_applied_pastes ?? 0) === 1 ? '' : 's'}
+                              {(triageProgress.auto_applied_groups ?? 0) > 0 && (
+                                <span className="text-[#666666]"> · {triageProgress.auto_applied_groups} group
+                                  {(triageProgress.auto_applied_groups ?? 0) === 1 ? '' : 's'}</span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-[10px] text-[#777777]">
+                              Existing decisions, including escalations, were left untouched.
+                            </div>
+                            <div className="mt-2 flex items-center gap-2">
+                              <button onClick={handleUndoAuto} disabled={autoApplyBusy}
+                                className="rounded-md border border-[#ff004d]/40 px-2.5 py-1 text-[10px] text-[#ff004d] transition-all hover:bg-[#ff004d]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                {autoApplyBusy ? 'Undoing...' : 'Undo'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (triageProgress.auto_candidate_pastes ?? 0) > 0 ? (
+                          <>
+                            <div className="text-[11px] text-[#e8e8e8]">
+                              {(triageProgress.auto_candidate_groups ?? 0).toLocaleString()} high-confidence group
+                              {(triageProgress.auto_candidate_groups ?? 0) === 1 ? '' : 's'} qualify
+                              <span className="text-[#666666]">
+                                {' '}· {(triageProgress.auto_candidate_pastes ?? 0).toLocaleString()} paste
+                                {(triageProgress.auto_candidate_pastes ?? 0) === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[10px] text-[#777777]">
+                              High-confidence false positives only. All untriaged identical pastes are updated together.
+                            </div>
+                            <div className="mt-2 flex items-center gap-2">
+                              <button onClick={handleApplyAuto} disabled={autoApplyBusy}
+                                className="rounded-md bg-[#ff004d] px-3 py-1 text-[10px] font-medium text-[#0d0d0d] transition-all hover:bg-[#ff1a5e] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                {autoApplyBusy ? 'Applying...' : 'Apply'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[11px] text-[#777777]">
+                            No eligible auto-apply candidates matched the policy.
+                          </div>
+                        )}
+                        {autoApplyMsg && <div className="mt-1.5 text-[10px] text-[#00ff41]">{autoApplyMsg}</div>}
+                        {autoApplyError && <div className="mt-1.5 text-[10px] text-[#ff004d]">{autoApplyError}</div>}
+                      </div>
+                  )}
                   <div className="text-xs text-[#555555] mt-3">
                     Open a paste to review, accept or dismiss its suggestion.
                   </div>

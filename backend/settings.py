@@ -6,7 +6,10 @@ Single store for runtime configuration, including the OpenRouter API key:
       "reindex_interval": 86400,
       "openrouter_key": "sk-or-v1-...",
       "llm_monthly_budget_usd": 5,
-      "triage_audit_retention_days": 365
+      "triage_audit_retention_days": 365,
+      "triage_auto_apply_mode": "confirm",
+      "triage_auto_min_confidence": 0.9,
+      "triage_auto_max_per_run": 100
     }
 
 Writes are atomic (temp file + ``os.replace``) and the file is ``0600`` because
@@ -138,6 +141,71 @@ def set_llm_monthly_budget(budget: float | None) -> None:
             data.pop("llm_monthly_budget_usd", None)
         else:
             data["llm_monthly_budget_usd"] = round(value, 2)
+
+    _update(_apply)
+
+
+# ── LLM auto-apply policy ────────────────────────────────────────────────────
+
+AUTO_APPLY_MODES = ("off", "confirm", "auto")
+
+
+def get_triage_auto_apply_mode() -> str:
+    value = str(load().get("triage_auto_apply_mode") or "off").strip().lower()
+    return value if value in AUTO_APPLY_MODES else "off"
+
+
+def set_triage_auto_apply_mode(mode: str) -> None:
+    value = str(mode or "off").strip().lower()
+    if value not in AUTO_APPLY_MODES:
+        raise ValueError("Mode must be off, confirm or auto")
+
+    def _apply(data: dict) -> None:
+        data["triage_auto_apply_mode"] = value
+
+    _update(_apply)
+
+
+def get_triage_auto_min_confidence() -> float:
+    try:
+        value = float(load().get("triage_auto_min_confidence", 0.9))
+    except (TypeError, ValueError):
+        return 0.9
+    return max(0.0, min(1.0, value))
+
+
+def set_triage_auto_min_confidence(value: float) -> None:
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("Confidence must be a number between 0 and 1")
+    if not 0.0 <= confidence <= 1.0:
+        raise ValueError("Confidence must be between 0 and 1")
+
+    def _apply(data: dict) -> None:
+        data["triage_auto_min_confidence"] = round(confidence, 2)
+
+    _update(_apply)
+
+
+def get_triage_auto_max_per_run() -> int:
+    try:
+        value = int(load().get("triage_auto_max_per_run", 100))
+    except (TypeError, ValueError):
+        return 100
+    return max(1, min(500, value))
+
+
+def set_triage_auto_max_per_run(value: int) -> None:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("Limit must be a whole number")
+    if not 1 <= limit <= 500:
+        raise ValueError("Limit must be between 1 and 500")
+
+    def _apply(data: dict) -> None:
+        data["triage_auto_max_per_run"] = limit
 
     _update(_apply)
 

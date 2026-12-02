@@ -6,6 +6,39 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.25.0] - 2026-12-02
+
+### Added
+- **LLM auto-apply policy (opt-in).** Config can set the mode to `off`,
+  `confirm` or `auto`, plus a minimum confidence and a maximum number of content
+  groups per triage run. The default is `off`.
+- Auto-apply only considers `false_positive` suggestions that meet the configured
+  confidence threshold.
+- Applying a candidate updates **all untriaged identical pastes** together.
+  Existing manual decisions are never overwritten, and the whole group shares one
+  `batch_id` for Undo.
+- Auto-applied pastes get a `LLM auto: <reason>` note, `triage_auto=1`,
+  `triage_source=llm:<model>` and an `auto_llm` audit event.
+- The triage completion modal shows qualifying groups/pastes in `confirm` mode,
+  or the applied count with Undo in `auto` mode. The paste detail badge now
+  distinguishes `Auto-applied by LLM` from `Auto-applied from identical`.
+
+### Changed
+- `triage_suggestions` now stores the `run_id` that produced each suggestion.
+- Triage Activity source filters keep every event source and now include a short
+  description of the selected source, grouped into user actions and automatic events.
+- API: added auto-apply settings and apply endpoints, and new auto-apply fields
+  on triage status.
+
+### Fixed
+- Existing databases upgrade cleanly: the `triage_suggestions.run_id` column is
+  added before its index is created.
+- Triage audit events that predate a purged or reindexed paste row are now labelled
+  **historical** even when the paste is reindexed with the same ID, and historical
+  events cannot be undone.
+
+---
+
 ## [1.24.0] - 2026-12-01
 
 ### Added

@@ -548,7 +548,11 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                   strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" />
                 </svg>
-                <span>Auto-applied from identical</span>
+                <span>
+                  {(paste.triage_source || '').startsWith('llm:')
+                    ? 'Auto-applied by LLM'
+                    : 'Auto-applied from identical'}
+                </span>
                 <code className="rounded bg-[#00e5ff]/10 px-1.5 py-0.5 text-[10px]">{paste.triage_source}</code>
               </div>
             ) : null}
@@ -694,7 +698,8 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                             <span>{new Date(ev.created_at).toLocaleString()}</span>
                             {ev.actor && <span>· {ev.actor}</span>}
                             {ev.historical && (
-                              <span className="rounded bg-[#1a1a1a] px-1 py-0.5 text-[9px] text-[#ffd700]">historical</span>
+                              <span className="rounded bg-[#1a1a1a] px-1 py-0.5 text-[9px] text-[#ffd700]"
+                                title="This event predates the current paste row or index generation.">historical</span>
                             )}
                             {ev.undone && (
                               <span className="rounded bg-[#ff004d]/10 px-1 py-0.5 text-[9px] text-[#ff004d]/80">undone</span>

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { lockScroll } from '../lib/scrollLock'
 import { usageCostLabel, formatUsd, formatTokens } from '../lib/utils'
 import type { LlmUsageTotals } from '../lib/utils'
+import { fetchAutoApplySettings, saveAutoApplySettings } from '../hooks/usePastes'
+import type { AutoApplySettings } from '../hooks/usePastes'
 
 interface DbStats {
   db_size_bytes: number
@@ -210,6 +212,11 @@ export default function ConfigTab({ onReindex }: Props) {
   const [retentionInput, setRetentionInput] = useState('0')
   const [retentionMsg, setRetentionMsg] = useState<string | null>(null)
   const [savingRetention, setSavingRetention] = useState(false)
+  const [autoMode, setAutoMode] = useState<AutoApplySettings['mode']>('off')
+  const [autoMinConf, setAutoMinConf] = useState('0.90')
+  const [autoMax, setAutoMax] = useState('100')
+  const [autoMsg, setAutoMsg] = useState<string | null>(null)
+  const [savingAuto, setSavingAuto] = useState(false)
 
   useEffect(() => {
     fetch('/api/db-stats')
@@ -222,6 +229,14 @@ export default function ConfigTab({ onReindex }: Props) {
     fetch('/api/llm/key')
       .then(r => r.json())
       .then(d => setKeyPreview(d.key_preview || ''))
+      .catch(() => {})
+    fetchAutoApplySettings()
+      .then(d => {
+        if (!d) return
+        setAutoMode(d.mode)
+        setAutoMinConf(d.min_confidence.toFixed(2))
+        setAutoMax(String(d.max_per_run))
+      })
       .catch(() => {})
   }, [])
 
@@ -427,6 +442,37 @@ export default function ConfigTab({ onReindex }: Props) {
       setRetentionMsg(e instanceof Error ? e.message : 'Failed to save retention')
     } finally {
       setSavingRetention(false)
+    }
+  }
+
+  const handleSaveAutoApply = async () => {
+    const confidence = parseFloat(autoMinConf)
+    const maxGroups = parseInt(autoMax, 10)
+    if (isNaN(confidence) || confidence < 0 || confidence > 1) {
+      setAutoMsg('Confidence must be between 0 and 1.')
+      return
+    }
+    if (isNaN(maxGroups) || maxGroups < 1 || maxGroups > 500) {
+      setAutoMsg('Max groups must be between 1 and 500.')
+      return
+    }
+    setSavingAuto(true)
+    setAutoMsg(null)
+    try {
+      const saved = await saveAutoApplySettings({
+        mode: autoMode,
+        min_confidence: confidence,
+        max_per_run: maxGroups,
+      })
+      setAutoMode(saved.mode)
+      setAutoMinConf(saved.min_confidence.toFixed(2))
+      setAutoMax(String(saved.max_per_run))
+      setAutoMsg('Saved.')
+      setTimeout(() => setAutoMsg(null), 3000)
+    } catch (e: unknown) {
+      setAutoMsg(e instanceof Error ? e.message : 'Failed to save auto-apply settings')
+    } finally {
+      setSavingAuto(false)
     }
   }
 
@@ -822,6 +868,66 @@ export default function ConfigTab({ onReindex }: Props) {
             )}
           </div>
         )}
+      </div>
+
+      {/* LLM auto-apply section */}
+      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
+        <div className="text-xs text-[#888888] font-medium mb-4 uppercase tracking-wider">
+          LLM auto-apply
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="text-xs text-[#555555] block mb-1">Mode</label>
+            <select
+              value={autoMode}
+              onChange={e => setAutoMode(e.target.value as AutoApplySettings['mode'])}
+              style={{ colorScheme: 'dark' }}
+              className="w-full rounded-md border border-[#222222] bg-[#0d0d0d] px-2 py-1.5 text-xs text-[#e8e8e8] outline-none focus:border-[#ff004d]"
+            >
+              <option value="off">Off</option>
+              <option value="confirm">Ask after run</option>
+              <option value="auto">Apply automatically</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-[#555555] block mb-1">Min confidence</label>
+            <input
+              type="number"
+              min={0}
+              max={1}
+              step="0.05"
+              value={autoMinConf}
+              onChange={e => setAutoMinConf(e.target.value)}
+              className="w-full bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1.5 text-xs text-[#e8e8e8] outline-none focus:border-[#ff004d] transition-colors"
+            />
+          </div>
+          <div>
+            <label className="text-xs text-[#555555] block mb-1">Max content groups per run</label>
+            <input
+              type="number"
+              min={1}
+              max={500}
+              step={1}
+              value={autoMax}
+              onChange={e => setAutoMax(e.target.value)}
+              className="w-full bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1.5 text-xs text-[#e8e8e8] outline-none focus:border-[#ff004d] transition-colors"
+            />
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button onClick={handleSaveAutoApply} disabled={savingAuto}
+            className="text-xs px-4 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+            {savingAuto ? 'Saving...' : 'Save'}
+          </button>
+          {autoMsg && (
+            <span className={`text-[11px] ${autoMsg === 'Saved.' ? 'text-[#00ff41]' : 'text-[#ff004d]'}`}>
+              {autoMsg}
+            </span>
+          )}
+        </div>
+        <div className="mt-3 text-[10px] leading-relaxed text-[#666666]">
+          Applies only high-confidence <span className="text-[#ffd700]">false positive</span> suggestions.
+        </div>
       </div>
 
       {/* LLM usage section */}

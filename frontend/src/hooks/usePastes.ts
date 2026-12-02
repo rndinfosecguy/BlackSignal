@@ -175,6 +175,18 @@ export function usePastes() {
     fetchStats(state)
   }, [fetchPastes, fetchGroupedPastes, fetchStats])
 
+  // Refresh the current view even if the index-status poll has not caught up.
+  // Used after triage/auto-apply so suggestion badges disappear immediately.
+  const refreshPastes = useCallback(() => {
+    const state = lastFilterRef.current
+    if (state.groupBy) {
+      fetchGroupedPastes(state)
+    } else {
+      fetchPastes(state)
+    }
+    fetchStats(state)
+  }, [fetchPastes, fetchGroupedPastes, fetchStats])
+
   const fetchSources = useCallback(async (typeFilter?: string[]) => {
     const qs = typeFilter && typeFilter.length > 0 ? `?content_type=${encodeURIComponent(typeFilter[0])}` : ''
     const data = await fetchJson<SourceCount[]>(`${API_BASE}/sources${qs}`)
@@ -291,7 +303,7 @@ export function usePastes() {
     pastes, total, page, totalPages, loading, error,
     sources, types, secretTypes, stats, indexStatus, version,
     lastReindexResult, groupedData,
-    applyFilters, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
+    applyFilters, refreshPastes, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   }
 }
 
@@ -430,6 +442,55 @@ export interface TriageRunProgress {
   suggested?: number
   run_id?: string | null
   usage?: LlmUsageTotals | null
+  auto_mode?: 'off' | 'confirm' | 'auto'
+  auto_candidate_groups?: number
+  auto_candidate_pastes?: number
+  auto_applied_groups?: number
+  auto_applied_pastes?: number
+  auto_batch_id?: string | null
+  auto_run_id?: string | null
+}
+
+export interface AutoApplySettings {
+  mode: 'off' | 'confirm' | 'auto'
+  min_confidence: number
+  max_per_run: number
+}
+
+export async function fetchAutoApplySettings(): Promise<AutoApplySettings | null> {
+  return fetchJson<AutoApplySettings>(`${API_BASE}/llm/auto-apply`)
+}
+
+export async function saveAutoApplySettings(
+  payload: Partial<AutoApplySettings>,
+): Promise<AutoApplySettings> {
+  const res = await fetch(`${API_BASE}/llm/auto-apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data as AutoApplySettings
+}
+
+export async function applyTriageAuto(runId: string): Promise<{
+  applied_groups: number
+  applied_pastes: number
+  skipped_groups: number
+  candidate_groups: number
+  candidate_pastes: number
+  batch_id: string | null
+  paste_ids: string[]
+}> {
+  const res = await fetch(`${API_BASE}/llm/triage/auto-apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run_id: runId }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
 }
 
 export async function startTriage(

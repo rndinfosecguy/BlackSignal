@@ -12,6 +12,30 @@ const SOURCE_LABELS: Record<string, string> = {
   undo: 'Undo',
 }
 
+const FILTER_GROUPS = [
+  {
+    label: 'User actions',
+    options: [
+      { id: 'manual', label: 'Manual save', description: 'A single paste was triaged manually.' },
+      { id: 'reset', label: 'Reset to New', description: 'A paste was set back to New.' },
+      { id: 'identical', label: 'Applied to all identical', description: 'One decision was applied to every identical paste.' },
+      { id: 'llm_accept', label: 'LLM suggestion accepted', description: 'A stored LLM suggestion was accepted for one paste.' },
+      { id: 'undo', label: 'Undo', description: 'A previous triage change was restored.' },
+    ],
+  },
+  {
+    label: 'Automatic',
+    options: [
+      { id: 'auto_identical', label: 'Auto-copied from identical', description: 'A new duplicate inherited an existing decision during indexing.' },
+      { id: 'auto_llm', label: 'LLM auto-applied', description: 'The auto-apply policy applied a high-confidence false positive.' },
+    ],
+  },
+]
+
+const FILTER_DESCRIPTIONS: Record<string, string> = Object.fromEntries(
+  FILTER_GROUPS.flatMap(group => group.options.map(option => [option.id, option.description])),
+)
+
 const STATUS: Record<string, { label: string; color: string }> = {
   new: { label: 'New', color: '#8a8a8a' },
   reviewed: { label: 'Reviewed', color: '#00ff41' },
@@ -72,7 +96,7 @@ function EventCard({
           )}
           {!nested && ev.historical && (
             <span className="rounded bg-[#ffd700]/10 px-1.5 py-0.5 text-[10px] text-[#ffd700]"
-              title="The paste is no longer in the index. The event is kept as historical audit data.">
+              title="This event predates the current paste row or index generation. It is kept as historical audit data.">
               historical
             </span>
           )}
@@ -251,8 +275,12 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             className="rounded-md border border-[#222222] bg-[#0d0d0d] px-2 py-1 text-xs text-[#888888] outline-none focus:border-[#ff004d]"
           >
             <option value="">All sources</option>
-            {Object.entries(SOURCE_LABELS).map(([id, label]) => (
-              <option key={id} value={id}>{label}</option>
+            {FILTER_GROUPS.map(group => (
+              <optgroup key={group.label} label={group.label}>
+                {group.options.map(option => (
+                  <option key={option.id} value={option.id}>{option.label}</option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <button onClick={() => load()}
@@ -260,6 +288,12 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             Refresh
           </button>
         </div>
+      </div>
+
+      <div className="text-[10px] text-[#666666]">
+        {source
+          ? FILTER_DESCRIPTIONS[source] || source
+          : 'Every triage change, including automatic and LLM events.'}
       </div>
 
       {msg && <div className="text-[11px] text-[#888888]">{msg}</div>}

@@ -420,6 +420,13 @@ _triage_progress = {
     "suggested": 0,
     "run_id": None,
     "usage": None,
+    "auto_mode": "off",
+    "auto_candidate_groups": 0,
+    "auto_candidate_pastes": 0,
+    "auto_applied_groups": 0,
+    "auto_applied_pastes": 0,
+    "auto_batch_id": None,
+    "auto_run_id": None,
 }
 
 
@@ -435,9 +442,30 @@ def begin_triage(total: int, run_id: str | None = None) -> bool:
         _triage_progress.update(
             running=True, current=0, total=total, phase="analyzing",
             error=None, cancelled=False, cached=0, suggested=0,
-            run_id=run_id, usage=None,
+            run_id=run_id, usage=None, auto_mode="off",
+            auto_candidate_groups=0, auto_candidate_pastes=0,
+            auto_applied_groups=0, auto_applied_pastes=0,
+            auto_batch_id=None, auto_run_id=None,
         )
         return True
+
+
+def set_triage_auto_result(mode: str = "off", candidate_groups: int = 0,
+                           candidate_pastes: int = 0,
+                           applied_groups: int = 0, applied_pastes: int = 0,
+                           batch_id: str | None = None,
+                           run_id: str | None = None) -> None:
+    """Publish the auto-apply outcome for the triage modal."""
+    with _triage_lock:
+        _triage_progress.update(
+            auto_mode=mode,
+            auto_candidate_groups=int(candidate_groups or 0),
+            auto_candidate_pastes=int(candidate_pastes or 0),
+            auto_applied_groups=int(applied_groups or 0),
+            auto_applied_pastes=int(applied_pastes or 0),
+            auto_batch_id=batch_id,
+            auto_run_id=run_id,
+        )
 
 
 def set_triage_usage(usage: dict | None) -> None:
