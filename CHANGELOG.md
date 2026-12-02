@@ -6,6 +6,39 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.24.0] - 2026-12-01
+
+### Added
+- **Triage audit trail.** Every triage change is recorded in `triage_events` with the
+  old and new status, note, reviewer, timestamp, actor and source (`manual`, `reset`,
+  `identical`, `auto_identical`, `llm_accept`, `auto_llm`, `undo`). Bulk identical
+  updates share a `batch_id`.
+- **Undo.** The paste detail now has a triage history disclosure, and the new
+  **Triage Activity** tab lists recent triage changes across all pastes. The latest
+  change can be undone individually or as an identical-paste batch. Undo restores the
+  previous triage state and appends a new event.
+- **Grouped triage activity.** Triage Activity groups events by paste by default and
+  shows the latest change with an expandable full history. An **Every event** toggle
+  restores the flat chronological feed. The feed defaults to the last 90 days, can be
+  switched to 7/30/90 days, a year or all time, and only aggregates exact per-paste
+  counts for the selected groups.
+- Applying a decision to identical pastes shows an inline **Undo** action.
+- Triage events survive paste deletion and purge reindexes. Events whose paste is no
+  longer indexed are labelled **historical** in the Triage Activity tab.
+- **Triage audit retention.** The Config database section shows the audit event count
+  and an optional retention window. `0` keeps events forever. Older events are pruned
+  in batches after index runs, including historical events.
+- `idx_triage_events_source` on `(source, id DESC)` keeps source-filtered Triage
+  Activity queries bounded as the audit log grows.
+
+### Changed
+- `POST /api/pastes/{id}/triage/identical` also returns the `batch_id` for undo.
+- `GET /api/db-stats` now includes `triage_events_count` and
+  `triage_audit_retention_days`.
+- API: added triage history, activity, audit info and undo endpoints.
+
+---
+
 ## [1.23.1] - 2026-12-01
 
 ### Fixed

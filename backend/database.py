@@ -3,6 +3,7 @@ import os
 import json
 import hashlib
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -224,6 +225,36 @@ def init_db():
 
         CREATE INDEX IF NOT EXISTS idx_suggestion_hash ON triage_suggestions(content_hash);
 
+        CREATE TABLE IF NOT EXISTS triage_events (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            paste_id        TEXT NOT NULL,
+            paste_source    TEXT NOT NULL DEFAULT '',
+            paste_filename  TEXT NOT NULL DEFAULT '',
+            content_hash    TEXT NOT NULL DEFAULT '',
+            batch_id        TEXT NOT NULL DEFAULT '',
+            source          TEXT NOT NULL,
+            old_status      TEXT,
+            new_status      TEXT,
+            old_note        TEXT,
+            new_note        TEXT,
+            old_reviewer    TEXT,
+            new_reviewer    TEXT,
+            old_updated_at  TEXT,
+            new_updated_at  TEXT,
+            old_auto        INTEGER NOT NULL DEFAULT 0,
+            new_auto        INTEGER NOT NULL DEFAULT 0,
+            old_source      TEXT NOT NULL DEFAULT '',
+            new_source      TEXT NOT NULL DEFAULT '',
+            actor           TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL,
+            undone          INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_triage_events_paste ON triage_events(paste_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_triage_events_batch ON triage_events(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_triage_events_created ON triage_events(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_triage_events_source ON triage_events(source, id DESC);
+
         CREATE TABLE IF NOT EXISTS llm_usage (
             id                INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at        TEXT NOT NULL,
@@ -439,7 +470,10 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
 
     # The precomputed per-type counts need the previous row to apply a delta.
     old_row = conn.execute(
-        "SELECT secret_types, triage_status FROM pastes WHERE id = ?", (paste_id,)
+        """SELECT secret_types, triage_status, triage_note, triage_reviewer,
+                  triage_updated_at, triage_auto, triage_source
+           FROM pastes WHERE id = ?""",
+        (paste_id,),
     ).fetchone()
     old_types = _split_types(old_row["secret_types"]) if old_row else set()
     new_types = _split_types(secret_types)
@@ -532,14 +566,29 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
             LIMIT 1
         """, (new_hash, paste_id)).fetchone()
         if src:
+            updated_at = _now_iso()
+            old = _triage_snapshot(old_row)
             conn.execute("""
                 UPDATE pastes SET triage_status = ?, triage_note = ?, triage_reviewer = ?,
                     triage_updated_at = ?, triage_auto = 1, triage_source = ?
                 WHERE id = ?
             """, (src["triage_status"], src["triage_note"], src["triage_reviewer"],
-                  _now_iso(), src["id"], paste_id))
+                  updated_at, src["id"], paste_id))
             conn.execute("UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?", (paste_id,))
             conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
+            _insert_triage_event(
+                conn, paste_id=paste_id, paste_source=source,
+                paste_filename=filename, content_hash=new_hash,
+                batch_id="", source="auto_identical", old=old,
+                new={
+                    "triage_status": src["triage_status"],
+                    "triage_note": src["triage_note"],
+                    "triage_reviewer": src["triage_reviewer"],
+                    "triage_updated_at": updated_at,
+                    "triage_auto": 1, "triage_source": src["id"],
+                },
+                actor="system",
+            )
 
     if commit:
         conn.commit()
@@ -805,11 +854,60 @@ def export_pastes(query=None, source=None, content_type=None,
         yield d
 
 
+TRIAGE_EVENT_SOURCES = (
+    "manual", "reset", "identical", "auto_identical",
+    "llm_accept", "auto_llm", "undo",
+)
+
+_TRIAGE_FIELDS = (
+    "triage_status", "triage_note", "triage_reviewer",
+    "triage_updated_at", "triage_auto", "triage_source",
+)
+
+
+def _triage_snapshot(row) -> dict:
+    """Return the triage fields of a paste row (or empty defaults)."""
+    if row is None:
+        return {
+            "triage_status": "new", "triage_note": "", "triage_reviewer": "",
+            "triage_updated_at": None, "triage_auto": 0, "triage_source": "",
+        }
+    return {key: row[key] for key in _TRIAGE_FIELDS}
+
+
+def _insert_triage_event(conn, *, paste_id: str, paste_source: str,
+                         paste_filename: str, content_hash: Optional[str],
+                         batch_id: str, source: str, old: dict, new: dict,
+                         actor: str) -> None:
+    conn.execute(
+        """INSERT INTO triage_events
+           (paste_id, paste_source, paste_filename, content_hash, batch_id,
+            source, old_status, new_status, old_note, new_note,
+            old_reviewer, new_reviewer, old_updated_at, new_updated_at,
+            old_auto, new_auto, old_source, new_source, actor, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (paste_id, paste_source or "", paste_filename or "",
+         content_hash or "", batch_id or "", source,
+         old.get("triage_status"), new.get("triage_status"),
+         old.get("triage_note"), new.get("triage_note"),
+         old.get("triage_reviewer"), new.get("triage_reviewer"),
+         old.get("triage_updated_at"), new.get("triage_updated_at"),
+         int(old.get("triage_auto") or 0), int(new.get("triage_auto") or 0),
+         old.get("triage_source") or "", new.get("triage_source") or "",
+         actor or "system", _now_iso()),
+    )
+
+
 def update_triage(paste_id: str, status: Optional[str] = None,
-                  note: Optional[str] = None, reviewer: str = "") -> Optional[dict]:
+                  note: Optional[str] = None, reviewer: str = "",
+                  source: str = "manual", batch_id: str = "") -> Optional[dict]:
     """Update triage state for one paste. Returns the new state or None."""
     if status is not None and status not in TRIAGE_STATUSES:
         raise ValueError("Invalid triage status")
+    if source not in TRIAGE_EVENT_SOURCES:
+        raise ValueError("Invalid triage event source")
+    if source == "manual" and status == "new":
+        source = "reset"
 
     sets = []
     params = []
@@ -822,6 +920,19 @@ def update_triage(paste_id: str, status: Optional[str] = None,
     if not sets:
         return None
 
+    conn = get_conn()
+    old_row = conn.execute(
+        """SELECT p.id, p.filename, p.source, p.triage_status, p.triage_note,
+                  p.triage_reviewer, p.triage_updated_at, p.triage_auto,
+                  p.triage_source, m.content_hash
+           FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id
+           WHERE p.id = ?""",
+        (paste_id,),
+    ).fetchone()
+    if old_row is None:
+        return None
+    old = _triage_snapshot(old_row)
+
     sets.append("triage_reviewer = ?")
     params.append(reviewer or "")
     sets.append("triage_updated_at = ?")
@@ -831,20 +942,23 @@ def update_triage(paste_id: str, status: Optional[str] = None,
     sets.append("triage_source = ''")
     params.append(paste_id)
 
-    conn = get_conn()
-    cursor = conn.execute(f"UPDATE pastes SET {', '.join(sets)} WHERE id = ?", params)
+    conn.execute(f"UPDATE pastes SET {', '.join(sets)} WHERE id = ?", params)
     conn.execute("UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?", (paste_id,))
     conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
-    conn.commit()
-    if cursor.rowcount == 0:
-        return None
 
-    row = conn.execute(
+    new_row = conn.execute(
         "SELECT triage_status, triage_note, triage_reviewer, triage_updated_at,"
         " triage_auto, triage_source FROM pastes WHERE id = ?",
         (paste_id,),
     ).fetchone()
-    return dict(row)
+    _insert_triage_event(
+        conn, paste_id=paste_id, paste_source=old_row["source"],
+        paste_filename=old_row["filename"], content_hash=old_row["content_hash"],
+        batch_id=batch_id, source=source, old=old,
+        new=_triage_snapshot(new_row), actor=reviewer or "system",
+    )
+    conn.commit()
+    return dict(new_row)
 
 
 TRIAGE_SUGGESTIONS = ("reviewed", "false_positive", "escalated")
@@ -907,10 +1021,12 @@ def delete_triage_suggestion(paste_id: str) -> bool:
 
 
 def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
-                              reviewer: str = "") -> Optional[int]:
+                              reviewer: str = "", batch_id: Optional[str] = None
+                              ) -> Optional[int]:
     """Apply one triage decision to every paste with identical content.
 
     Returns the number of updated pastes, or None if the paste/hash is unknown.
+    All rows share one ``batch_id`` so the change can be undone as a unit.
     """
     if status not in TRIAGE_STATUSES:
         raise ValueError("Invalid triage status")
@@ -922,18 +1038,24 @@ def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
     if not row or not row["content_hash"]:
         return None
 
-    ids = [r["paste_id"] for r in conn.execute(
-        "SELECT paste_id FROM paste_meta WHERE content_hash = ?",
+    rows = conn.execute(
+        """SELECT p.id, p.filename, p.source, p.triage_status, p.triage_note,
+                  p.triage_reviewer, p.triage_updated_at, p.triage_auto,
+                  p.triage_source, m.content_hash
+           FROM paste_meta m JOIN pastes p ON p.id = m.paste_id
+           WHERE m.content_hash = ?""",
         (row["content_hash"],),
-    )]
-    if not ids:
+    ).fetchall()
+    if not rows:
         return 0
 
+    batch_id = batch_id or uuid.uuid4().hex
+    updated_at = _now_iso()
     conn.execute("""
         UPDATE pastes SET triage_status = ?, triage_note = ?, triage_reviewer = ?,
             triage_updated_at = ?, triage_auto = 0, triage_source = ''
         WHERE id IN (SELECT paste_id FROM paste_meta WHERE content_hash = ?)
-    """, (status, note or "", reviewer or "", _now_iso(), row["content_hash"]))
+    """, (status, note or "", reviewer or "", updated_at, row["content_hash"]))
     conn.execute(
         "UPDATE paste_meta SET triage_stale = 0 WHERE content_hash = ?",
         (row["content_hash"],),
@@ -943,8 +1065,314 @@ def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
         "(SELECT paste_id FROM paste_meta WHERE content_hash = ?)",
         (row["content_hash"],),
     )
+
+    new = {
+        "triage_status": status, "triage_note": note or "",
+        "triage_reviewer": reviewer or "", "triage_updated_at": updated_at,
+        "triage_auto": 0, "triage_source": "",
+    }
+    for r in rows:
+        _insert_triage_event(
+            conn, paste_id=r["id"], paste_source=r["source"],
+            paste_filename=r["filename"], content_hash=r["content_hash"],
+            batch_id=batch_id, source="identical",
+            old=_triage_snapshot(r), new=new, actor=reviewer or "system",
+        )
     conn.commit()
-    return len(ids)
+    return len(rows)
+
+
+class TriageUndoError(Exception):
+    """Raised when a triage event cannot be undone."""
+
+    def __init__(self, message: str, code: str = "conflict"):
+        super().__init__(message)
+        self.code = code
+
+
+_EVENT_SELECT = """
+    SELECT e.*,
+           CASE WHEN p.id IS NULL THEN 0 ELSE 1 END AS paste_exists,
+           CASE WHEN e.undone = 0 AND p.id IS NOT NULL
+                     AND e.id = (SELECT MAX(x.id) FROM triage_events x
+                                 WHERE x.paste_id = e.paste_id)
+                THEN 1 ELSE 0 END AS undoable,
+           CASE WHEN m.content_hash IS NOT NULL AND e.content_hash != ''
+                     AND m.content_hash != e.content_hash
+                THEN 1 ELSE 0 END AS content_changed
+    FROM triage_events e
+    LEFT JOIN pastes p ON p.id = e.paste_id
+    LEFT JOIN paste_meta m ON m.paste_id = e.paste_id
+"""
+
+
+def _event_dict(row) -> dict:
+    d = dict(row)
+    d["historical"] = not bool(d.pop("paste_exists", 1))
+    d["undoable"] = bool(d.pop("undoable", 0))
+    d["content_changed"] = bool(d.pop("content_changed", 0))
+    d["undone"] = bool(d.get("undone"))
+    d["old_auto"] = bool(d.get("old_auto"))
+    d["new_auto"] = bool(d.get("new_auto"))
+    label = d.get("paste_filename") or d.get("paste_id") or ""
+    if d.get("paste_source"):
+        label = f"{d['paste_source']}:{label}"
+    d["paste_label"] = label
+    return d
+
+
+def get_triage_history(paste_id: str, limit: int = 100) -> list[dict]:
+    """Triage events for one paste, newest first."""
+    conn = get_conn()
+    rows = conn.execute(
+        _EVENT_SELECT + " WHERE e.paste_id = ? ORDER BY e.id DESC LIMIT ?",
+        (paste_id, max(1, min(int(limit or 100), 1000))),
+    ).fetchall()
+    return [_event_dict(r) for r in rows]
+
+
+def _audit_cutoff(since_days: int) -> Optional[str]:
+    """UTC ISO cutoff for an audit window, or None for all time."""
+    if not since_days or int(since_days) <= 0:
+        return None
+    return (datetime.now(timezone.utc) - timedelta(days=int(since_days))).isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
+
+
+def get_triage_activity(limit: int = 100, source: Optional[str] = None,
+                        since_days: int = 0) -> list[dict]:
+    """Recent triage events across all pastes, newest first."""
+    conn = get_conn()
+    where = []
+    params: list = []
+    cutoff = _audit_cutoff(since_days)
+    if cutoff:
+        where.append("e.created_at >= ?")
+        params.append(cutoff)
+    if source:
+        where.append("e.source = ?")
+        params.append(source)
+    sql = _EVENT_SELECT
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY e.id DESC LIMIT ?"
+    params.append(max(1, min(int(limit or 100), 1000)))
+    rows = conn.execute(sql, params).fetchall()
+    return [_event_dict(r) for r in rows]
+
+
+def get_triage_activity_grouped(limit: int = 100,
+                                source: Optional[str] = None,
+                                since_days: int = 0) -> list[dict]:
+    """Latest event per paste plus a change count, newest group first.
+
+    Group selection is bounded by ``since_days`` (0 = all time). Exact counts
+    are then looked up only for the selected pastes, so the whole audit table
+    does not need to be aggregated on every Activity load.
+    """
+    conn = get_conn()
+    limit = max(1, min(int(limit or 100), 1000))
+    where = []
+    params: list = []
+    cutoff = _audit_cutoff(since_days)
+    if cutoff:
+        where.append("created_at >= ?")
+        params.append(cutoff)
+    if source:
+        where.append("source = ?")
+        params.append(source)
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
+
+    window_groups = conn.execute(
+        "SELECT paste_id, MAX(id) AS latest_id FROM triage_events" + where_sql +
+        " GROUP BY paste_id ORDER BY latest_id DESC LIMIT ?",
+        params + [limit],
+    ).fetchall()
+    if not window_groups:
+        return []
+
+    paste_ids = [g["paste_id"] for g in window_groups]
+    placeholders = ",".join("?" for _ in paste_ids)
+    stats_where = [f"paste_id IN ({placeholders})"]
+    stats_params: list = list(paste_ids)
+    if source:
+        stats_where.append("source = ?")
+        stats_params.append(source)
+    stats_rows = conn.execute(
+        "SELECT paste_id, MAX(id) AS latest_id, COUNT(*) AS event_count,"
+        " MIN(created_at) AS first_at, MAX(created_at) AS last_at"
+        " FROM triage_events WHERE " + " AND ".join(stats_where) +
+        " GROUP BY paste_id",
+        stats_params,
+    ).fetchall()
+    stats = sorted(stats_rows, key=lambda r: r["latest_id"], reverse=True)
+    if not stats:
+        return []
+
+    latest_ids = [r["latest_id"] for r in stats]
+    latest_placeholders = ",".join("?" for _ in latest_ids)
+    rows = conn.execute(
+        _EVENT_SELECT + f" WHERE e.id IN ({latest_placeholders})", latest_ids
+    ).fetchall()
+    by_id = {r["id"]: _event_dict(r) for r in rows}
+    out = []
+    for stat in stats:
+        event = by_id.get(stat["latest_id"])
+        if event is None:
+            continue
+        event["event_count"] = int(stat["event_count"] or 0)
+        event["first_at"] = stat["first_at"]
+        event["last_at"] = stat["last_at"]
+        out.append(event)
+    return out
+
+
+def get_triage_audit_info() -> dict:
+    """Row count and oldest/newest timestamps for the audit trail."""
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT COUNT(*) AS events, MIN(created_at) AS oldest,"
+        " MAX(created_at) AS newest FROM triage_events"
+    ).fetchone()
+    return {
+        "events": int(row["events"] or 0),
+        "oldest": row["oldest"],
+        "newest": row["newest"],
+    }
+
+
+def prune_triage_events(days: int, batch_size: int = 5000) -> int:
+    """Delete audit events older than ``days`` (0 keeps everything).
+
+    Deletes in batches so a large audit trail never holds the write lock for
+    one long transaction. Freed pages are reused by SQLite; no VACUUM.
+    """
+    if not days or days <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
+    conn = get_conn()
+    removed_total = 0
+    while True:
+        cur = conn.execute(
+            "DELETE FROM triage_events WHERE id IN ("
+            "SELECT id FROM triage_events WHERE created_at < ?"
+            " ORDER BY created_at LIMIT ?)",
+            (cutoff, int(batch_size)),
+        )
+        conn.commit()
+        removed = cur.rowcount
+        removed_total += removed
+        if removed < batch_size:
+            break
+    return removed_total
+
+
+def _undo_event(conn, event_id: int, actor: str) -> dict:
+    ev = conn.execute(
+        _EVENT_SELECT + " WHERE e.id = ?", (event_id,)
+    ).fetchone()
+    if ev is None:
+        raise TriageUndoError("Triage event not found", "not_found")
+    if ev["undone"]:
+        raise TriageUndoError("This event was already undone")
+    latest = conn.execute(
+        "SELECT MAX(id) FROM triage_events WHERE paste_id = ?", (ev["paste_id"],)
+    ).fetchone()[0]
+    if latest != ev["id"]:
+        raise TriageUndoError("A newer triage change exists for this paste")
+    if not ev["paste_exists"]:
+        raise TriageUndoError("The paste no longer exists", "missing")
+
+    paste = conn.execute(
+        """SELECT p.id, p.filename, p.source, p.triage_status, p.triage_note,
+                  p.triage_reviewer, p.triage_updated_at, p.triage_auto,
+                  p.triage_source, m.content_hash
+           FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id
+           WHERE p.id = ?""",
+        (ev["paste_id"],),
+    ).fetchone()
+    if paste is None:
+        raise TriageUndoError("The paste no longer exists", "missing")
+
+    current = _triage_snapshot(paste)
+    restored = {
+        "triage_status": ev["old_status"] or "new",
+        "triage_note": ev["old_note"] or "",
+        "triage_reviewer": ev["old_reviewer"] or "",
+        "triage_updated_at": ev["old_updated_at"],
+        "triage_auto": int(ev["old_auto"] or 0),
+        "triage_source": ev["old_source"] or "",
+    }
+    conn.execute(
+        """UPDATE pastes SET triage_status = ?, triage_note = ?,
+                  triage_reviewer = ?, triage_updated_at = ?,
+                  triage_auto = ?, triage_source = ?
+           WHERE id = ?""",
+        (restored["triage_status"], restored["triage_note"],
+         restored["triage_reviewer"], restored["triage_updated_at"],
+         restored["triage_auto"], restored["triage_source"], ev["paste_id"]),
+    )
+    conn.execute(
+        "UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?",
+        (ev["paste_id"],),
+    )
+    _insert_triage_event(
+        conn, paste_id=ev["paste_id"], paste_source=paste["source"],
+        paste_filename=paste["filename"], content_hash=paste["content_hash"],
+        batch_id="", source="undo", old=current, new=restored, actor=actor,
+    )
+    conn.execute("UPDATE triage_events SET undone = 1 WHERE id = ?", (event_id,))
+    return {
+        "event_id": event_id,
+        "paste_id": ev["paste_id"],
+        "restored": {
+            "triage_status": restored["triage_status"],
+            "triage_note": restored["triage_note"],
+            "triage_reviewer": restored["triage_reviewer"],
+            "triage_updated_at": restored["triage_updated_at"],
+        },
+        "content_changed": bool(ev["content_changed"]),
+    }
+
+
+def undo_triage_event(event_id: int, actor: str = "system") -> dict:
+    """Undo one triage event if it is still the latest decision."""
+    conn = get_conn()
+    result = _undo_event(conn, int(event_id), actor or "system")
+    conn.commit()
+    return result
+
+
+def undo_triage_batch(batch_id: str, actor: str = "system") -> dict:
+    """Undo every still-applicable event in a bulk triage batch."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT id FROM triage_events WHERE batch_id = ? AND undone = 0"
+        " ORDER BY id DESC",
+        (batch_id or "",),
+    ).fetchall()
+    undone = 0
+    skipped = 0
+    content_changed = 0
+    for row in rows:
+        try:
+            result = _undo_event(conn, row["id"], actor or "system")
+        except TriageUndoError:
+            skipped += 1
+            continue
+        undone += 1
+        if result.get("content_changed"):
+            content_changed += 1
+    conn.commit()
+    return {
+        "batch_id": batch_id,
+        "undone": undone,
+        "skipped": skipped,
+        "content_changed": content_changed,
+    }
 
 
 def get_paste_by_id(paste_id):

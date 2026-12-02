@@ -9,6 +9,8 @@ interface DbStats {
   raw_pastes_size_bytes: number
   raw_files_total: number
   indexable_files_count: number
+  triage_events_count?: number
+  triage_audit_retention_days?: number
   data_disk?: DiskStats
   temp_disk?: DiskStats
 }
@@ -205,11 +207,17 @@ export default function ConfigTab({ onReindex }: Props) {
   const [budgetInput, setBudgetInput] = useState('')
   const [budgetMsg, setBudgetMsg] = useState<string | null>(null)
   const [savingBudget, setSavingBudget] = useState(false)
+  const [retentionInput, setRetentionInput] = useState('0')
+  const [retentionMsg, setRetentionMsg] = useState<string | null>(null)
+  const [savingRetention, setSavingRetention] = useState(false)
 
   useEffect(() => {
     fetch('/api/db-stats')
       .then(r => r.json())
-      .then(setDbStats)
+      .then((d: DbStats) => {
+        setDbStats(d)
+        setRetentionInput(String(d.triage_audit_retention_days ?? 0))
+      })
       .catch(() => {})
     fetch('/api/llm/key')
       .then(r => r.json())
@@ -386,6 +394,39 @@ export default function ConfigTab({ onReindex }: Props) {
       setBudgetMsg(e instanceof Error ? e.message : 'Failed to save budget')
     } finally {
       setSavingBudget(false)
+    }
+  }
+
+  const handleSaveRetention = async () => {
+    const days = parseInt(retentionInput, 10)
+    if (!Number.isFinite(days) || days < 0) {
+      setRetentionMsg('Enter 0 to keep forever, or a positive number of days.')
+      return
+    }
+    setSavingRetention(true)
+    setRetentionMsg(null)
+    try {
+      const res = await fetch('/api/triage/audit/retention', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retention_days: days }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Failed to save retention')
+      setDbStats(prev => prev ? {
+        ...prev,
+        triage_events_count: data.events,
+        triage_audit_retention_days: data.retention_days,
+      } : prev)
+      setRetentionInput(String(data.retention_days))
+      setRetentionMsg(data.pruned > 0
+        ? `Saved. Pruned ${data.pruned} old event${data.pruned === 1 ? '' : 's'}.`
+        : 'Saved.')
+      setTimeout(() => setRetentionMsg(null), 4000)
+    } catch (e: unknown) {
+      setRetentionMsg(e instanceof Error ? e.message : 'Failed to save retention')
+    } finally {
+      setSavingRetention(false)
     }
   }
 
@@ -659,6 +700,42 @@ export default function ConfigTab({ onReindex }: Props) {
                 disk={dbStats.temp_disk} />
             </div>
           )}
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-[#222222] pt-4">
+            <div>
+              <div className="text-xs text-[#555555] mb-1"
+                title="Audit rows are kept when a paste is deleted or purged, and labelled historical in Triage Activity.">
+                Triage audit events
+              </div>
+              <div className="text-sm text-[#e8e8e8]">
+                {(dbStats.triage_events_count ?? 0).toLocaleString()}
+              </div>
+              <div className="text-[10px] text-[#555555] mt-1">
+                Historical events survive paste deletion and purge.
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-[#555555] mb-1">Audit retention</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={retentionInput}
+                  onChange={e => setRetentionInput(e.target.value)}
+                  className="w-24 bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1 text-xs text-[#e8e8e8] outline-none focus:border-[#00e5ff] transition-colors"
+                />
+                <span className="text-xs text-[#555555]">days</span>
+                <button onClick={handleSaveRetention} disabled={savingRetention}
+                  className="text-[11px] px-2.5 py-1 rounded-md border border-[#00e5ff]/40 text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  {savingRetention ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+              <div className="text-[10px] text-[#555555] mt-1">
+                0 keeps events forever. Pruning runs after index runs.
+              </div>
+              {retentionMsg && <div className="text-[11px] text-[#00ff41] mt-1">{retentionMsg}</div>}
+            </div>
+          </div>
           </>
         ) : (
           <div className="text-xs text-[#555555]">Loading...</div>

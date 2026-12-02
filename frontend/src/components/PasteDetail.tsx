@@ -11,7 +11,8 @@ import php from 'highlight.js/lib/languages/php'
 import java from 'highlight.js/lib/languages/java'
 import c from 'highlight.js/lib/languages/c'
 import markdown_h from 'highlight.js/lib/languages/markdown'
-import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion } from '../hooks/usePastes'
+import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch } from '../hooks/usePastes'
+import type { TriageEvent } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 
@@ -64,6 +65,20 @@ const TRIAGE_OPTIONS = [
   { id: 'escalated', label: 'Escalated', color: '#ff004d' },
 ]
 
+const EVENT_SOURCE_LABELS: Record<string, string> = {
+  manual: 'Manual',
+  reset: 'Reset',
+  identical: 'All identical',
+  auto_identical: 'Auto from identical',
+  llm_accept: 'LLM accepted',
+  auto_llm: 'Auto from LLM',
+  undo: 'Undo',
+}
+
+function triageOption(id?: string | null) {
+  return TRIAGE_OPTIONS.find(o => o.id === (id || 'new')) || TRIAGE_OPTIONS[0]
+}
+
 function TriageIcon({ id, size = 14 }: { id: string; size?: number }) {
   const common = {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
@@ -96,6 +111,12 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
   const [triageSaving, setTriageSaving] = useState(false)
   const [triageMsg, setTriageMsg] = useState<string | null>(null)
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+  const [undoBatchId, setUndoBatchId] = useState<string | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [history, setHistory] = useState<TriageEvent[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyMsg, setHistoryMsg] = useState<string | null>(null)
+  const [undoBusy, setUndoBusy] = useState<number | 'batch' | null>(null)
   const noteRef = useRef<HTMLTextAreaElement | null>(null)
 
   // LLM state
@@ -235,6 +256,72 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
     URL.revokeObjectURL(url)
   }
 
+  const loadHistory = async () => {
+    setHistoryLoading(true)
+    setHistoryMsg(null)
+    try {
+      setHistory(await fetchTriageHistory(id))
+    } catch (e: unknown) {
+      setHistoryMsg(e instanceof Error ? e.message : 'Failed to load history')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  const toggleHistory = () => {
+    const next = !historyOpen
+    setHistoryOpen(next)
+    if (next) void loadHistory()
+  }
+
+  const refreshPaste = async () => {
+    const p = await fetchPasteDetail(id)
+    if (!p) return
+    setPaste(p)
+    setTriageStatus(p.triage_status || 'new')
+    setTriageNote(p.triage_note || '')
+  }
+
+  const handleUndoEvent = async (eventId: number) => {
+    setUndoBusy(eventId)
+    setHistoryMsg(null)
+    try {
+      const res = await undoTriageEvent(eventId)
+      await refreshPaste()
+      if (historyOpen) await loadHistory()
+      setHistoryMsg(res.content_changed
+        ? 'Undone. Content changed since that decision.'
+        : 'Change undone.')
+      onTriageSaved?.()
+    } catch (e: unknown) {
+      setHistoryMsg(e instanceof Error ? e.message : 'Undo failed')
+    } finally {
+      setUndoBusy(null)
+    }
+  }
+
+  const handleUndoBatch = async () => {
+    if (!undoBatchId) return
+    setUndoBusy('batch')
+    try {
+      const res = await undoTriageBatch(undoBatchId)
+      setUndoBatchId(null)
+      await refreshPaste()
+      if (historyOpen) await loadHistory()
+      setTriageMsg(
+        `Undid ${res.undone} change${res.undone === 1 ? '' : 's'}`
+        + (res.skipped > 0 ? `, skipped ${res.skipped}` : '')
+        + (res.content_changed > 0 ? ', content changed since review' : ''),
+      )
+      onTriageSaved?.()
+      setTimeout(() => setTriageMsg(null), 3000)
+    } catch (e: unknown) {
+      setTriageMsg(e instanceof Error ? e.message : 'Undo failed')
+    } finally {
+      setUndoBusy(null)
+    }
+  }
+
   const performSave = async (reset: boolean, applyAll: boolean) => {
     if (!paste || triageSaving) return
     const status = reset ? 'new' : triageStatus
@@ -242,6 +329,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
     setConfirmSaveOpen(false)
     setTriageSaving(true)
     setTriageMsg(null)
+    setUndoBatchId(null)
     try {
       if (applyAll) {
         const res = await applyTriageToIdentical(id, { status, note })
@@ -255,6 +343,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
         setTriageStatus(status)
         setTriageNote(note)
         setTriageMsg(`Applied to ${res.updated} copies`)
+        setUndoBatchId(res.batch_id || null)
       } else {
         const updated = await updateTriage(id, { status, note })
         setPaste(prev => (prev ? {
@@ -266,9 +355,10 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
         setTriageStatus(updated.triage_status)
         setTriageNote(updated.triage_note)
         setTriageMsg(reset ? 'Reset to new' : 'Saved')
+        setTimeout(() => setTriageMsg(null), 3000)
       }
+      if (historyOpen) void loadHistory()
       onTriageSaved?.()
-      setTimeout(() => setTriageMsg(null), 3000)
     } catch (e: unknown) {
       setTriageMsg(e instanceof Error ? e.message : 'Save failed')
     } finally {
@@ -289,6 +379,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
     if (!paste || triageSaving) return
     setTriageSaving(true)
     setTriageMsg(null)
+    setUndoBatchId(null)
     try {
       const updated = await acceptTriageSuggestion(id)
       setPaste(prev => (prev ? {
@@ -300,6 +391,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
       setTriageStatus(updated.triage_status)
       setTriageNote(updated.triage_note)
       setTriageMsg('Suggestion accepted')
+      if (historyOpen) void loadHistory()
       onTriageSaved?.()
     } catch (e: unknown) {
       setTriageMsg(e instanceof Error ? e.message : 'Failed to accept suggestion')
@@ -559,6 +651,82 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                   {triageSaving ? 'Saving...' : 'Save'}
                 </button>
               </div>
+            </div>
+
+            {undoBatchId && (
+              <div className="mt-2.5 flex items-center justify-between gap-3 rounded-md border border-[#00e5ff]/25 bg-[#00e5ff]/5 px-2.5 py-1.5">
+                <span className="text-[10px] text-[#00e5ff]/90">Applied to identical pastes.</span>
+                <div className="flex items-center gap-2">
+                  <button onClick={handleUndoBatch} disabled={undoBusy === 'batch'}
+                    className="rounded border border-[#00e5ff]/40 px-2 py-0.5 text-[10px] text-[#00e5ff] transition-all hover:bg-[#00e5ff]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                    {undoBusy === 'batch' ? 'Undoing...' : 'Undo'}
+                  </button>
+                  <button onClick={() => { setUndoBatchId(null); setTriageMsg(null) }}
+                    className="text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] cursor-pointer">
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3 border-t border-[#222222] pt-2.5">
+              <button onClick={toggleHistory}
+                className="flex items-center gap-1.5 text-[10px] tracking-[0.14em] text-[#666666] transition-colors hover:text-[#999999] cursor-pointer">
+                <span>{historyOpen ? '▾' : '▸'}</span>
+                HISTORY
+              </button>
+              {historyOpen && (
+                <div className="mt-2 max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                  {historyLoading ? (
+                    <div className="text-[10px] text-[#555555]">Loading history...</div>
+                  ) : history.length === 0 ? (
+                    <div className="text-[10px] text-[#555555]">No triage changes recorded yet.</div>
+                  ) : history.map(ev => {
+                    const oldOpt = triageOption(ev.old_status)
+                    const newOpt = triageOption(ev.new_status)
+                    return (
+                      <div key={ev.id}
+                        className={`rounded-md border border-[#1e1e1e] bg-[#0a0a0a] px-2.5 py-2 ${ev.undone ? 'opacity-60' : ''}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#666666]">
+                            <span className="text-[#999999]">{EVENT_SOURCE_LABELS[ev.source] || ev.source}</span>
+                            <span className="text-[#3a3a3a]">·</span>
+                            <span>{new Date(ev.created_at).toLocaleString()}</span>
+                            {ev.actor && <span>· {ev.actor}</span>}
+                            {ev.historical && (
+                              <span className="rounded bg-[#1a1a1a] px-1 py-0.5 text-[9px] text-[#ffd700]">historical</span>
+                            )}
+                            {ev.undone && (
+                              <span className="rounded bg-[#ff004d]/10 px-1 py-0.5 text-[9px] text-[#ff004d]/80">undone</span>
+                            )}
+                          </div>
+                          {ev.undoable && (
+                            <button onClick={() => handleUndoEvent(ev.id)} disabled={undoBusy === ev.id}
+                              className="rounded border border-[#ff004d]/30 px-1.5 py-0.5 text-[9px] text-[#ff004d]/90 transition-all hover:bg-[#ff004d]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                              {undoBusy === ev.id ? '...' : 'Undo'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span style={{ color: oldOpt.color }}>{oldOpt.label}</span>
+                          <span className="text-[#3a3a3a]">→</span>
+                          <span style={{ color: newOpt.color }}>{newOpt.label}</span>
+                          {ev.new_note && ev.new_note !== ev.old_note && (
+                            <span className="truncate text-[#666666]" title={ev.new_note}>· {ev.new_note}</span>
+                          )}
+                          {ev.source === 'auto_identical' && ev.new_source && (
+                            <span className="text-[#555555]">· from {ev.new_source}</span>
+                          )}
+                        </div>
+                        {ev.content_changed && (
+                          <div className="mt-1 text-[10px] text-[#ffd700]/80">Content changed since this decision.</div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              {historyMsg && <div className="mt-1 text-[10px] text-[#888888]">{historyMsg}</div>}
             </div>
           </div>
         )}

@@ -323,7 +323,7 @@ export async function updateTriage(
 export async function applyTriageToIdentical(
   id: string,
   payload: { status: string; note?: string },
-): Promise<{ updated: number }> {
+): Promise<{ updated: number; batch_id?: string }> {
   const res = await fetch(`${API_BASE}/pastes/${encodeURIComponent(id)}/triage/identical`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -331,7 +331,93 @@ export async function applyTriageToIdentical(
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
-  return data as { updated: number }
+  return data as { updated: number; batch_id?: string }
+}
+
+export interface TriageEvent {
+  id: number
+  paste_id: string
+  paste_source: string
+  paste_filename: string
+  paste_label: string
+  content_hash: string
+  batch_id: string
+  source: string
+  old_status: string | null
+  new_status: string | null
+  old_note: string | null
+  new_note: string | null
+  old_reviewer: string | null
+  new_reviewer: string | null
+  old_updated_at: string | null
+  new_updated_at: string | null
+  old_auto: boolean
+  new_auto: boolean
+  old_source: string
+  new_source: string
+  actor: string
+  created_at: string
+  undone: boolean
+  historical: boolean
+  undoable: boolean
+  content_changed: boolean
+  event_count?: number
+  first_at?: string
+  last_at?: string
+}
+
+export async function fetchTriageHistory(id: string, limit = 100): Promise<TriageEvent[]> {
+  const res = await fetch(
+    `${API_BASE}/pastes/${encodeURIComponent(id)}/triage/history?limit=${limit}`,
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data = await res.json()
+  return (data.events || []) as TriageEvent[]
+}
+
+export async function fetchTriageActivity(
+  limit = 100,
+  source?: string,
+  groupBy: 'paste' | 'event' = 'paste',
+  sinceDays = 90,
+): Promise<TriageEvent[]> {
+  const qp = new URLSearchParams({
+    limit: String(limit),
+    group_by: groupBy,
+    since_days: String(sinceDays),
+  })
+  if (source) qp.set('source', source)
+  const res = await fetch(`${API_BASE}/triage/activity?${qp.toString()}`)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data = await res.json()
+  return (data.events || []) as TriageEvent[]
+}
+
+export async function undoTriageEvent(eventId: number): Promise<{
+  event_id: number
+  paste_id: string
+  restored: TriageState
+  content_changed: boolean
+}> {
+  const res = await fetch(`${API_BASE}/triage/events/${eventId}/undo`, { method: 'POST' })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
+}
+
+export async function undoTriageBatch(batchId: string): Promise<{
+  batch_id: string
+  undone: number
+  skipped: number
+  content_changed: number
+}> {
+  const res = await fetch(
+    `${API_BASE}/triage/batches/${encodeURIComponent(batchId)}/undo`,
+    { method: 'POST' },
+  )
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
 }
 export interface TriageRunProgress {
   running: boolean

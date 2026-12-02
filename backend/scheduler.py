@@ -11,8 +11,9 @@ from indexer import walk_pastes, detect_content_type
 from database import (upsert_paste, get_indexed_ids, get_indexed_mtimes,
                       delete_paste, get_conn, get_stats, get_sources,
                       get_content_types, get_secret_types, search_pastes,
-                      rebuild_content_groups)
+                      rebuild_content_groups, prune_triage_events)
 from detector import scan_content
+import settings
 
 logger = logging.getLogger("blacksignal")
 
@@ -331,6 +332,13 @@ def index_all_pastes(scan_limit=None, incremental=False):
             logger.exception("Content group rebuild failed (non-fatal)")
 
         _warm_os_cache()
+
+        try:
+            removed = prune_triage_events(settings.get_triage_audit_retention_days())
+            if removed:
+                logger.info("Pruned %d triage audit event(s)", removed)
+        except Exception:
+            logger.exception("Triage audit prune failed (non-fatal)")
 
         return result
     except Exception as e:

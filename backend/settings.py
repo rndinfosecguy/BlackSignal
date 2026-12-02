@@ -5,7 +5,8 @@ Single store for runtime configuration, including the OpenRouter API key:
     {
       "reindex_interval": 86400,
       "openrouter_key": "sk-or-v1-...",
-      "llm_monthly_budget_usd": 5
+      "llm_monthly_budget_usd": 5,
+      "triage_audit_retention_days": 365
     }
 
 Writes are atomic (temp file + ``os.replace``) and the file is ``0600`` because
@@ -137,6 +138,36 @@ def set_llm_monthly_budget(budget: float | None) -> None:
             data.pop("llm_monthly_budget_usd", None)
         else:
             data["llm_monthly_budget_usd"] = round(value, 2)
+
+    _update(_apply)
+
+
+# ── Triage audit retention ───────────────────────────────────────────────────
+
+def get_triage_audit_retention_days() -> int:
+    """Return the audit retention window in days (0 = keep forever)."""
+    value = load().get("triage_audit_retention_days")
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, days)
+
+
+def set_triage_audit_retention_days(days: int) -> None:
+    """Persist the audit retention window. ``0`` keeps events forever."""
+    try:
+        value = int(days)
+    except (TypeError, ValueError):
+        raise ValueError("Retention must be a whole number of days")
+    if value < 0:
+        raise ValueError("Retention must be zero or greater")
+
+    def _apply(data: dict) -> None:
+        if value == 0:
+            data.pop("triage_audit_retention_days", None)
+        else:
+            data["triage_audit_retention_days"] = value
 
     _update(_apply)
 

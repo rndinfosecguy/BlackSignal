@@ -21,7 +21,10 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_content_types, get_secret_types, get_stats, get_stats_filtered, clear_all_data, DB_PATH, count_pastes, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
     save_triage_suggestion, find_suggestion_by_hash, get_triage_suggestion, delete_triage_suggestion, \
-    rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary
+    rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
+    get_triage_history, get_triage_activity, get_triage_activity_grouped, \
+    undo_triage_event, undo_triage_batch, TriageUndoError, \
+    get_triage_audit_info, prune_triage_events
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval
 import llm
 import reports
@@ -587,7 +590,9 @@ def api_paste_triage(paste_id: str, request: Request, body: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
 
     reviewer = getattr(request.state, "user", None) or "system"
-    updated = update_triage(paste_id, status=status, note=note, reviewer=reviewer)
+    event_source = "reset" if status == "new" else "manual"
+    updated = update_triage(paste_id, status=status, note=note,
+                            reviewer=reviewer, source=event_source)
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste not found")
     # Stats (filtered and global, including triage counts) are lru_cached; a
@@ -609,11 +614,81 @@ def api_paste_triage_identical(paste_id: str, request: Request, body: dict = Bod
         raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
 
     reviewer = getattr(request.state, "user", None) or "system"
-    updated = apply_triage_to_identical(paste_id, status=status, note=note, reviewer=reviewer)
+    batch_id = uuid.uuid4().hex
+    updated = apply_triage_to_identical(
+        paste_id, status=status, note=note, reviewer=reviewer,
+        batch_id=batch_id,
+    )
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste or content hash not found")
     clear_stats_cache()
-    return {"updated": updated}
+    return {"updated": updated, "batch_id": batch_id}
+
+
+@app.get("/api/pastes/{paste_id}/triage/history")
+def api_triage_history(paste_id: str, limit: int = Query(100, ge=1, le=1000)):
+    return {"events": get_triage_history(paste_id, limit=limit)}
+
+
+@app.get("/api/triage/activity")
+def api_triage_activity(
+    limit: int = Query(100, ge=1, le=1000),
+    source: str = Query(None, description="Filter by event source"),
+    group_by: str = Query("paste", description="'paste' (latest per paste) or 'event'"),
+    since_days: int = Query(90, ge=0, le=3650, description="Activity window; 0 = all time"),
+):
+    if group_by not in ("paste", "event"):
+        raise HTTPException(status_code=400, detail="group_by must be 'paste' or 'event'")
+    if group_by == "paste":
+        events = get_triage_activity_grouped(
+            limit=limit, source=source, since_days=since_days
+        )
+    else:
+        events = get_triage_activity(limit=limit, source=source, since_days=since_days)
+    return {"events": events, "group_by": group_by, "since_days": since_days}
+
+
+@app.post("/api/triage/events/{event_id}/undo")
+def api_triage_event_undo(event_id: int, request: Request):
+    actor = getattr(request.state, "user", None) or "system"
+    try:
+        result = undo_triage_event(event_id, actor=actor)
+    except TriageUndoError as e:
+        status_code = 404 if e.code == "not_found" else 409
+        raise HTTPException(status_code=status_code, detail=str(e))
+    clear_stats_cache()
+    return result
+
+
+@app.post("/api/triage/batches/{batch_id}/undo")
+def api_triage_batch_undo(batch_id: str, request: Request):
+    actor = getattr(request.state, "user", None) or "system"
+    result = undo_triage_batch(batch_id, actor=actor)
+    if result["undone"] == 0 and result["skipped"] == 0:
+        raise HTTPException(status_code=404, detail="No events found for this batch")
+    clear_stats_cache()
+    return result
+
+
+@app.get("/api/triage/audit")
+def api_triage_audit():
+    info = get_triage_audit_info()
+    info["retention_days"] = settings.get_triage_audit_retention_days()
+    return info
+
+
+@app.post("/api/triage/audit/retention")
+def api_triage_audit_retention(body: dict = Body(...)):
+    try:
+        settings.set_triage_audit_retention_days(body.get("retention_days", 0))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    days = settings.get_triage_audit_retention_days()
+    removed = prune_triage_events(days)
+    info = get_triage_audit_info()
+    info["retention_days"] = days
+    info["pruned"] = removed
+    return info
 
 
 @app.get("/api/version")
@@ -1235,7 +1310,8 @@ def api_accept_triage_suggestion(paste_id: str, request: Request):
         raise HTTPException(status_code=404, detail="No suggestion for this paste")
     reviewer = getattr(request.state, "user", None) or "system"
     updated = update_triage(
-        paste_id, status=suggestion["suggestion"], note=None, reviewer=reviewer
+        paste_id, status=suggestion["suggestion"], note=None,
+        reviewer=reviewer, source="llm_accept",
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste not found")
@@ -1404,6 +1480,7 @@ def api_db_stats():
     data_dir = os.path.dirname(os.path.abspath(DB_PATH)) if DB_PATH and DB_PATH != ":memory:" else os.getcwd()
     data_disk = _filesystem_stats(data_dir)
     temp_disk = _filesystem_stats(tempfile.gettempdir())
+    triage_audit = get_triage_audit_info()
 
     return {
         "db_size_bytes": db_size,
@@ -1411,6 +1488,8 @@ def api_db_stats():
         "raw_pastes_size_bytes": raw_size,
         "raw_files_total": raw_count,
         "indexable_files_count": indexable_count,
+        "triage_events_count": triage_audit["events"],
+        "triage_audit_retention_days": settings.get_triage_audit_retention_days(),
         "data_disk": data_disk,
         "temp_disk": temp_disk,
     }

@@ -11,6 +11,7 @@ import StatsDashboard from './components/StatsDashboard'
 import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
+import TriageActivity from './components/TriageActivity'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun } from './hooks/usePastes'
@@ -657,6 +658,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
               className={`text-sm px-4 py-2 ${currentTab === 'reports' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
               Report Archive
             </button>
+            <button onClick={() => setCurrentTab('activity')}
+              className={`text-sm px-4 py-2 ${currentTab === 'activity' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
+              Triage Activity
+            </button>
             <button onClick={() => setCurrentTab('config')}
               className={`text-sm px-4 py-2 ${currentTab === 'config' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
               Config
@@ -989,6 +994,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           )}
 
           {currentTab === 'reports' && <ReportArchive />}
+          {currentTab === 'activity' && <TriageActivity onOpenPaste={setDetailId} />}
           {currentTab === 'config' && <ConfigTab onReindex={triggerReindex} />}
           <footer className="mt-10 pt-5 border-t border-[#1a1a1a] flex items-center justify-between gap-4">
             <div className="flex items-center gap-4 text-[12px] text-[#444444]">
