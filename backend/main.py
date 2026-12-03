@@ -253,7 +253,6 @@ _PUBLIC_AUTH_PATHS = frozenset({
     "/api/auth/login",
     "/api/auth/session",
     "/api/auth/logout",
-    "/api/healthz",
 })
 
 
@@ -307,12 +306,6 @@ async def auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     request.state.user = user
     return await call_next(request)
-
-
-@app.get("/api/healthz")
-def api_healthz():
-    """Liveness probe — public, no database access."""
-    return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/auth/login")

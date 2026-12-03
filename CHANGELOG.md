@@ -6,6 +6,18 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.25.1] - 2026-12-03
+
+### Changed
+- `setup.sh` now installs `curl` and `ca-certificates`, installs the Compose
+  fallback as a Docker CLI plugin, adds the invoking user to the `docker` group,
+  and verifies `docker compose` before reporting success.
+
+### Removed
+- The public `/api/healthz` endpoint and the Docker `HEALTHCHECK` that used it.
+
+---
+
 ## [1.25.0] - 2026-12-02
 
 ### Added
