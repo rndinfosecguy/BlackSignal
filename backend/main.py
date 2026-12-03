@@ -18,7 +18,8 @@ from fastapi.responses import FileResponse, StreamingResponse, Response, JSONRes
 import uvicorn
 
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
-    get_content_types, get_secret_types, get_stats, get_stats_filtered, clear_all_data, DB_PATH, count_pastes, \
+    get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
+    clear_all_data, DB_PATH, count_pastes, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
@@ -155,18 +156,25 @@ def _get_secret_types_filtered(source: str | None = None, content_type: str | No
     return get_secret_types(source=source, content_type=content_type)
 
 
+@lru_cache(maxsize=1)
+def _get_triage_insights_cached():
+    return get_triage_insights()
+
+
 def clear_cache():
     """Invalidate all cached API responses (called after re-indexing)."""
-    for fn in (_get_stats_cached, _get_sources_cached, _get_types_cached, _get_secret_types_cached):
+    for fn in (_get_stats_cached, _get_sources_cached, _get_types_cached,
+               _get_secret_types_cached, _get_triage_insights_cached):
         fn.cache_clear()
 
 
 def clear_stats_cache():
-    """Invalidate only the cached stats.
+    """Invalidate stats and triage insights after a triage change.
 
-    Triage changes alter the counters but never the source/type/secret-type
-    distributions, so the (more expensive) distribution scans are kept."""
+    Source/type/secret-type distributions are unaffected, so their caches are
+    kept."""
     _get_stats_cached.cache_clear()
+    _get_triage_insights_cached.cache_clear()
 
 
 @asynccontextmanager
@@ -182,6 +190,7 @@ async def lifespan(app: FastAPI):
 
     # Import a legacy data/openrouter.json into settings.json (one-time).
     settings.migrate_legacy_openrouter()
+    settings.drop_obsolete_keys()
 
     init_db()
 
@@ -382,6 +391,12 @@ def api_stats(
         )
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
+
+
+@app.get("/api/triage/insights")
+def api_triage_insights():
+    """Global triage breakdown by source and detection type."""
+    return _get_triage_insights_cached()
 
 
 @app.get("/api/sources")
@@ -745,33 +760,6 @@ def _get_llm_config_cached():
 @app.get("/api/llm/config")
 def api_llm_config():
     return _get_llm_config_cached()
-
-
-def _auto_apply_state() -> dict:
-    return {
-        "mode": settings.get_triage_auto_apply_mode(),
-        "min_confidence": settings.get_triage_auto_min_confidence(),
-        "max_per_run": settings.get_triage_auto_max_per_run(),
-    }
-
-
-@app.get("/api/llm/auto-apply")
-def api_llm_auto_apply():
-    return _auto_apply_state()
-
-
-@app.post("/api/llm/auto-apply")
-def api_llm_auto_apply_update(body: dict = Body(...)):
-    try:
-        if "mode" in body:
-            settings.set_triage_auto_apply_mode(body.get("mode"))
-        if "min_confidence" in body:
-            settings.set_triage_auto_min_confidence(body.get("min_confidence"))
-        if "max_per_run" in body:
-            settings.set_triage_auto_max_per_run(body.get("max_per_run"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return _auto_apply_state()
 
 
 @app.post("/api/llm/summarize/{paste_id}")
@@ -1256,51 +1244,21 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
             llm.set_triage_usage(get_llm_usage_run(run_id))
             return
 
-        # Auto-apply runs only after a completed (not cancelled) suggestion run.
-        mode = settings.get_triage_auto_apply_mode()
-        if mode != "off":
-            try:
-                min_confidence = settings.get_triage_auto_min_confidence()
-                max_groups = settings.get_triage_auto_max_per_run()
-                if mode == "auto":
-                    applied = triage_auto.apply_candidates(
-                        run_id, actor="system",
-                        min_confidence=min_confidence, max_groups=max_groups,
-                    )
-                    llm.set_triage_auto_result(
-                        mode="auto",
-                        candidate_groups=applied.get("candidate_groups", 0),
-                        candidate_pastes=applied.get("candidate_pastes", 0),
-                        applied_groups=applied.get("applied_groups", 0),
-                        applied_pastes=applied.get("applied_pastes", 0),
-                        batch_id=applied.get("batch_id"),
-                        run_id=run_id,
-                    )
-                    if applied.get("applied_pastes"):
-                        clear_stats_cache()
-                    logger.info(
-                        "Triage auto-apply (%s): %d candidate group(s), %d paste(s), %d applied",
-                        mode, applied.get("candidate_groups", 0),
-                        applied.get("candidate_pastes", 0),
-                        applied.get("applied_pastes", 0),
-                    )
-                else:
-                    preview = triage_auto.find_candidates(
-                        run_id, min_confidence=min_confidence,
-                        max_groups=max_groups,
-                    )
-                    llm.set_triage_auto_result(
-                        mode="confirm",
-                        candidate_groups=preview["group_count"],
-                        candidate_pastes=preview["paste_count"],
-                        run_id=run_id,
-                    )
-                    logger.info(
-                        "Triage auto-apply (confirm): %d candidate group(s), %d paste(s)",
-                        preview["group_count"], preview["paste_count"],
-                    )
-            except Exception:
-                logger.exception("Auto-apply evaluation failed (non-fatal)")
+        # Prepare per-category counts for the completion prompt. Nothing is
+        # applied until the user confirms in the modal.
+        try:
+            min_confidence = settings.get_triage_auto_min_confidence()
+            preview = triage_auto.preview_candidates(
+                run_id, min_confidence=min_confidence,
+                max_groups=settings.get_triage_auto_max_per_run(),
+            )
+            llm.set_triage_auto_preview(preview, min_confidence, run_id)
+            logger.info(
+                "Triage auto-apply preview: %s",
+                preview.get("categories", {}),
+            )
+        except Exception:
+            logger.exception("Auto-apply preview failed (non-fatal)")
 
         llm.set_triage_usage(get_llm_usage_run(run_id))
         llm.finish_triage()
@@ -1381,12 +1339,10 @@ def api_llm_triage_cancel():
 
 @app.post("/api/llm/triage/auto-apply")
 def api_llm_triage_auto_apply(request: Request, body: dict = Body(...)):
-    """Apply the eligible false-positive groups from a finished triage run."""
+    """Apply the selected suggestion categories from a finished triage run."""
     progress = llm.get_triage_progress()
     if progress.get("running"):
         raise HTTPException(status_code=409, detail="A triage run is still in progress")
-    if settings.get_triage_auto_apply_mode() == "off":
-        raise HTTPException(status_code=400, detail="Auto-apply is off")
 
     current_run = progress.get("run_id")
     run_id = str(body.get("run_id") or current_run or "").strip()
@@ -1397,19 +1353,31 @@ def api_llm_triage_auto_apply(request: Request, body: dict = Body(...)):
             status_code=409, detail="run_id is not the latest triage run"
         )
 
+    categories = list(dict.fromkeys(
+        str(c) for c in (body.get("categories") or [])
+        if str(c) in llm.TRIAGE_SUGGESTIONS
+    ))
+    if not categories:
+        raise HTTPException(status_code=400, detail="Select at least one category")
+
+    if "min_confidence" in body:
+        try:
+            settings.set_triage_auto_min_confidence(body.get("min_confidence"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    min_confidence = settings.get_triage_auto_min_confidence()
+
     actor = getattr(request.state, "user", None) or "system"
     result = triage_auto.apply_candidates(
-        run_id, actor=actor,
-        min_confidence=settings.get_triage_auto_min_confidence(),
+        run_id, categories, actor=actor,
+        min_confidence=min_confidence,
         max_groups=settings.get_triage_auto_max_per_run(),
     )
-    llm.set_triage_auto_result(
-        mode=settings.get_triage_auto_apply_mode(),
-        candidate_groups=result.get("candidate_groups", 0),
-        candidate_pastes=result.get("candidate_pastes", 0),
+    llm.set_triage_auto_applied(
         applied_groups=result.get("applied_groups", 0),
         applied_pastes=result.get("applied_pastes", 0),
         batch_id=result.get("batch_id"),
+        categories=categories,
         run_id=run_id,
     )
     if result.get("applied_pastes"):

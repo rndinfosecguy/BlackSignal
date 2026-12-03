@@ -1,8 +1,9 @@
-"""Conservative auto-apply policy for LLM triage suggestions.
+"""Per-run auto-apply for LLM triage suggestions.
 
-Only high-confidence `false_positive` suggestions in a test/placeholder context
-are eligible. A whole identical-content group is updated atomically, existing
-manual decisions are never overwritten, and a manual escalation blocks the group.
+The user chooses the categories in the completion prompt. Eligibility is the
+selected suggestion type, the confidence threshold, a still-untriaged paste and
+an unchanged content hash. A whole identical-content group is updated atomically;
+existing decisions are never overwritten.
 """
 
 import logging
@@ -12,19 +13,12 @@ import database
 
 logger = logging.getLogger("blacksignal")
 
+CATEGORIES = database.TRIAGE_SUGGESTIONS
 
-def find_candidates(run_id: str, min_confidence: float = 0.9,
-                    max_groups: int = 100) -> dict:
-    """Return eligible content groups for one triage run.
 
-    Eligibility is the configured confidence threshold plus a still-untriaged
-    paste whose content still matches the suggestion. Rows are already ordered
-    by confidence descending, then newest paste. The first suggestion seen for
-    a content hash represents that group.
-    """
-    rows = database.get_triage_suggestions_for_run(run_id)
-    groups: dict[str, dict] = {}
-
+def _eligible_rows(run_id: str, categories: list[str],
+                   min_confidence: float):
+    rows = database.get_triage_suggestions_for_run(run_id, categories)
     for row in rows:
         try:
             confidence = float(row.get("confidence") or 0)
@@ -37,58 +31,136 @@ def find_candidates(run_id: str, min_confidence: float = 0.9,
         content_hash = row.get("content_hash") or ""
         if not content_hash or row.get("current_hash") != content_hash:
             continue
-        if content_hash in groups:
-            continue
+        yield row, confidence, content_hash
 
-        paste = database.get_paste_by_id(row["paste_id"])
-        if not paste or paste.get("triage_status") != "new":
+
+def preview_candidates(run_id: str, min_confidence: float = 0.9,
+                       max_groups: int = 100) -> dict:
+    """Per-category candidate counts for the completion prompt."""
+    max_groups = max(1, int(max_groups or 100))
+    counts = {category: {"groups": 0, "pastes": 0} for category in CATEGORIES}
+    seen = {category: set() for category in CATEGORIES}
+    paste_counts: dict[str, int] = {}
+
+    for row, _confidence, content_hash in _eligible_rows(
+            run_id, CATEGORIES, min_confidence):
+        category = row.get("suggestion")
+        if category not in counts or content_hash in seen[category]:
             continue
-        if paste.get("content_hash") != content_hash:
+        if counts[category]["groups"] >= max_groups:
+            continue
+        paste_count = paste_counts.get(content_hash)
+        if paste_count is None:
+            paste_count = database.count_new_identical(content_hash)
+            paste_counts[content_hash] = paste_count
+        if paste_count <= 0:
+            continue
+        seen[category].add(content_hash)
+        counts[category]["groups"] += 1
+        counts[category]["pastes"] += paste_count
+
+    return {"categories": counts}
+
+
+def _group_candidates(run_id: str, categories: list[str],
+                      min_confidence: float, max_groups: int) -> dict:
+    selected = [c for c in categories if c in CATEGORIES]
+    if not selected:
+        return {"groups": [], "conflicts": 0}
+
+    by_hash: dict[str, dict] = {}
+    for row, confidence, content_hash in _eligible_rows(
+            run_id, selected, min_confidence):
+        entry = by_hash.get(content_hash)
+        if entry is None:
+            by_hash[content_hash] = {
+                "row": row,
+                "confidence": confidence,
+                "categories": {row.get("suggestion")},
+            }
+        else:
+            entry["categories"].add(row.get("suggestion"))
+
+    groups = []
+    conflicts = 0
+    for content_hash, entry in by_hash.items():
+        if len(entry["categories"]) > 1:
+            conflicts += 1
             continue
         paste_count = database.count_new_identical(content_hash)
         if paste_count <= 0:
             continue
-
-        groups[content_hash] = {
+        row = entry["row"]
+        groups.append({
             "content_hash": content_hash,
+            "status": row.get("suggestion"),
             "reason": row.get("reason") or "",
-            "confidence": confidence,
+            "confidence": entry["confidence"],
             "model": row.get("model") or "",
             "paste_id": row["paste_id"],
             "paste_count": paste_count,
-        }
+        })
         if len(groups) >= max(1, int(max_groups or 100)):
             break
 
-    group_list = list(groups.values())
+    return {"groups": groups, "conflicts": conflicts}
+
+
+def find_candidates(run_id: str, min_confidence: float = 0.9,
+                    max_groups: int = 100,
+                    categories: list[str] | None = None) -> dict:
+    """Return grouped candidates for selected categories (default FP)."""
+    selected = categories or ["false_positive"]
+    result = _group_candidates(run_id, selected, min_confidence, max_groups)
+    groups = result["groups"]
     return {
-        "groups": group_list,
-        "group_count": len(group_list),
-        "paste_count": sum(g["paste_count"] for g in group_list),
+        "groups": groups,
+        "group_count": len(groups),
+        "paste_count": sum(g["paste_count"] for g in groups),
+        "conflicts": result["conflicts"],
     }
 
 
-def apply_candidates(run_id: str, actor: str = "system",
-                     min_confidence: float = 0.9,
+def apply_candidates(run_id: str, categories: list[str],
+                     actor: str = "system", min_confidence: float = 0.9,
                      max_groups: int = 100) -> dict:
-    """Re-check eligibility and apply one auto-apply batch for a run."""
-    preview = find_candidates(run_id, min_confidence, max_groups)
-    if not preview["groups"]:
+    """Re-check eligibility and apply one selected-category batch for a run."""
+    selected = [c for c in categories if c in CATEGORIES]
+    if not selected:
         return {
             "applied_groups": 0,
             "applied_pastes": 0,
             "skipped_groups": 0,
             "candidate_groups": 0,
             "candidate_pastes": 0,
+            "conflicts": 0,
+            "categories": [],
+            "batch_id": None,
+            "paste_ids": [],
+        }
+
+    grouped = _group_candidates(run_id, selected, min_confidence, max_groups)
+    groups = grouped["groups"]
+    if not groups:
+        return {
+            "applied_groups": 0,
+            "applied_pastes": 0,
+            "skipped_groups": 0,
+            "candidate_groups": 0,
+            "candidate_pastes": 0,
+            "conflicts": grouped["conflicts"],
+            "categories": selected,
             "batch_id": None,
             "paste_ids": [],
         }
 
     batch_id = uuid.uuid4().hex
-    model = preview["groups"][0].get("model") or ""
+    model = groups[0].get("model") or ""
     result = database.apply_auto_triage_groups(
-        preview["groups"], batch_id=batch_id, model=model, actor=actor
+        groups, batch_id=batch_id, model=model, actor=actor
     )
-    result["candidate_groups"] = preview["group_count"]
-    result["candidate_pastes"] = preview["paste_count"]
+    result["candidate_groups"] = len(groups)
+    result["candidate_pastes"] = sum(g["paste_count"] for g in groups)
+    result["conflicts"] = grouped["conflicts"]
+    result["categories"] = selected
     return result

@@ -6,12 +6,39 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.0] - 2026-12-03
+
+### Changed
+- **Auto-apply is now a per-run choice.** After a triage suggestion run, the
+  completion modal asks which suggestion categories to apply. False positive is
+  checked by default; Reviewed and Escalated can be enabled per run.
+- The modal also exposes the minimum confidence, defaulting to `0.9`, and saves
+  the chosen value for future runs.
+- Mixed-category groups for identical content are skipped.
+- Apply selected updates every untriaged identical paste, shares one `batch_id`
+  and supports Undo. Skip leaves all suggestions for manual review.
+- Removed the persistent auto-apply mode and category settings and the Config
+  auto-apply section. The obsolete `triage_auto_apply_mode` key is removed from
+  `settings.json` on startup.
+- `POST /api/llm/triage/auto-apply` now takes `categories` and `min_confidence`.
+- Triage status now includes per-category `auto_preview` counts.
+- The Dashboard now always renders global statistics and distributions, regardless
+  of the filters active on the Pastes tab.
+
+---
+
 ## [1.25.1] - 2026-12-03
 
 ### Changed
 - `setup.sh` now installs `curl` and `ca-certificates`, installs the Compose
   fallback as a Docker CLI plugin, adds the invoking user to the `docker` group,
   and verifies `docker compose` before reporting success.
+- The Dashboard triage progress bar is now segmented by triage state, using the
+  same colors and order as the category tiles (Needs triage on the right), with
+  per-segment tooltips and an accessible summary.
+- The Dashboard now includes **Triage by Source** and **Detection Outcomes** cards
+  backed by the cached `/api/triage/insights` aggregate. Rows can be clicked to
+  filter the paste list, and the source bars keep Needs triage on the right.
 
 ### Removed
 - The public `/api/healthz` endpoint and the Docker `HEALTHCHECK` that used it.

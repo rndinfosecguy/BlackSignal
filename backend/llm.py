@@ -420,11 +420,11 @@ _triage_progress = {
     "suggested": 0,
     "run_id": None,
     "usage": None,
-    "auto_mode": "off",
-    "auto_candidate_groups": 0,
-    "auto_candidate_pastes": 0,
+    "auto_preview": None,
+    "auto_min_confidence": 0.9,
     "auto_applied_groups": 0,
     "auto_applied_pastes": 0,
+    "auto_applied_categories": [],
     "auto_batch_id": None,
     "auto_run_id": None,
 }
@@ -442,27 +442,35 @@ def begin_triage(total: int, run_id: str | None = None) -> bool:
         _triage_progress.update(
             running=True, current=0, total=total, phase="analyzing",
             error=None, cancelled=False, cached=0, suggested=0,
-            run_id=run_id, usage=None, auto_mode="off",
-            auto_candidate_groups=0, auto_candidate_pastes=0,
+            run_id=run_id, usage=None, auto_preview=None,
+            auto_min_confidence=settings.get_triage_auto_min_confidence(),
             auto_applied_groups=0, auto_applied_pastes=0,
-            auto_batch_id=None, auto_run_id=None,
+            auto_applied_categories=[], auto_batch_id=None, auto_run_id=None,
         )
         return True
 
 
-def set_triage_auto_result(mode: str = "off", candidate_groups: int = 0,
-                           candidate_pastes: int = 0,
-                           applied_groups: int = 0, applied_pastes: int = 0,
-                           batch_id: str | None = None,
-                           run_id: str | None = None) -> None:
-    """Publish the auto-apply outcome for the triage modal."""
+def set_triage_auto_preview(preview: dict | None, min_confidence: float,
+                            run_id: str | None = None) -> None:
+    """Publish per-category candidate counts for the completion prompt."""
     with _triage_lock:
         _triage_progress.update(
-            auto_mode=mode,
-            auto_candidate_groups=int(candidate_groups or 0),
-            auto_candidate_pastes=int(candidate_pastes or 0),
+            auto_preview=preview,
+            auto_min_confidence=float(min_confidence),
+            auto_run_id=run_id,
+        )
+
+
+def set_triage_auto_applied(applied_groups: int = 0, applied_pastes: int = 0,
+                            batch_id: str | None = None,
+                            categories: list[str] | None = None,
+                            run_id: str | None = None) -> None:
+    """Publish the result of a user-confirmed auto-apply batch."""
+    with _triage_lock:
+        _triage_progress.update(
             auto_applied_groups=int(applied_groups or 0),
             auto_applied_pastes=int(applied_pastes or 0),
+            auto_applied_categories=list(categories or []),
             auto_batch_id=batch_id,
             auto_run_id=run_id,
         )

@@ -97,6 +97,10 @@ export function usePastes() {
   const [types, setTypes] = useState<TypeCount[]>([])
   const [secretTypes, setSecretTypes] = useState<SecretTypeCount[]>([])
   const [stats, setStats] = useState<Stats | null>(null)
+  const [dashboardSources, setDashboardSources] = useState<SourceCount[] | null>(null)
+  const [dashboardTypes, setDashboardTypes] = useState<TypeCount[] | null>(null)
+  const [dashboardSecretTypes, setDashboardSecretTypes] = useState<SecretTypeCount[] | null>(null)
+  const [dashboardStats, setDashboardStats] = useState<Stats | null>(null)
   const [version, setVersion] = useState('')
   const [lastReindexResult, setLastReindexResult] = useState<{indexed: number; deleted: number; total: number; skipped: number} | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -140,6 +144,19 @@ export function usePastes() {
     const qs = state ? queryString(state) : ''
     const data = await fetchJson<Stats>(`${API_BASE}/stats${qs ? `?${qs}` : ''}`)
     if (data && statsReqId.current === reqId) setStats(data)
+  }, [])
+
+  const fetchDashboardData = useCallback(async () => {
+    const [s, t, st, statsData] = await Promise.all([
+      fetchJson<SourceCount[]>(`${API_BASE}/sources`),
+      fetchJson<TypeCount[]>(`${API_BASE}/types`),
+      fetchJson<SecretTypeCount[]>(`${API_BASE}/secret-types`),
+      fetchJson<Stats>(`${API_BASE}/stats`),
+    ])
+    if (s) setDashboardSources(s)
+    if (t) setDashboardTypes(t)
+    if (st) setDashboardSecretTypes(st)
+    if (statsData) setDashboardStats(statsData)
   }, [])
 
   const fetchGroupedPastes = useCallback(async (state: FilterState) => {
@@ -303,7 +320,9 @@ export function usePastes() {
     pastes, total, page, totalPages, loading, error,
     sources, types, secretTypes, stats, indexStatus, version,
     lastReindexResult, groupedData,
-    applyFilters, refreshPastes, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
+    dashboardSources, dashboardTypes, dashboardSecretTypes, dashboardStats,
+    applyFilters, refreshPastes, fetchDashboardData, fetchStats,
+    triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   }
 }
 
@@ -442,51 +461,40 @@ export interface TriageRunProgress {
   suggested?: number
   run_id?: string | null
   usage?: LlmUsageTotals | null
-  auto_mode?: 'off' | 'confirm' | 'auto'
-  auto_candidate_groups?: number
-  auto_candidate_pastes?: number
+  auto_preview?: {
+    categories: Record<string, { groups: number; pastes: number }>
+  } | null
+  auto_min_confidence?: number
   auto_applied_groups?: number
   auto_applied_pastes?: number
+  auto_applied_categories?: string[]
   auto_batch_id?: string | null
   auto_run_id?: string | null
 }
 
-export interface AutoApplySettings {
-  mode: 'off' | 'confirm' | 'auto'
-  min_confidence: number
-  max_per_run: number
-}
-
-export async function fetchAutoApplySettings(): Promise<AutoApplySettings | null> {
-  return fetchJson<AutoApplySettings>(`${API_BASE}/llm/auto-apply`)
-}
-
-export async function saveAutoApplySettings(
-  payload: Partial<AutoApplySettings>,
-): Promise<AutoApplySettings> {
-  const res = await fetch(`${API_BASE}/llm/auto-apply`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
-  return data as AutoApplySettings
-}
-
-export async function applyTriageAuto(runId: string): Promise<{
+export async function applyTriageAuto(
+  runId: string,
+  categories: string[],
+  minConfidence: number,
+): Promise<{
   applied_groups: number
   applied_pastes: number
   skipped_groups: number
   candidate_groups: number
   candidate_pastes: number
+  conflicts: number
+  categories: string[]
   batch_id: string | null
   paste_ids: string[]
 }> {
   const res = await fetch(`${API_BASE}/llm/triage/auto-apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ run_id: runId }),
+    body: JSON.stringify({
+      run_id: runId,
+      categories,
+      min_confidence: minConfidence,
+    }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)

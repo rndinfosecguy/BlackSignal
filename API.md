@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.25.1**
+Current version: **1.26.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -25,6 +25,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/pastes/{id}/triage/suggestion/accept` | Apply the stored LLM suggestion through the normal triage path. Returns the updated triage state |
 | DELETE | `/api/pastes/{id}/triage/suggestion` | Dismiss the stored LLM suggestion for one paste |
 | GET | `/api/stats` | Filter-aware counts (pastes/secrets/passwords/sources) plus triage counts (`unreviewed`, `reviewed`, `false_positive`, `escalated`, with `*_all` totals). Params: same filter params as `/api/pastes` (no pagination), including `stale` |
+| GET | `/api/triage/insights` | Global triage breakdown. Returns `{ sources: [{ source, total, untriaged, reviewed, false_positive, escalated }], types: [{ type, total, reviewed, false_positive, escalated }] }`. Cached until triage or indexing changes |
 | GET | `/api/sources` | Source distribution. Optional: `?content_type=` |
 | GET | `/api/types` | Content-type distribution. Optional: `?source=` |
 | GET | `/api/secret-types` | Detected secret categories with counts. Optional: `?source=`, `?content_type=` |
@@ -33,7 +34,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/indexer-info` | Update auto-index interval. Body: `{ "interval_seconds": N }` (minimum 3600) |
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex) |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.25.1" }` |
+| GET | `/api/version` | App version: `{ version: "1.26.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |
@@ -42,9 +43,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/llm/key` | Masked key preview: `{ key_preview: "sk-or-v1-...abcd" }` (empty if unset) |
 | POST | `/api/llm/key` | Set the OpenRouter key. Body: `{ "key": "sk-or-v1-..." }` |
 | DELETE | `/api/llm/key` | Remove the stored OpenRouter key |
-| GET | `/api/llm/auto-apply` | Auto-apply policy: `{ mode: "off"\|"confirm"\|"auto", min_confidence, max_per_run }` |
-| POST | `/api/llm/auto-apply` | Update the policy. Body may include `mode`, `min_confidence` and `max_per_run` |
-| POST | `/api/llm/triage/auto-apply` | Apply the eligible false-positive groups from a finished triage run. Body: `{ "run_id": "..." }`. Returns `{ applied_groups, applied_pastes, skipped_groups, candidate_groups, candidate_pastes, batch_id, paste_ids }` |
+| POST | `/api/llm/triage/auto-apply` | Apply selected suggestion categories from a finished triage run. Body: `{ "run_id": "...", "categories": ["false_positive"], "min_confidence": 0.9 }`. Returns `{ applied_groups, applied_pastes, skipped_groups, candidate_groups, candidate_pastes, conflicts, categories, batch_id, paste_ids }` |
 | GET | `/api/llm/usage` | Tracked LLM usage. Optional `?days=N` (default 30). Returns `{ window_days, totals: { today, days_7, days_30, all, month }, features, models, daily, runs, budget }`. Cost fields come only from OpenRouter's `usage.cost`; `unknown_cost_calls` counts calls without a reported cost. `budget` contains `monthly_budget_usd`, `month_cost_usd`, `percent`, `warn`, `over` |
 | POST | `/api/llm/budget` | Set or clear the monthly budget warning. Body: `{ "monthly_budget_usd": 5 }`, or `null`/blank to disable. Warn-only, never blocks runs |
 | POST | `/api/llm/summarize/{id}` | Analyze one paste. Returns `{ summary: "<rendered markdown>", analysis: {...}\|null, structured: bool, report_id, usage }` |
@@ -52,7 +51,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/llm/report-status` | Report progress: `{ running, current, total, phase, final_report, error, usage }` |
 | POST | `/api/llm/report-cancel` | Cancel an in-progress report |
 | POST | `/api/llm/triage` | Start a triage suggestion run over the filtered pastes. Params: same filters as `/api/pastes/export` plus `limit` (default 100, max 500). Returns `{ status, total, run_id }` |
-| GET | `/api/llm/triage-status` | Triage run progress: `{ running, current, total, phase, error, cancelled, cached, suggested, run_id, usage, auto_mode, auto_candidate_groups, auto_candidate_pastes, auto_applied_groups, auto_applied_pastes, auto_batch_id, auto_run_id }` |
+| GET | `/api/llm/triage-status` | Triage run progress: `{ running, current, total, phase, error, cancelled, cached, suggested, run_id, usage, auto_preview, auto_min_confidence, auto_applied_groups, auto_applied_pastes, auto_applied_categories, auto_batch_id, auto_run_id }` |
 | POST | `/api/llm/triage-cancel` | Cancel an in-progress triage suggestion run |
 | GET | `/api/llm/report-download` | Backward-compatible alias: newest archived batch report as a ZIP |
 | GET | `/api/reports` | List archived LLM reports: `{ reports: [{ id, type, created_at, title, paste_count?, risk_level?, risk_score?, cost_usd?, cost_known_calls?, cost_unknown_calls?, cost_cached_calls?, total_tokens? }] }` |

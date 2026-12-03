@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.25.1-brightgreen)
+![Version](https://img.shields.io/badge/version-1.26.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.25.1** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.26.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -36,14 +36,14 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Triage audit** - every triage change records its old/new state. The paste detail shows its own history for the latest change, and the **Triage Activity** tab groups recent changes by paste with expandable history. Events for pastes that are no longer indexed are kept and labelled **historical**.
 - **Duplicate handling** - identical pastes are grouped by content hash. A decision can be applied to every copy, and newly indexed copies inherit the most recent decision automatically.
 - **Syntax highlighting** - highlight.js for different coding languages
-- **Dashboard** - overview tab showing technical and personal detection rates, triage progress (including a reviewed percentage), source/type distributions, and per-type breakdowns
+- **Dashboard** - overview tab showing technical and personal detection rates, triage progress (including a reviewed percentage), source/type distributions, per-type breakdowns, and a triage breakdown by source and detection type
 - **Comprehensive reindex** - optional full-content scan mode (bypasses size limits) for deep inspection of large files
 - **Periodic re-indexing** - automatic daily scan for new/changed pastes (interval configurable in the Config tab)
 - **Export findings** - download search results as CSV or JSON with the current filter state
 - **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment.
 - **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report.
 - **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Escalated` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
-- **LLM auto-apply (optional)** - can automatically apply high-confidence `False positive` suggestions. It updates all untriaged identical pastes together and never overwrites existing decisions.
+- **LLM auto-apply (optional)** - after a triage run, choose which suggestion categories to apply.
 - **LLM usage tracking (optional)** - records token counts and the cost reported by OpenRouter for every request. An optional monthly budget warning is available.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
 
@@ -122,18 +122,19 @@ During tests and development I run this app in a VM with 4 vCPU and 6GB RAM (wor
 | Recommended | ~100k pastes, multi-GB DB | 4 vCPU | 8 GB | 50-100 GB SSD/NVMe |
 | Large | 1M+ pastes, tens of GB | 8+ vCPU | 16-32 GB | NVMe, 2-3x data size |
 
-- **Disk:** local SSD or NVMe. Avoid network shares (NFS/SMB) and VM shared folders such as hgfs for `raw_pastes/` or `data/`; random I/O and SQLite temp sorts can be 10-100x slower there.
-- **RAM:** extra memory is used as OS page cache for SQLite. This is the main reason warm queries and the dashboard feel instant.
-- **CPU:** used mostly during reindexing for content-type detection and regex scanning. Serving the UI and API is light.
-- **Free space:** budget at least 2-3x the raw paste size for SQLite, FTS indexes, temporary sort files and reindex headroom. The Config tab shows live free space and inodes for both the data volume and the container temp directory.
+- **Disk:** local SSD or NVMe. This is the biggest factor for SQLite query speed, especially cold queries, FTS searches and large sorts. Avoid network shares (NFS/SMB) and VM shared folders such as hgfs for `raw_pastes/` or `data/`; random I/O and SQLite temp sorts can be 10-100x slower there.
+- **RAM:** extra memory becomes OS page cache for SQLite. Since the app uses a small SQLite page cache, the OS cache is what keeps warm queries and the dashboard fast. Once the working set fits in RAM, query latency drops sharply.
+- **CPU:** mainly affects reindexing (content-type detection and regex scanning), concurrent readers and UI responsiveness. A single SQLite query is single-threaded, so extra vCPUs do not make one query faster.
+- **Free space:** budget at least 2-3x the raw paste size for SQLite, FTS indexes, temporary sort files and reindex headroom. The Config tab shows live free space and inodes for both the data volume and the container temp directory. The temp filesystem matters because large statistics and FTS sorts use it.
 
 ### What affects performance most
 
 1. **Storage latency and IOPS.** This is the biggest factor. The database is SQLite with FTS5; cold statistics, sorts and reindex passes are disk-bound. A local SSD changes seconds into milliseconds.
 2. **Dataset size and content volume.** Everything scales with the indexed bytes and the FTS index, not just the number of rows. Large `secrets_detail` payloads make the `pastes` table much bigger.
 3. **Reindexing cost.** A full pass reads every file, runs detection on up to the first 200 KB of each paste and writes FTS rows. A comprehensive reindex or a purge is significantly slower than an incremental run.
-4. **`INDEX_WORKERS`.** More workers help when reading many files is I/O-bound, but too many on a small VM increase CPU and disk contention. Start with 2-4 on 2 vCPU, 4-8 on 4 vCPU.
-5. **RAM and OS cache.** With enough RAM the OS caches the small indexes used by filters, stats and duplicate sorting; repeated queries stay fast.
+4. **RAM and OS cache.** With enough RAM the OS caches the small indexes used by filters, stats and duplicate sorting; repeated queries stay fast.
+
+**In short:** storage latency and RAM page cache determine query speed; CPU determines indexing speed and concurrency. A fast CPU will not rescue slow storage.
 
 ## Architecture
 

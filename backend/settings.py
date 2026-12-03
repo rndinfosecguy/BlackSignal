@@ -7,7 +7,6 @@ Single store for runtime configuration, including the OpenRouter API key:
       "openrouter_key": "sk-or-v1-...",
       "llm_monthly_budget_usd": 5,
       "triage_audit_retention_days": 365,
-      "triage_auto_apply_mode": "confirm",
       "triage_auto_min_confidence": 0.9,
       "triage_auto_max_per_run": 100
     }
@@ -145,26 +144,7 @@ def set_llm_monthly_budget(budget: float | None) -> None:
     _update(_apply)
 
 
-# ── LLM auto-apply policy ────────────────────────────────────────────────────
-
-AUTO_APPLY_MODES = ("off", "confirm", "auto")
-
-
-def get_triage_auto_apply_mode() -> str:
-    value = str(load().get("triage_auto_apply_mode") or "off").strip().lower()
-    return value if value in AUTO_APPLY_MODES else "off"
-
-
-def set_triage_auto_apply_mode(mode: str) -> None:
-    value = str(mode or "off").strip().lower()
-    if value not in AUTO_APPLY_MODES:
-        raise ValueError("Mode must be off, confirm or auto")
-
-    def _apply(data: dict) -> None:
-        data["triage_auto_apply_mode"] = value
-
-    _update(_apply)
-
+# ── LLM auto-apply defaults ──────────────────────────────────────────────────
 
 def get_triage_auto_min_confidence() -> float:
     try:
@@ -211,6 +191,20 @@ def set_triage_auto_max_per_run(value: int) -> None:
 
 
 # ── Triage audit retention ───────────────────────────────────────────────────
+
+def drop_obsolete_keys() -> None:
+    """Remove settings from retired features.
+
+    Older releases stored a persistent auto-apply mode. Auto-apply is now a
+    per-run choice, so the key is ignored and removed on startup.
+    """
+    with _lock:
+        data = load()
+        if "triage_auto_apply_mode" not in data:
+            return
+        data.pop("triage_auto_apply_mode", None)
+        _save(data)
+
 
 def get_triage_audit_retention_days() -> int:
     """Return the audit retention window in days (0 = keep forever)."""

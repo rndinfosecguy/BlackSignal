@@ -12,12 +12,19 @@ import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
 import TriageActivity from './components/TriageActivity'
+import TriageInsights from './components/TriageInsights'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, undoTriageBatch } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
+
+const AUTO_CATEGORIES = [
+  { id: 'false_positive', label: 'False positive', color: '#ffd700' },
+  { id: 'reviewed', label: 'Reviewed', color: '#00ff41' },
+  { id: 'escalated', label: 'Escalated', color: '#ff004d' },
+]
 
 type AuthState = 'checking' | 'authenticated' | 'unauthenticated'
 
@@ -121,7 +128,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
     pastes, total, page, totalPages, loading, error,
     sources, types, secretTypes, stats, indexStatus, version,
     lastReindexResult, groupedData,
-    applyFilters, refreshPastes, fetchStats, triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
+    dashboardSources, dashboardTypes, dashboardSecretTypes, dashboardStats,
+    applyFilters, refreshPastes, fetchDashboardData, fetchStats,
+    triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   } = usePastes()
 
   const [query, setQuery] = useState('')
@@ -167,6 +176,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [autoApplyBusy, setAutoApplyBusy] = useState(false)
   const [autoApplyMsg, setAutoApplyMsg] = useState<string | null>(null)
   const [autoApplyError, setAutoApplyError] = useState<string | null>(null)
+  const [autoCategories, setAutoCategories] = useState<Record<string, boolean>>({
+    false_positive: true, reviewed: false, escalated: false,
+  })
+  const [autoMinConfidence, setAutoMinConfidence] = useState('0.90')
+  const [autoSkipped, setAutoSkipped] = useState(false)
   const reportPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const needsTriagePrevSort = useRef('')
 
@@ -199,6 +213,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
       .catch(() => setLlmConfigured(false))
     refreshLlmBudget()
   }, [])
+
+  // The Dashboard always shows global totals, regardless of paste filters.
+  useEffect(() => {
+    if (currentTab === 'dashboard' && !indexStatus.running) {
+      void fetchDashboardData()
+    }
+  }, [currentTab, indexStatus.running, fetchDashboardData])
 
   // Show loading overlay when filters take > 1 second
   useEffect(() => {
@@ -516,6 +537,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setTriageProgress(null)
     setAutoApplyMsg(null)
     setAutoApplyError(null)
+    setAutoCategories({ false_positive: true, reviewed: false, escalated: false })
+    setAutoSkipped(false)
     setTriageStarting(true)
     setShowTriageModal(true)
     try {
@@ -562,22 +585,34 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
   const handleApplyAuto = async () => {
     const runId = triageProgress?.auto_run_id || triageProgress?.run_id
+    const categories = AUTO_CATEGORIES
+      .filter(category => autoCategories[category.id])
+      .map(category => category.id)
+    const confidence = parseFloat(autoMinConfidence)
     if (!runId || autoApplyBusy) return
+    if (categories.length === 0) {
+      setAutoApplyError('Select at least one category.')
+      return
+    }
+    if (isNaN(confidence) || confidence < 0 || confidence > 1) {
+      setAutoApplyError('Confidence must be between 0 and 1.')
+      return
+    }
     setAutoApplyBusy(true)
     setAutoApplyError(null)
     setAutoApplyMsg(null)
     try {
-      const res = await applyTriageAuto(runId)
+      const res = await applyTriageAuto(runId, categories, confidence)
       setTriageProgress(prev => prev ? {
         ...prev,
-        auto_candidate_groups: res.candidate_groups,
-        auto_candidate_pastes: res.candidate_pastes,
         auto_applied_groups: res.applied_groups,
         auto_applied_pastes: res.applied_pastes,
+        auto_applied_categories: res.categories,
         auto_batch_id: res.batch_id,
       } : prev)
       setAutoApplyMsg(
         `Applied ${res.applied_pastes} paste${res.applied_pastes === 1 ? '' : 's'}`
+        + (res.conflicts > 0 ? `, skipped ${res.conflicts} conflicting group${res.conflicts === 1 ? '' : 's'}` : '')
         + (res.skipped_groups > 0 ? `, skipped ${res.skipped_groups} group${res.skipped_groups === 1 ? '' : 's'}` : ''),
       )
       refreshPastes()
@@ -598,11 +633,17 @@ function MainApp({ username, onLogout }: MainAppProps) {
       const res = await undoTriageBatch(batchId)
       setTriageProgress(prev => prev ? {
         ...prev,
-        auto_candidate_groups: 0,
-        auto_candidate_pastes: 0,
         auto_applied_groups: 0,
         auto_applied_pastes: 0,
+        auto_applied_categories: [],
         auto_batch_id: null,
+        auto_preview: {
+          categories: {
+            false_positive: { groups: 0, pastes: 0 },
+            reviewed: { groups: 0, pastes: 0 },
+            escalated: { groups: 0, pastes: 0 },
+          },
+        },
       } : prev)
       setAutoApplyMsg(`Undid ${res.undone} change${res.undone === 1 ? '' : 's'}`)
       refreshPastes()
@@ -611,6 +652,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
     } finally {
       setAutoApplyBusy(false)
     }
+  }
+
+  const handleSkipAuto = () => {
+    setAutoSkipped(true)
+    setAutoApplyError(null)
+    setAutoApplyMsg(null)
   }
 
   // Poll the triage run and refresh the list when it finishes.
@@ -635,26 +682,42 @@ function MainApp({ username, onLogout }: MainAppProps) {
     }
   }, [triageRunning])
 
+  useEffect(() => {
+    if (typeof triageProgress?.auto_min_confidence === 'number') {
+      setAutoMinConfidence(triageProgress.auto_min_confidence.toFixed(2))
+    }
+  }, [triageProgress?.run_id])
+
+  const autoPreview = triageProgress?.auto_preview?.categories || {}
+  const autoSelected = AUTO_CATEGORIES.filter(category => autoCategories[category.id])
+  const autoSelectedPastes = autoSelected.reduce(
+    (sum, category) => sum + (autoPreview[category.id]?.pastes ?? 0), 0,
+  )
+  const autoHasCandidates = AUTO_CATEGORIES.some(
+    category => (autoPreview[category.id]?.pastes ?? 0) > 0,
+  )
+
   const indexing = indexStatus.running
 
   const progressPct = indexStatus.total > 0
     ? Math.round((indexStatus.current / indexStatus.total) * 100)
     : 0
 
-  // Dashboard computed values
-  const topSecretType = secretTypes
-    .filter(st => st.count > 0)
-    .sort((a: any, b: any) => b.count - a.count)[0]
-  const totalDetections = secretTypes.reduce((sum: number, st: any) => sum + (st.count || 0), 0)
+  // Dashboard computed values. The Dashboard is intentionally filter-independent.
+  const dashStats = dashboardStats ?? stats
+  const dashSources = dashboardSources ?? sources
+  const dashTypes = dashboardTypes ?? types
+  const dashSecretTypes = dashboardSecretTypes ?? secretTypes
+  const totalDetections = dashSecretTypes.reduce((sum: number, st: any) => sum + (st.count || 0), 0)
   const personalTypes = ['personal_email','ssn','btc_address','eth_address','passport','name_dob']
-  const personalSecretCount = secretTypes
+  const personalSecretCount = dashSecretTypes
     .filter((st: any) => personalTypes.includes(st.type))
     .reduce((sum: number, st: any) => sum + (st.count || 0), 0)
-  const technicalSecretCount = secretTypes
+  const technicalSecretCount = dashSecretTypes
     .filter((st: any) => !personalTypes.includes(st.type))
     .reduce((sum: number, st: any) => sum + (st.count || 0), 0)
-  const personalSecretTypes = secretTypes.filter((st: any) => personalTypes.includes(st.type))
-  const technicalSecretTypes = secretTypes.filter((st: any) => !personalTypes.includes(st.type))
+  const personalSecretTypes = dashSecretTypes.filter((st: any) => personalTypes.includes(st.type))
+  const technicalSecretTypes = dashSecretTypes.filter((st: any) => !personalTypes.includes(st.type))
   const topTechnicalType = technicalSecretTypes
     .filter(st => st.count > 0)
     .sort((a: any, b: any) => b.count - a.count)[0]
@@ -902,14 +965,14 @@ function MainApp({ username, onLogout }: MainAppProps) {
             </>
           )}
 
-          {currentTab === 'dashboard' && stats && (
+          {currentTab === 'dashboard' && dashStats && (
             <div className="space-y-5">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-5">
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
                   <div className="text-xs text-[#888888] mb-2">Total findings</div>
                   <div className="text-2xl font-semibold text-[#ff004d]">{totalDetections.toLocaleString()}</div>
                   <div className="text-[11px] text-[#555555] mt-1">
-                    in {stats.with_secrets.toLocaleString()} affected pastes
+                    in {dashStats.with_secrets.toLocaleString()} affected pastes
                   </div>
                 </div>
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
@@ -928,7 +991,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 </div>
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
                   <div className="text-xs text-[#888888] mb-2">Detection types</div>
-                  <div className="text-2xl font-semibold text-[#555555]">{secretTypes.filter((st: any) => st.count > 0).length.toLocaleString()}</div>
+                  <div className="text-2xl font-semibold text-[#555555]">{dashSecretTypes.filter((st: any) => st.count > 0).length.toLocaleString()}</div>
                   <div className="text-[11px] text-[#555555] mt-1">
                     different categories
                   </div>
@@ -939,10 +1002,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 <div className="text-xs text-[#888888] font-medium uppercase tracking-wider mb-3">Triage progress</div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[
-                    { id: 'new', label: 'Needs triage', value: stats.unreviewed_all ?? stats.unreviewed, color: '#888888' },
-                    { id: 'reviewed', label: 'Reviewed', value: stats.reviewed_all ?? stats.reviewed, color: '#00ff41' },
-                    { id: 'false_positive', label: 'False positive', value: stats.false_positive_all ?? stats.false_positive, color: '#ffd700' },
-                    { id: 'escalated', label: 'Escalated', value: stats.escalated_all ?? stats.escalated, color: '#ff004d' },
+                    { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed, color: '#00ff41' },
+                    { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive, color: '#ffd700' },
+                    { id: 'escalated', label: 'Escalated', value: dashStats.escalated_all ?? dashStats.escalated, color: '#ff004d' },
+                    { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed, color: '#888888' },
                   ].map(t => (
                     <button key={t.id}
                       onClick={() => { setActiveTriageStatuses([t.id]); applyAll({ triageStatuses: [t.id] }); setCurrentTab('pastes') }}
@@ -953,17 +1016,37 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   ))}
                 </div>
                 {(() => {
-                  const total = stats.total_all ?? 0
-                  const done = total > 0 ? Math.max(0, total - (stats.unreviewed_all ?? 0)) : 0
+                  const total = dashStats.total_all ?? 0
+                  const done = total > 0 ? Math.max(0, total - (dashStats.unreviewed_all ?? 0)) : 0
                   const pct = total > 0 ? Math.round((done / total) * 100) : 0
+                  const segments = [
+                    { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed ?? 0, color: '#00ff41' },
+                    { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive ?? 0, color: '#ffd700' },
+                    { id: 'escalated', label: 'Escalated', value: dashStats.escalated_all ?? dashStats.escalated ?? 0, color: '#ff004d' },
+                    { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed ?? 0, color: '#888888' },
+                  ]
+                  const aria = segments
+                    .map(s => `${s.label}: ${s.value.toLocaleString()}`)
+                    .join(', ')
                   return (
                     <div className="mt-3">
                       <div className="flex items-center justify-between text-[10px] text-[#555555] mb-1">
                         <span>{done.toLocaleString()} of {total.toLocaleString()} triaged</span>
                         <span>{pct}%</span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-[#222222] overflow-hidden">
-                        <div className="h-full bg-[#00ff41] transition-all" style={{ width: `${pct}%` }} />
+                      <div className="flex h-1.5 rounded-full bg-[#222222] overflow-hidden"
+                        role="img"
+                        aria-label={`Triage progress, ${pct}% triaged. ${aria}`}>
+                        {segments.map(s => {
+                          const share = total > 0 ? (s.value / total) * 100 : 0
+                          if (share <= 0) return null
+                          return (
+                            <div key={s.id}
+                              className="h-full transition-all"
+                              style={{ width: `${share}%`, backgroundColor: s.color }}
+                              title={`${s.label}: ${s.value.toLocaleString()} (${Math.round(share)}%)`} />
+                          )
+                        })}
                       </div>
                     </div>
                   )
@@ -973,8 +1056,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
                   <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Sources</div>
-                  {sources.filter(s => s.count > 0).slice(0, 10).map(s => {
-                    const pct = stats.total_all && stats.total_all > 0 ? (s.count / stats.total_all * 100) : 0
+                  {dashSources.filter(s => s.count > 0).slice(0, 10).map(s => {
+                    const pct = dashStats.total_all && dashStats.total_all > 0 ? (s.count / dashStats.total_all * 100) : 0
                     return (
                       <div key={s.source} className="flex items-center gap-2 mb-1.5">
                         <span style={{ backgroundColor: sourceColor(s.source) }} className="w-2 h-2 rounded-full shrink-0" />
@@ -990,8 +1073,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
                   <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Content Types</div>
-                  {types.filter(t => t.count > 0).slice(0, 10).map(t => {
-                    const pct = stats.total_all && stats.total_all > 0 ? (t.count / stats.total_all * 100) : 0
+                  {dashTypes.filter(t => t.count > 0).slice(0, 10).map(t => {
+                    const pct = dashStats.total_all && dashStats.total_all > 0 ? (t.count / dashStats.total_all * 100) : 0
                     return (
                       <div key={t.content_type} className="flex items-center gap-2 mb-1.5">
                         <span className="w-2 h-2 rounded-full bg-[#555555]" />
@@ -1048,6 +1131,19 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   })()}
                 </div>
               </div>
+
+              <TriageInsights
+                onSelectSource={source => {
+                  setActiveSources([source])
+                  applyAll({ sources: [source] })
+                  setCurrentTab('pastes')
+                }}
+                onSelectType={type => {
+                  setActiveSecretTypes([type])
+                  applyAll({ secretTypes: [type] })
+                  setCurrentTab('pastes')
+                }}
+              />
             </div>
           )}
 
@@ -1223,14 +1319,14 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     )
                   })()}
                   {!triageProgress.cancelled
-                    && triageProgress.auto_mode
-                    && triageProgress.auto_mode !== 'off'
+                    && triageProgress.auto_preview
+                    && !autoSkipped
                     && (
                       <div className="mx-auto mt-3 max-w-sm rounded-lg border border-[#ff004d]/25 bg-[#ff004d]/5 px-3 py-2.5 text-left">
                         {(triageProgress.auto_applied_pastes ?? 0) > 0 ? (
                           <>
                             <div className="text-[11px] text-[#e8e8e8]">
-                              Auto-applied to {(triageProgress.auto_applied_pastes ?? 0).toLocaleString()} paste
+                              Applied to {(triageProgress.auto_applied_pastes ?? 0).toLocaleString()} paste
                               {(triageProgress.auto_applied_pastes ?? 0) === 1 ? '' : 's'}
                               {(triageProgress.auto_applied_groups ?? 0) > 0 && (
                                 <span className="text-[#666666]"> · {triageProgress.auto_applied_groups} group
@@ -1247,30 +1343,64 @@ function MainApp({ username, onLogout }: MainAppProps) {
                               </button>
                             </div>
                           </>
-                        ) : (triageProgress.auto_candidate_pastes ?? 0) > 0 ? (
+                        ) : (
                           <>
-                            <div className="text-[11px] text-[#e8e8e8]">
-                              {(triageProgress.auto_candidate_groups ?? 0).toLocaleString()} high-confidence group
-                              {(triageProgress.auto_candidate_groups ?? 0) === 1 ? '' : 's'} qualify
-                              <span className="text-[#666666]">
-                                {' '}· {(triageProgress.auto_candidate_pastes ?? 0).toLocaleString()} paste
-                                {(triageProgress.auto_candidate_pastes ?? 0) === 1 ? '' : 's'}
-                              </span>
+                            <div className="text-[11px] text-[#e8e8e8]">Auto-apply suggestions?</div>
+                            <div className="mt-2 space-y-1">
+                              {AUTO_CATEGORIES.map(category => {
+                                const counts = autoPreview[category.id] || { groups: 0, pastes: 0 }
+                                return (
+                                  <label key={category.id} className="flex items-center gap-2 text-[11px] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={!!autoCategories[category.id]}
+                                      onChange={e => setAutoCategories(prev => ({
+                                        ...prev, [category.id]: e.target.checked,
+                                      }))}
+                                      className="accent-[#ff004d]"
+                                    />
+                                    <span style={{ color: category.color }}>{category.label}</span>
+                                    <span className="text-[#666666]">
+                                      {counts.groups.toLocaleString()} group{counts.groups === 1 ? '' : 's'}
+                                      {' · '}
+                                      {counts.pastes.toLocaleString()} paste{counts.pastes === 1 ? '' : 's'}
+                                    </span>
+                                  </label>
+                                )
+                              })}
+                            </div>
+                            <div className="mt-2 flex items-center gap-2 text-[10px] text-[#777777]">
+                              <span>Min confidence</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={1}
+                                step="0.05"
+                                value={autoMinConfidence}
+                                onChange={e => setAutoMinConfidence(e.target.value)}
+                                className="w-16 rounded border border-[#222222] bg-[#0d0d0d] px-1.5 py-0.5 text-[10px] text-[#e8e8e8] outline-none focus:border-[#ff004d]"
+                              />
                             </div>
                             <div className="mt-1 text-[10px] text-[#777777]">
-                              High-confidence false positives only. All untriaged identical pastes are updated together.
+                              All untriaged identical pastes are updated together. Mixed-category groups are skipped.
                             </div>
+                            {!autoHasCandidates && (
+                              <div className="mt-1 text-[10px] text-[#777777]">
+                                No auto-apply candidates for this run.
+                              </div>
+                            )}
                             <div className="mt-2 flex items-center gap-2">
-                              <button onClick={handleApplyAuto} disabled={autoApplyBusy}
+                              <button onClick={handleApplyAuto}
+                                disabled={autoApplyBusy || autoSelected.length === 0 || autoSelectedPastes === 0}
                                 className="rounded-md bg-[#ff004d] px-3 py-1 text-[10px] font-medium text-[#0d0d0d] transition-all hover:bg-[#ff1a5e] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                                {autoApplyBusy ? 'Applying...' : 'Apply'}
+                                {autoApplyBusy ? 'Applying...' : 'Apply selected'}
+                              </button>
+                              <button onClick={handleSkipAuto} disabled={autoApplyBusy}
+                                className="rounded-md border border-[#222222] px-2.5 py-1 text-[10px] text-[#666666] transition-all hover:text-[#bbbbbb] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                Skip
                               </button>
                             </div>
                           </>
-                        ) : (
-                          <div className="text-[11px] text-[#777777]">
-                            No eligible auto-apply candidates matched the policy.
-                          </div>
                         )}
                         {autoApplyMsg && <div className="mt-1.5 text-[10px] text-[#00ff41]">{autoApplyMsg}</div>}
                         {autoApplyError && <div className="mt-1.5 text-[10px] text-[#ff004d]">{autoApplyError}</div>}

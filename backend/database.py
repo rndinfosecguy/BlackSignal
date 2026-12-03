@@ -1046,12 +1046,22 @@ def delete_triage_suggestion(paste_id: str) -> bool:
     return cur.rowcount > 0
 
 
-def get_triage_suggestions_for_run(run_id: str) -> list[dict]:
-    """Candidate suggestions produced by one triage run."""
+def get_triage_suggestions_for_run(run_id: str,
+                                   categories: Optional[list[str]] = None
+                                   ) -> list[dict]:
+    """Candidate suggestions produced by one triage run.
+
+    ``categories`` limits the result to the selected suggestion types.
+    """
     if not run_id:
         return []
+    selected = [c for c in (categories or TRIAGE_SUGGESTIONS)
+                if c in TRIAGE_SUGGESTIONS]
+    if not selected:
+        return []
+    placeholders = ",".join("?" for _ in selected)
     conn = get_conn()
-    rows = conn.execute("""
+    rows = conn.execute(f"""
         SELECT s.paste_id, s.content_hash, s.suggestion, s.confidence,
                s.reason, s.model, s.prompt_version, s.run_id, s.created_at,
                p.filename, p.source, p.first_seen, p.triage_status,
@@ -1059,9 +1069,9 @@ def get_triage_suggestions_for_run(run_id: str) -> list[dict]:
         FROM triage_suggestions s
         JOIN pastes p ON p.id = s.paste_id
         LEFT JOIN paste_meta m ON m.paste_id = s.paste_id
-        WHERE s.run_id = ? AND s.suggestion = 'false_positive'
+        WHERE s.run_id = ? AND s.suggestion IN ({placeholders})
         ORDER BY s.confidence DESC, p.first_seen DESC
-    """, (run_id,)).fetchall()
+    """, [run_id] + selected).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -1079,10 +1089,10 @@ def count_new_identical(content_hash: str) -> int:
 
 def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
                              actor: str = "system") -> dict:
-    """Apply auto false-positive groups to every untriaged identical paste.
+    """Apply selected suggestion groups to every untriaged identical paste.
 
-    Each group is a content hash plus the LLM reason. Existing decisions,
-    including escalations, are never overwritten.
+    Each group carries a content hash, the suggestion status and the LLM
+    reason. Existing decisions, including escalations, are never overwritten.
     """
     conn = get_conn()
     updated_at = _now_iso()
@@ -1093,7 +1103,8 @@ def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
 
     for group in groups:
         content_hash = group.get("content_hash") or ""
-        if not content_hash:
+        status = group.get("status") or ""
+        if not content_hash or status not in TRIAGE_STATUSES or status == "new":
             skipped_groups += 1
             continue
         rows = conn.execute(
@@ -1116,7 +1127,7 @@ def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
         note = (f"LLM auto: {reason}" if reason else "LLM auto")[:2000]
         triage_source = f"llm:{model}" if model else "llm"
         new = {
-            "triage_status": "false_positive",
+            "triage_status": status,
             "triage_note": note,
             "triage_reviewer": actor or "system",
             "triage_updated_at": updated_at,
@@ -1130,7 +1141,7 @@ def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
                           triage_reviewer = ?, triage_updated_at = ?,
                           triage_auto = 1, triage_source = ?
                    WHERE id = ?""",
-                ("false_positive", note, actor or "system", updated_at,
+                (status, note, actor or "system", updated_at,
                  triage_source, r["id"]),
             )
             conn.execute(
@@ -1608,6 +1619,49 @@ def get_secret_types(source=None, content_type=None):
 
 
 TRIAGE_STATUSES = ("new", "reviewed", "false_positive", "escalated")
+
+
+def get_triage_insights(source_limit: int = 8, type_limit: int = 12) -> dict:
+    """Global triage breakdown by source and by detection type.
+
+    Both queries use narrow covering indexes and never touch paste content or
+    the FTS table. Source cardinality is small; detection types are bounded.
+    """
+    conn = get_conn()
+    source_limit = max(1, min(int(source_limit or 8), 50))
+    type_limit = max(1, min(int(type_limit or 12), 50))
+
+    sources = conn.execute("""
+        SELECT source,
+               COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN triage_status='new' THEN 1 ELSE 0 END), 0) AS untriaged,
+               COALESCE(SUM(CASE WHEN triage_status='reviewed' THEN 1 ELSE 0 END), 0) AS reviewed,
+               COALESCE(SUM(CASE WHEN triage_status='false_positive' THEN 1 ELSE 0 END), 0) AS false_positive,
+               COALESCE(SUM(CASE WHEN triage_status='escalated' THEN 1 ELSE 0 END), 0) AS escalated
+        FROM pastes
+        GROUP BY source
+        ORDER BY untriaged DESC, total DESC
+        LIMIT ?
+    """, (source_limit,)).fetchall()
+
+    types = conn.execute("""
+        SELECT pst.type,
+               COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN p.triage_status='reviewed' THEN 1 ELSE 0 END), 0) AS reviewed,
+               COALESCE(SUM(CASE WHEN p.triage_status='false_positive' THEN 1 ELSE 0 END), 0) AS false_positive,
+               COALESCE(SUM(CASE WHEN p.triage_status='escalated' THEN 1 ELSE 0 END), 0) AS escalated
+        FROM paste_secret_types pst
+        JOIN pastes p ON p.id = pst.paste_id
+        WHERE p.triage_status IN ('reviewed', 'false_positive', 'escalated')
+        GROUP BY pst.type
+        ORDER BY false_positive DESC, escalated DESC, total DESC
+        LIMIT ?
+    """, (type_limit,)).fetchall()
+
+    return {
+        "sources": [dict(r) for r in sources],
+        "types": [dict(r) for r in types],
+    }
 
 
 def get_stats():

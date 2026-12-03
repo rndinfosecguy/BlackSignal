@@ -27,7 +27,7 @@ const FILTER_GROUPS = [
     label: 'Automatic',
     options: [
       { id: 'auto_identical', label: 'Auto-copied from identical', description: 'A new duplicate inherited an existing decision during indexing.' },
-      { id: 'auto_llm', label: 'LLM auto-applied', description: 'The auto-apply policy applied a high-confidence false positive.' },
+      { id: 'auto_llm', label: 'LLM auto-applied', description: 'The auto-apply prompt applied a selected LLM suggestion category.' },
     ],
   },
 ]

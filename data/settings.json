@@ -1,7 +1,6 @@
 {
   "reindex_interval": 86400,
   "openrouter_key": "",
-  "triage_auto_apply_mode": "off",
   "triage_auto_min_confidence": 0.9,
   "triage_auto_max_per_run": 100
 }
