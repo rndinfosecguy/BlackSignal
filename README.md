@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.26.1-brightgreen)
+![Version](https://img.shields.io/badge/version-1.26.2-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.26.1** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.26.2** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -75,7 +75,9 @@ docker compose up -d --build
 
 > Default port is `9090`. Edit in `docker-compose.yml`.
 
-On first boot the app indexes every paste file in `raw_pastes/` and prints generated credentials. During indexing the web UI shows a progress bar with file count; once complete it automatically switches to the normal interface.
+On first boot the app indexes every paste file in `raw_pastes/` and generates credentials. During indexing the web UI shows a progress bar with file count; once complete it automatically switches to the normal interface.
+
+With `-d`, the credentials banner is not printed in your terminal. It goes to the container logs and is also written to `data/.credentials`:
 
 ```
 ┌──────────────────────────────────────┐
@@ -86,15 +88,6 @@ On first boot the app indexes every paste file in `raw_pastes/` and prints gener
 │  Password: <random>                  │
 └──────────────────────────────────────┘
 ```
-
-The credentials are persisted in the folder `data`. To set a fixed password in the docker compose file, add:
-
-```yaml
-environment:
-  - AUTH_PASSWORD=your-password
-```
-
-If you change the published port, also set `PUBLIC_URL` in `docker-compose.yml` (e.g. `http://localhost:8080`) so the first-boot credentials show the correct address.
 
 ### 3. Open
 

@@ -6,6 +6,19 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.2] - 2026-12-04
+
+### Fixed
+- A non-empty `AUTH_USER` or `AUTH_PASSWORD` now overrides the stored credentials
+  on every start. Changing either rewrites `data/.credentials`, regenerates the
+  auth hash and invalidates existing sessions.
+- Removed the empty `AUTH_USER`/`AUTH_PASSWORD` overrides from `docker-compose.yml`
+  so values set in the Dockerfile are no longer clobbered.
+- The README now explains where first-boot credentials are written, how to read
+  them from the container logs, and how to reset auth without deleting the database.
+
+---
+
 ## [1.26.1] - 2026-12-04
 
 ### Changed
