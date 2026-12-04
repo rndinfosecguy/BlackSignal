@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.26.0-brightgreen)
+![Version](https://img.shields.io/badge/version-1.26.1-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.26.0** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.26.1** · [Changelog](CHANGELOG.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -32,7 +32,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
   `email:password`, `credential_assignment`, `private_key`, `aws_key`, `github_token`, `github_pat`, `stripe_key`, `google_api_key`, `jwt_token`, `slack_token`, `discord_token`, `connection_string`, `onion_address`, `auth_header`, `credit_card`, `sql_user_insert`, `mysql_connect`, `wp_config`, `client_secret` + custom search terms via `backend/searchterms.txt`
 - **Personal data detection** - identifies exposed personally identifiable information: `personal_email`, `ssn` (US Social Security Numbers), `passport` (passport numbers), `btc_address` (Bitcoin wallet addresses), `eth_address` (Ethereum wallet addresses), `name_dob` (name + date of birth on the same line)
 - **Detailed paste view** - detected secrets are shown at the top. Whole paste with inline highlighting can be expanded.
-- **Triage workflow** - mark each paste as `New`, `Reviewed`, `False positive` or `Escalated`, with a note and the reviewer recorded. Filter and count by triage state, and the selection survives re-indexing (only a full purge clears it).
+- **Triage workflow** - mark each paste as `New`, `Reviewed`, `False positive` or `Needs action`, with a note and the reviewer recorded. Filter and count by triage state, and the selection survives re-indexing (only a full purge clears it).
 - **Triage audit** - every triage change records its old/new state. The paste detail shows its own history for the latest change, and the **Triage Activity** tab groups recent changes by paste with expandable history. Events for pastes that are no longer indexed are kept and labelled **historical**.
 - **Duplicate handling** - identical pastes are grouped by content hash. A decision can be applied to every copy, and newly indexed copies inherit the most recent decision automatically.
 - **Syntax highlighting** - highlight.js for different coding languages
@@ -42,7 +42,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Export findings** - download search results as CSV or JSON with the current filter state
 - **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment.
 - **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report.
-- **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Escalated` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
+- **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Needs action` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
 - **LLM auto-apply (optional)** - after a triage run, choose which suggestion categories to apply.
 - **LLM usage tracking (optional)** - records token counts and the cost reported by OpenRouter for every request. An optional monthly budget warning is available.
 - **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
@@ -206,7 +206,7 @@ The LLM features are **disabled by default** and entirely opt-in - without an AP
 
 - **Per paste** - open a paste and click **Analyze with LLM** for a structured analysis. The model looks for sensitive values and for **relationships/combinations** across lines (credential bundles, PII composites, infrastructure maps).
 - **Batch** - apply filters, then open the **AI** menu on the Pastes toolbar and choose **LLM Report**. Every paste matching your filters is analysed individually. The overall report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
-- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Escalated` for your current filter settings.
+- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Needs action` for your current filter settings.
 - **Risk score** - each report carries a 0-100 score with the scale printed in the report: 0-24 Low, 25-49 Medium, 50-74 High, 75-100 Critical. The score is derived from the identified findings (severity, combination/context findings, category breadth, and cross-paste reuse).
 - **Archive** - every analysis is saved automatically and listed in the **Report Archive** tab.
 

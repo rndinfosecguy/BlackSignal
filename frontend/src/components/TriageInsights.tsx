@@ -110,13 +110,13 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
           const segments = [
             { label: 'Reviewed', value: s.reviewed, color: COLORS.reviewed },
             { label: 'False positive', value: s.false_positive, color: COLORS.false_positive },
-            { label: 'Escalated', value: s.escalated, color: COLORS.escalated },
+            { label: 'Needs action', value: s.escalated, color: COLORS.escalated },
             { label: 'Needs triage', value: s.untriaged, color: COLORS.untriaged },
           ]
           return (
             <button key={s.source} onClick={() => onSelectSource?.(s.source)}
               className="mb-2 flex w-full items-center gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-[#181818] cursor-pointer"
-              title={`${s.source}: ${s.total.toLocaleString()} total, ${s.reviewed.toLocaleString()} reviewed, ${s.false_positive.toLocaleString()} false positive, ${s.escalated.toLocaleString()} escalated, ${s.untriaged.toLocaleString()} needs triage`}>
+              title={`${s.source}: ${s.total.toLocaleString()} total, ${s.reviewed.toLocaleString()} reviewed, ${s.false_positive.toLocaleString()} false positive, ${s.escalated.toLocaleString()} needs action, ${s.untriaged.toLocaleString()} needs triage`}>
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: sourceColor(s.source) }} />
               <span className="w-24 shrink-0 truncate text-xs text-[#777777]">{s.source}</span>
               <div className="min-w-0 flex-1">
@@ -140,12 +140,12 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
           const segments = [
             { label: 'Reviewed', value: item.reviewed, color: COLORS.reviewed },
             { label: 'False positive', value: item.false_positive, color: COLORS.false_positive },
-            { label: 'Escalated', value: item.escalated, color: COLORS.escalated },
+            { label: 'Needs action', value: item.escalated, color: COLORS.escalated },
           ]
           return (
             <button key={item.type} onClick={() => onSelectType?.(item.type)}
               className="mb-2 flex w-full items-center gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-[#181818] cursor-pointer"
-              title={`${item.type}: ${item.total.toLocaleString()} triaged pastes, ${item.reviewed.toLocaleString()} reviewed, ${item.false_positive.toLocaleString()} false positive, ${item.escalated.toLocaleString()} escalated`}>
+              title={`${item.type}: ${item.total.toLocaleString()} triaged pastes, ${item.reviewed.toLocaleString()} reviewed, ${item.false_positive.toLocaleString()} false positive, ${item.escalated.toLocaleString()} needs action`}>
               <span className="h-2 w-2 shrink-0 rounded-full bg-[#555555]" />
               <span className="w-32 shrink-0 truncate text-xs text-[#777777]">{item.type}</span>
               <div className="min-w-0 flex-1">

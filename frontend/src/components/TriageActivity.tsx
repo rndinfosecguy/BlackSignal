@@ -40,7 +40,7 @@ const STATUS: Record<string, { label: string; color: string }> = {
   new: { label: 'New', color: '#8a8a8a' },
   reviewed: { label: 'Reviewed', color: '#00ff41' },
   false_positive: { label: 'False positive', color: '#ffd700' },
-  escalated: { label: 'Escalated', color: '#ff004d' },
+  escalated: { label: 'Needs action', color: '#ff004d' },
 }
 
 function statusOf(id?: string | null) {

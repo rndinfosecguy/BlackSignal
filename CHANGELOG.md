@@ -6,6 +6,22 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.1] - 2026-12-04
+
+### Changed
+- Triage definitions clarified: `false_positive` means a detector hit was judged
+  wrong, `reviewed` means examined with no follow-up needed, and `escalated`
+  means a critical finding or a detector miss.
+- The `escalated` UI label is now **Needs action**. Stored and API values remain
+  unchanged.
+- The LLM triage prompt is now version 4. Cached version 3 suggestions are
+  regenerated.
+- The LLM guards now require a detector finding for `false_positive`, keep
+  no-finding test-context pastes as `reviewed`, and always escalate a live-looking
+  credential.
+
+---
+
 ## [1.26.0] - 2026-12-03
 
 ### Changed

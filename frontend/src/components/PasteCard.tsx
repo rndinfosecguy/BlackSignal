@@ -21,7 +21,7 @@ const SOURCE_NAMES: Record<string, string> = {
 const TRIAGE_BADGES: Record<string, { label: string; color: string }> = {
   reviewed:       { label: 'Reviewed', color: '#00ff41' },
   false_positive: { label: 'False positive', color: '#ffd700' },
-  escalated:      { label: 'Escalated', color: '#ff004d' },
+  escalated:      { label: 'Needs action', color: '#ff004d' },
 }
 
 export default memo(function PasteCard(props: Props) {
@@ -30,7 +30,7 @@ export default memo(function PasteCard(props: Props) {
   const badge = TRIAGE_BADGES[triage_status || ''] || null
   const suggestion = triage_suggestion ? {
     label: triage_suggestion === 'false_positive' ? 'FP'
-      : triage_suggestion === 'escalated' ? 'Esc' : 'Reviewed',
+      : triage_suggestion === 'escalated' ? 'Action' : 'Reviewed',
     color: triage_suggestion === 'false_positive' ? '#ffd700'
       : triage_suggestion === 'escalated' ? '#ff004d' : '#00ff41',
     pct: Math.round((triage_suggestion_confidence ?? 0) * 100),

@@ -62,7 +62,7 @@ const TRIAGE_OPTIONS = [
   { id: 'new', label: 'New', color: '#8a8a8a' },
   { id: 'reviewed', label: 'Reviewed', color: '#00ff41' },
   { id: 'false_positive', label: 'False positive', color: '#ffd700' },
-  { id: 'escalated', label: 'Escalated', color: '#ff004d' },
+  { id: 'escalated', label: 'Needs action', color: '#ff004d' },
 ]
 
 const EVENT_SOURCE_LABELS: Record<string, string> = {
@@ -434,7 +434,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
   const savedTriage = TRIAGE_OPTIONS.find(o => o.id === (paste?.triage_status || 'new')) || TRIAGE_OPTIONS[0]
   const suggestion = paste?.triage_suggestion ? {
     label: paste.triage_suggestion === 'false_positive' ? 'False positive'
-      : paste.triage_suggestion === 'escalated' ? 'Escalated' : 'Reviewed',
+      : paste.triage_suggestion === 'escalated' ? 'Needs action' : 'Reviewed',
     color: paste.triage_suggestion === 'false_positive' ? '#ffd700'
       : paste.triage_suggestion === 'escalated' ? '#ff004d' : '#00ff41',
     pct: Math.round((paste.triage_suggestion_confidence ?? 0) * 100),

@@ -36,7 +36,7 @@ const TRIAGE_OPTIONS = [
   { id: 'new', label: 'New', dot: '#888888' },
   { id: 'reviewed', label: 'Reviewed', dot: '#00ff41' },
   { id: 'false_positive', label: 'False positive', dot: '#ffd700' },
-  { id: 'escalated', label: 'Escalated', dot: '#ff004d' },
+  { id: 'escalated', label: 'Needs action', dot: '#ff004d' },
 ]
 
 const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle }: {

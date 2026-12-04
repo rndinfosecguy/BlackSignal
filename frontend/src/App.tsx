@@ -23,7 +23,7 @@ type Overrides = Partial<FilterState>
 const AUTO_CATEGORIES = [
   { id: 'false_positive', label: 'False positive', color: '#ffd700' },
   { id: 'reviewed', label: 'Reviewed', color: '#00ff41' },
-  { id: 'escalated', label: 'Escalated', color: '#ff004d' },
+  { id: 'escalated', label: 'Needs action', color: '#ff004d' },
 ]
 
 type AuthState = 'checking' | 'authenticated' | 'unauthenticated'
@@ -1004,7 +1004,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   {[
                     { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed, color: '#00ff41' },
                     { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive, color: '#ffd700' },
-                    { id: 'escalated', label: 'Escalated', value: dashStats.escalated_all ?? dashStats.escalated, color: '#ff004d' },
+                    { id: 'escalated', label: 'Needs action', value: dashStats.escalated_all ?? dashStats.escalated, color: '#ff004d' },
                     { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed, color: '#888888' },
                   ].map(t => (
                     <button key={t.id}
@@ -1022,7 +1022,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   const segments = [
                     { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed ?? 0, color: '#00ff41' },
                     { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive ?? 0, color: '#ffd700' },
-                    { id: 'escalated', label: 'Escalated', value: dashStats.escalated_all ?? dashStats.escalated ?? 0, color: '#ff004d' },
+                    { id: 'escalated', label: 'Needs action', value: dashStats.escalated_all ?? dashStats.escalated ?? 0, color: '#ff004d' },
                     { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed ?? 0, color: '#888888' },
                   ]
                   const aria = segments
