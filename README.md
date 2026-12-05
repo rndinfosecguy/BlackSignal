@@ -8,7 +8,7 @@
 ![Version](https://img.shields.io/badge/version-1.26.3-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.26.3** · [Changelog](CHANGELOG.md) · [API reference](API.md)
+**Version 1.26.3** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -54,6 +54,8 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 ./setup.sh
 ```
 
+This installs Docker Engine and Compose and adds your user to the `docker` group.
+
 ### 1. Prepare your data
 
 Place pastes into `raw_pastes/`, one subfolder per source site (name = source):
@@ -75,18 +77,14 @@ docker compose up -d --build
 
 > Default port is `9090`. Edit in `docker-compose.yml`.
 
-On first boot the app indexes every paste file in `raw_pastes/` and generates credentials. During indexing the web UI shows a progress bar with file count; once complete it automatically switches to the normal interface.
+On boot the app indexes every paste file in `raw_pastes/` and generates
+credentials.
 
-With `-d`, the credentials banner is not printed in your terminal. It goes to the container logs and is also written to `data/.credentials`:
+With `-d`, the credentials banner is not shown in the terminal. Read it from:
 
-```
-┌──────────────────────────────────────┐
-│     BlackSignal Web App Credentials  │
-│                                      │
-│  URL:     http://localhost:9090      │
-│  Username: admin                     │
-│  Password: <random>                  │
-└──────────────────────────────────────┘
+```bash
+docker compose logs app
+cat data/.credentials
 ```
 
 ### 3. Open
@@ -104,114 +102,26 @@ Visit `http://localhost:9090`
 | LLM (optional) | OpenRouter API (`llama-3.1-8b` for reports, `llama-3.3-70b` for triage) |
 | Runtime | Docker / docker-compose |
 
-## Hardware Requirements
+## Documentation
 
-Sizing depends mainly on the raw paste volume and the resulting SQLite/FTS index, not on the number of users (the app is single-user oriented).
-During tests and development I run this app in a VM with 4 vCPU and 6GB RAM (working on about 10k pastes)
-
-| Tier | Typical dataset | CPU | RAM | Disk |
-|---|---|---|---|---|
-| Minimum | up to ~10k pastes, <1 GB DB | 2 vCPU | 2 GB | 10 GB SSD |
-| Recommended | ~100k pastes, multi-GB DB | 4 vCPU | 8 GB | 50-100 GB SSD/NVMe |
-| Large | 1M+ pastes, tens of GB | 8+ vCPU | 16-32 GB | NVMe, 2-3x data size |
-
-- **Disk:** local SSD or NVMe. This is the biggest factor for SQLite query speed, especially cold queries, FTS searches and large sorts. Avoid network shares (NFS/SMB) and VM shared folders such as hgfs for `raw_pastes/` or `data/`; random I/O and SQLite temp sorts can be 10-100x slower there.
-- **RAM:** extra memory becomes OS page cache for SQLite. Since the app uses a small SQLite page cache, the OS cache is what keeps warm queries and the dashboard fast. Once the working set fits in RAM, query latency drops sharply.
-- **CPU:** mainly affects reindexing (content-type detection and regex scanning), concurrent readers and UI responsiveness. A single SQLite query is single-threaded, so extra vCPUs do not make one query faster.
-- **Free space:** budget at least 2-3x the raw paste size for SQLite, FTS indexes, temporary sort files and reindex headroom. The Config tab shows live free space and inodes for both the data volume and the container temp directory. The temp filesystem matters because large statistics and FTS sorts use it.
-
-### What affects performance most
-
-1. **Storage latency and IOPS.** This is the biggest factor. The database is SQLite with FTS5; cold statistics, sorts and reindex passes are disk-bound. A local SSD changes seconds into milliseconds.
-2. **Dataset size and content volume.** Everything scales with the indexed bytes and the FTS index, not just the number of rows. Large `secrets_detail` payloads make the `pastes` table much bigger.
-3. **Reindexing cost.** A full pass reads every file, runs detection on up to the first 200 KB of each paste and writes FTS rows. A comprehensive reindex or a purge is significantly slower than an incremental run.
-4. **RAM and OS cache.** With enough RAM the OS caches the small indexes used by filters, stats and duplicate sorting; repeated queries stay fast.
-
-**In short:** storage latency and RAM page cache determine query speed; CPU determines indexing speed and concurrency. A fast CPU will not rescue slow storage.
-
-## Architecture
-
-```
-┌─────────────┐     ┌──────────────────────────────┐     ┌─────────────────────┐
-│ raw_pastes/ │────▶│  backend (FastAPI + indexer) │────▶│  SQLite + FTS5      │
-│(source dirs)│     │  - daily indexing            │     │  - search / metadata│
-└─────────────┘     │  - secret detection          │     └─────────────────────┘
-                    │  - REST API                  │
-                    └───────────────┬──────────────┘
-                                    │ /api
-                    ┌───────────────▼───────────────┐
-                    │  nginx (port 80)              │
-                    │  - serves React SPA           │
-                    │  - gzip + proxy to backend    │
-                    └───────────────┬───────────────┘
-                                    │
-                                 Browser
-```
-
-## Project Structure
-
-```
-BlackSignal/
-├── backend/
-│   ├── main.py          # FastAPI app + routes + lru_cache response caching
-│   ├── database.py      # SQLite/FTS5 schema, queries, indexed access
-│   ├── indexer.py       # Walk raw_pastes/, detect content types
-│   ├── detector.py      # Sensitive-data regex/keyword patterns
-│   ├── llm.py           # OpenRouter integration (per-paste analysis + report aggregation)
-│   ├── reports.py       # Persistent LLM report archive (data/reports/)
-│   ├── scheduler.py     # Periodic re-indexing (APScheduler), threaded pipeline
-│   └── searchterms.txt  # Custom search terms - add terms here & reindex to apply
-├── frontend/
-│   ├── src/
-│   │   ├── App.tsx          # Main UI (filter state, indexing overlay, LLM report)
-│   │   ├── hooks/           # usePastes - data fetching, index-status polling
-│   │   ├── components/      # PasteCard, PasteDetail, FilterChips, ConfigTab, …
-│   │   └── styles/          # Tailwind v4 + dark hacker theme
-│   └── public/bs_logo.png
-├── raw_pastes/          # Paste data (one subdir per source, gitignored contents)
-├── data/                # Runtime DB, credentials, settings, reports/ (created by the app when needed)
-├── nginx/default.conf   # Reverse proxy + gzip + security headers
-├── docker-entrypoint.sh # Generates auth creds, starts nginx + backend
-├── Dockerfile           # Multi-stage build (node → python)
-├── setup.sh             # One-command Docker + Compose installer
-├── VERSION              # Semantic version number
-├── CHANGELOG.md         # Version history
-├── API.md               # REST API reference
-└── docker-compose.yml
-```
+- [User handbook](docs/index.md)
+- [Architecture and project structure](docs/developer-guide/architecture.md)
+- [Hardware and performance](docs/operator-guide/performance.md)
+- [Installation](docs/operator-guide/installation.md)
+- [Authentication](docs/operator-guide/authentication.md)
+- [Indexing](docs/operator-guide/indexing.md)
+- [Backups](docs/operator-guide/operations.md)
+- [Troubleshooting](docs/operator-guide/troubleshooting.md)
+- [Using with Scavenger](docs/operator-guide/scavenger.md)
 
 ## LLM Integration (optional)
 
-The LLM features are **disabled by default** and entirely opt-in - without an API key the app behaves exactly as before. When enabled, you have a few more features to analyse and triage pastes. The project currently just supports [OpenRouter](https://openrouter.ai).
+LLM features are disabled by default and entirely opt-in. Even without an API key the app behaves exactly as before.
 
-### Enable
+- [LLM suggestions and reports](docs/user-guide/llm.md)
+- [LLM auto-apply](docs/user-guide/llm-auto-apply.md)
 
-1. Get an API key from [openrouter.ai/keys](https://openrouter.ai/keys).
-2. Add it in the **Config** tab of the web UI, or edit `data/settings.json`:
-
-```json
-{
-  "openrouter_key": "sk-or-v1-..."
-}
-```
-
-### Usage
-
-- **Per paste** - open a paste and click **Analyze with LLM** for a structured analysis. The model looks for sensitive values and for **relationships/combinations** across lines (credential bundles, PII composites, infrastructure maps).
-- **Batch** - apply filters, then open the **AI** menu on the Pastes toolbar and choose **LLM Report**. Every paste matching your filters is analysed individually. The overall report is rendered from a fixed template (executive summary, risk, highlights, correlated findings, categories, detailed findings, pastes analyzed).
-- **Triage** - open the **AI** menu on the Pastes toolbar and choose **Triage suggestions** to suggest `Reviewed`, `False positive` or `Needs action` for your current filter settings.
-- **Risk score** - each report carries a 0-100 score with the scale printed in the report: 0-24 Low, 25-49 Medium, 50-74 High, 75-100 Critical. The score is derived from the identified findings (severity, combination/context findings, category breadth, and cross-paste reuse).
-- **Archive** - every analysis is saved automatically and listed in the **Report Archive** tab.
-
-### Limits
-
-- Only the first **200 KB** of each paste get analysed.
-- Batch reports cover at most **500** pastes per run (triage suggestions at most **100**).
-- The archive keeps the newest `REPORT_ARCHIVE_MAX` reports (default **100**).
-
-### Models used
-- `llama-3.1-8b` for reports
-- `llama-3.3-70b` for triage
+The project currently supports [OpenRouter](https://openrouter.ai).
 
 ## API Documentation
 

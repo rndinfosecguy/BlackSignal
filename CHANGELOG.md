@@ -8,6 +8,11 @@ Dates are based on commit timestamps (UTC+1).
 
 ## [1.26.3] - 2026-12-05
 
+### Added
+- Added a user and operator handbook under `docs/`, linked from the README.
+- Moved architecture, project structure, hardware/performance and detailed LLM
+  guidance from the README into the handbook.
+
 ### Fixed
 - A test-context reason no longer downgrades a confirmed sensitive finding from
   **Reviewed** to **False positive**. The deterministic guard now only dismisses a
