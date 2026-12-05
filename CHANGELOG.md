@@ -6,6 +6,33 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.3] - 2026-12-05
+
+### Fixed
+- A test-context reason no longer downgrades a confirmed sensitive finding from
+  **Reviewed** to **False positive**. The deterministic guard now only dismisses a
+  finding when the match itself looks like a placeholder or the reason says there
+  is no sensitive data.
+- Triage Activity grouped counts now respect the selected time window instead of
+  counting lifetime events.
+- The Dashboard no longer falls back to filtered statistics while global data is
+  loading or unavailable.
+- Auto-apply now displays the content-group cap so per-category candidate counts
+  are not mistaken for the guaranteed applied total.
+- Auto-apply recounts candidates when the selected categories or minimum confidence
+  change, so the Apply button state follows the current threshold.
+- Auto-apply previews now discard stale responses and compute per-category and
+  selected counts in one backend pass.
+- The Dashboard "Total findings" label is now **Detection hits**.
+- Removed the **Undo** button from the auto-apply result panel. Individual changes
+  can still be undone from the Triage Activity tab.
+- Removed the redundant "Open a paste to review..." hint from the triage
+  completion modal.
+- Clarified auto-apply counts as **content groups** versus **pastes**, and renamed
+  the Triage Activity toggle to **One row per paste**.
+
+---
+
 ## [1.26.2] - 2026-12-04
 
 ### Fixed

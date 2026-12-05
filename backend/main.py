@@ -1337,6 +1337,41 @@ def api_llm_triage_cancel():
     return {"status": "cancelled"}
 
 
+@app.post("/api/llm/triage/auto-preview")
+def api_llm_triage_auto_preview(body: dict = Body(...)):
+    """Recount candidates for the selected categories and threshold."""
+    progress = llm.get_triage_progress()
+    if progress.get("running"):
+        raise HTTPException(status_code=409, detail="A triage run is still in progress")
+
+    current_run = progress.get("run_id")
+    run_id = str(body.get("run_id") or current_run or "").strip()
+    if not run_id:
+        raise HTTPException(status_code=400, detail="run_id is required")
+    if current_run and run_id != current_run:
+        raise HTTPException(
+            status_code=409, detail="run_id is not the latest triage run"
+        )
+
+    categories = list(dict.fromkeys(
+        str(c) for c in (body.get("categories") or [])
+        if str(c) in llm.TRIAGE_SUGGESTIONS
+    ))
+    try:
+        min_confidence = float(body.get(
+            "min_confidence", settings.get_triage_auto_min_confidence()
+        ))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid confidence")
+    if not 0.0 <= min_confidence <= 1.0:
+        raise HTTPException(status_code=400, detail="Confidence must be between 0 and 1")
+
+    return triage_auto.preview_payload(
+        run_id, categories, min_confidence,
+        settings.get_triage_auto_max_per_run(),
+    )
+
+
 @app.post("/api/llm/triage/auto-apply")
 def api_llm_triage_auto_apply(request: Request, body: dict = Body(...)):
     """Apply the selected suggestion categories from a finished triage run."""

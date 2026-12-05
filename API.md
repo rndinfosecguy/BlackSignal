@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.26.2**
+Current version: **1.26.3**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -34,7 +34,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/indexer-info` | Update auto-index interval. Body: `{ "interval_seconds": N }` (minimum 3600) |
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex) |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.26.2" }` |
+| GET | `/api/version` | App version: `{ version: "1.26.3" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |
@@ -43,6 +43,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/llm/key` | Masked key preview: `{ key_preview: "sk-or-v1-...abcd" }` (empty if unset) |
 | POST | `/api/llm/key` | Set the OpenRouter key. Body: `{ "key": "sk-or-v1-..." }` |
 | DELETE | `/api/llm/key` | Remove the stored OpenRouter key |
+| POST | `/api/llm/triage/auto-preview` | Recount candidates for selected categories and threshold. Body: `{ "run_id": "...", "categories": ["false_positive"], "min_confidence": 0.9 }`. Returns `{ categories, selected: { groups, pastes, conflicts } }` |
 | POST | `/api/llm/triage/auto-apply` | Apply selected suggestion categories from a finished triage run. Body: `{ "run_id": "...", "categories": ["false_positive"], "min_confidence": 0.9 }`. Returns `{ applied_groups, applied_pastes, skipped_groups, candidate_groups, candidate_pastes, conflicts, categories, batch_id, paste_ids }` |
 | GET | `/api/llm/usage` | Tracked LLM usage. Optional `?days=N` (default 30). Returns `{ window_days, totals: { today, days_7, days_30, all, month }, features, models, daily, runs, budget }`. Cost fields come only from OpenRouter's `usage.cost`; `unknown_cost_calls` counts calls without a reported cost. `budget` contains `monthly_budget_usd`, `month_cost_usd`, `percent`, `warn`, `over` |
 | POST | `/api/llm/budget` | Set or clear the monthly budget warning. Body: `{ "monthly_budget_usd": 5 }`, or `null`/blank to disable. Warn-only, never blocks runs |

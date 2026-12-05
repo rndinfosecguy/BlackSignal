@@ -1354,6 +1354,9 @@ def get_triage_activity_grouped(limit: int = 100,
     placeholders = ",".join("?" for _ in paste_ids)
     stats_where = [f"paste_id IN ({placeholders})"]
     stats_params: list = list(paste_ids)
+    if cutoff:
+        stats_where.append("created_at >= ?")
+        stats_params.append(cutoff)
     if source:
         stats_where.append("source = ?")
         stats_params.append(source)

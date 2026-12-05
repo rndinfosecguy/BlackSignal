@@ -34,6 +34,81 @@ def _eligible_rows(run_id: str, categories: list[str],
         yield row, confidence, content_hash
 
 
+def _eligible_list(run_id: str, min_confidence: float):
+    return list(_eligible_rows(run_id, CATEGORIES, min_confidence))
+
+
+def preview_payload(run_id: str, categories: list[str],
+                    min_confidence: float = 0.9,
+                    max_groups: int = 100) -> dict:
+    """Per-category counts and selected totals from one suggestions scan."""
+    max_groups = max(1, int(max_groups or 100))
+    eligible = _eligible_list(run_id, min_confidence)
+    selected = [c for c in categories if c in CATEGORIES]
+    selected_set = set(selected)
+    paste_counts: dict[str, int] = {}
+
+    def new_identical(hash_value: str) -> int:
+        count = paste_counts.get(hash_value)
+        if count is None:
+            count = database.count_new_identical(hash_value)
+            paste_counts[hash_value] = count
+        return count
+
+    counts = {category: {"groups": 0, "pastes": 0} for category in CATEGORIES}
+    seen = {category: set() for category in CATEGORIES}
+    for row, _confidence, content_hash in eligible:
+        category = row.get("suggestion")
+        if category not in counts or content_hash in seen[category]:
+            continue
+        if counts[category]["groups"] >= max_groups:
+            continue
+        paste_count = new_identical(content_hash)
+        if paste_count <= 0:
+            continue
+        seen[category].add(content_hash)
+        counts[category]["groups"] += 1
+        counts[category]["pastes"] += paste_count
+
+    by_hash: dict[str, dict] = {}
+    for row, confidence, content_hash in eligible:
+        if row.get("suggestion") not in selected_set:
+            continue
+        entry = by_hash.get(content_hash)
+        if entry is None:
+            by_hash[content_hash] = {
+                "row": row,
+                "confidence": confidence,
+                "categories": {row.get("suggestion")},
+            }
+        else:
+            entry["categories"].add(row.get("suggestion"))
+
+    groups = 0
+    pastes = 0
+    conflicts = 0
+    for content_hash, entry in by_hash.items():
+        if len(entry["categories"]) > 1:
+            conflicts += 1
+            continue
+        if groups >= max_groups:
+            break
+        paste_count = new_identical(content_hash)
+        if paste_count <= 0:
+            continue
+        groups += 1
+        pastes += paste_count
+
+    return {
+        "categories": counts,
+        "selected": {
+            "groups": groups,
+            "pastes": pastes,
+            "conflicts": conflicts,
+        },
+    }
+
+
 def preview_candidates(run_id: str, min_confidence: float = 0.9,
                        max_groups: int = 100) -> dict:
     """Per-category candidate counts for the completion prompt."""

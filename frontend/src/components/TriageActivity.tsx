@@ -247,7 +247,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
               className={`rounded px-2 py-1 text-[10px] transition-all cursor-pointer ${
                 grouped ? 'bg-[#ff004d]/15 text-[#ff004d]' : 'text-[#555555] hover:text-[#888888]'
               }`}>
-              Grouped by paste
+              One row per paste
             </button>
             <button onClick={() => setGrouped(false)}
               className={`rounded px-2 py-1 text-[10px] transition-all cursor-pointer ${

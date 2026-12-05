@@ -425,6 +425,7 @@ _triage_progress = {
     "usage": None,
     "auto_preview": None,
     "auto_min_confidence": 0.9,
+    "auto_max_groups": 100,
     "auto_applied_groups": 0,
     "auto_applied_pastes": 0,
     "auto_applied_categories": [],
@@ -447,6 +448,7 @@ def begin_triage(total: int, run_id: str | None = None) -> bool:
             error=None, cancelled=False, cached=0, suggested=0,
             run_id=run_id, usage=None, auto_preview=None,
             auto_min_confidence=settings.get_triage_auto_min_confidence(),
+            auto_max_groups=settings.get_triage_auto_max_per_run(),
             auto_applied_groups=0, auto_applied_pastes=0,
             auto_applied_categories=[], auto_batch_id=None, auto_run_id=None,
         )
@@ -534,7 +536,7 @@ _TRIAGE_CANDIDATE_RE = re.compile(
 )
 
 _TEST_MARKER_RE = re.compile(
-    r"\b(test(?:ing)?|demo|example|sample|dummy|fake|mock|fixture|placeholder|sandbox|changeme|password123)\b"
+    r"(?<![a-z])(test(?:ing)?|demo|example|sample|dummy|fake|mock|fixture|placeholder|sandbox|changeme|password123)(?![a-z])"
     r"|example\.(?:com|org|net)",
     re.IGNORECASE,
 )
@@ -662,14 +664,23 @@ def _has_live_token(content: str) -> bool:
     return False
 
 
+def _findings_look_placeholder(findings: list) -> bool:
+    """True when a detector match itself looks like a test/example value."""
+    for finding in findings or []:
+        text = str(finding.get("match") or finding.get("line_text") or "")
+        if text and _TEST_MARKER_RE.search(text):
+            return True
+    return False
+
+
 def _finalize_triage_suggestion(parsed: dict | None, findings: list,
                                  paste: dict | None = None) -> dict | None:
     """Apply deterministic guards to the model's label.
 
     false_positive requires a supplied finding, and a live-looking credential
-    always wins over reviewed/false_positive. In test context, a supplied
-    finding with no live token is treated as false_positive; a test-context
-    paste with no findings stays reviewed.
+    always wins over reviewed/false_positive. A reviewed finding is only
+    downgraded to false_positive when the match itself looks like a placeholder
+    or the reason says there is no sensitive data.
     """
     if not parsed:
         return parsed
@@ -690,16 +701,9 @@ def _finalize_triage_suggestion(parsed: dict | None, findings: list,
         parsed["suggestion"] = "reviewed"
         return parsed
 
-    texts = [reason, paste.get("filename") or ""]
-    texts.extend(str(f.get("line_text") or "") for f in findings[:40])
-    testy = any(_TEST_MARKER_RE.search(t) for t in texts if t)
-
-    if testy and findings and parsed["suggestion"] == "reviewed":
-        parsed = dict(parsed)
-        parsed["suggestion"] = "false_positive"
-        return parsed
-
-    if findings and parsed["suggestion"] == "reviewed" and _NO_SENSITIVE_RE.search(reason):
+    if (findings and parsed["suggestion"] == "reviewed"
+            and (_findings_look_placeholder(findings)
+                 or _NO_SENSITIVE_RE.search(reason))):
         parsed = dict(parsed)
         parsed["suggestion"] = "false_positive"
     return parsed

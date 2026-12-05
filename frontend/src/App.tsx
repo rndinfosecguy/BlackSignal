@@ -15,7 +15,7 @@ import TriageActivity from './components/TriageActivity'
 import TriageInsights from './components/TriageInsights'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
-import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, undoTriageBatch } from './hooks/usePastes'
+import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
@@ -181,7 +181,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
   })
   const [autoMinConfidence, setAutoMinConfidence] = useState('0.90')
   const [autoSkipped, setAutoSkipped] = useState(false)
+  const [autoPreviewData, setAutoPreviewData] = useState<Record<string, { groups: number; pastes: number }> | null>(null)
+  const [autoSelectedPreview, setAutoSelectedPreview] = useState<{ groups: number; pastes: number; conflicts: number } | null>(null)
+  const [autoPreviewLoading, setAutoPreviewLoading] = useState(false)
+  const [autoPreviewError, setAutoPreviewError] = useState<string | null>(null)
   const reportPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const autoPreviewReqId = useRef(0)
   const needsTriagePrevSort = useRef('')
 
   // Watch for new reindex results — show a toast until dismissed
@@ -539,6 +544,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setAutoApplyError(null)
     setAutoCategories({ false_positive: true, reviewed: false, escalated: false })
     setAutoSkipped(false)
+    setAutoPreviewData(null)
+    setAutoSelectedPreview(null)
+    setAutoPreviewError(null)
     setTriageStarting(true)
     setShowTriageModal(true)
     try {
@@ -623,37 +631,6 @@ function MainApp({ username, onLogout }: MainAppProps) {
     }
   }
 
-  const handleUndoAuto = async () => {
-    const batchId = triageProgress?.auto_batch_id
-    if (!batchId || autoApplyBusy) return
-    setAutoApplyBusy(true)
-    setAutoApplyError(null)
-    setAutoApplyMsg(null)
-    try {
-      const res = await undoTriageBatch(batchId)
-      setTriageProgress(prev => prev ? {
-        ...prev,
-        auto_applied_groups: 0,
-        auto_applied_pastes: 0,
-        auto_applied_categories: [],
-        auto_batch_id: null,
-        auto_preview: {
-          categories: {
-            false_positive: { groups: 0, pastes: 0 },
-            reviewed: { groups: 0, pastes: 0 },
-            escalated: { groups: 0, pastes: 0 },
-          },
-        },
-      } : prev)
-      setAutoApplyMsg(`Undid ${res.undone} change${res.undone === 1 ? '' : 's'}`)
-      refreshPastes()
-    } catch (e: unknown) {
-      setAutoApplyError(e instanceof Error ? e.message : 'Undo failed')
-    } finally {
-      setAutoApplyBusy(false)
-    }
-  }
-
   const handleSkipAuto = () => {
     setAutoSkipped(true)
     setAutoApplyError(null)
@@ -686,13 +663,58 @@ function MainApp({ username, onLogout }: MainAppProps) {
     if (typeof triageProgress?.auto_min_confidence === 'number') {
       setAutoMinConfidence(triageProgress.auto_min_confidence.toFixed(2))
     }
+    setAutoPreviewData(triageProgress?.auto_preview?.categories ?? null)
+    setAutoSelectedPreview(null)
+    setAutoPreviewError(null)
   }, [triageProgress?.run_id])
 
-  const autoPreview = triageProgress?.auto_preview?.categories || {}
+  useEffect(() => {
+    const reqId = ++autoPreviewReqId.current
+    const runId = triageProgress?.auto_run_id || triageProgress?.run_id
+    if (!runId || !triageProgress?.auto_preview || autoSkipped) {
+      setAutoPreviewLoading(false)
+      return
+    }
+    const categories = AUTO_CATEGORIES
+      .filter(category => autoCategories[category.id])
+      .map(category => category.id)
+    const confidence = parseFloat(autoMinConfidence)
+    if (isNaN(confidence) || confidence < 0 || confidence > 1) {
+      setAutoSelectedPreview(null)
+      setAutoPreviewLoading(false)
+      return
+    }
+    setAutoPreviewLoading(true)
+    setAutoPreviewError(null)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await previewTriageAuto(runId, categories, confidence)
+        if (autoPreviewReqId.current !== reqId) return
+        setAutoPreviewData(res.categories)
+        setAutoSelectedPreview(res.selected)
+      } catch (e: unknown) {
+        if (autoPreviewReqId.current !== reqId) return
+        setAutoPreviewError(e instanceof Error ? e.message : 'Preview failed')
+        setAutoSelectedPreview(null)
+      } finally {
+        if (autoPreviewReqId.current === reqId) setAutoPreviewLoading(false)
+      }
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [
+    triageProgress?.auto_run_id,
+    triageProgress?.run_id,
+    triageProgress?.auto_preview,
+    autoCategories.false_positive,
+    autoCategories.reviewed,
+    autoCategories.escalated,
+    autoMinConfidence,
+    autoSkipped,
+  ])
+
+  const autoPreview = autoPreviewData ?? triageProgress?.auto_preview?.categories ?? {}
   const autoSelected = AUTO_CATEGORIES.filter(category => autoCategories[category.id])
-  const autoSelectedPastes = autoSelected.reduce(
-    (sum, category) => sum + (autoPreview[category.id]?.pastes ?? 0), 0,
-  )
+  const autoSelectedPastes = autoSelectedPreview?.pastes ?? 0
   const autoHasCandidates = AUTO_CATEGORIES.some(
     category => (autoPreview[category.id]?.pastes ?? 0) > 0,
   )
@@ -704,10 +726,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
     : 0
 
   // Dashboard computed values. The Dashboard is intentionally filter-independent.
-  const dashStats = dashboardStats ?? stats
-  const dashSources = dashboardSources ?? sources
-  const dashTypes = dashboardTypes ?? types
-  const dashSecretTypes = dashboardSecretTypes ?? secretTypes
+  const dashStats = dashboardStats
+  const dashSources = dashboardSources ?? []
+  const dashTypes = dashboardTypes ?? []
+  const dashSecretTypes = dashboardSecretTypes ?? []
   const totalDetections = dashSecretTypes.reduce((sum: number, st: any) => sum + (st.count || 0), 0)
   const personalTypes = ['personal_email','ssn','btc_address','eth_address','passport','name_dob']
   const personalSecretCount = dashSecretTypes
@@ -965,11 +987,17 @@ function MainApp({ username, onLogout }: MainAppProps) {
             </>
           )}
 
+          {currentTab === 'dashboard' && !dashStats && (
+            <div className="flex h-32 items-center justify-center text-[#555555]">
+              Loading dashboard...
+            </div>
+          )}
+
           {currentTab === 'dashboard' && dashStats && (
             <div className="space-y-5">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-5">
                 <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
-                  <div className="text-xs text-[#888888] mb-2">Total findings</div>
+                  <div className="text-xs text-[#888888] mb-2">Detection hits</div>
                   <div className="text-2xl font-semibold text-[#ff004d]">{totalDetections.toLocaleString()}</div>
                   <div className="text-[11px] text-[#555555] mt-1">
                     in {dashStats.with_secrets.toLocaleString()} affected pastes
@@ -1329,18 +1357,15 @@ function MainApp({ username, onLogout }: MainAppProps) {
                               Applied to {(triageProgress.auto_applied_pastes ?? 0).toLocaleString()} paste
                               {(triageProgress.auto_applied_pastes ?? 0) === 1 ? '' : 's'}
                               {(triageProgress.auto_applied_groups ?? 0) > 0 && (
-                                <span className="text-[#666666]"> · {triageProgress.auto_applied_groups} group
+                                <span className="text-[#666666]"> · {triageProgress.auto_applied_groups} content group
                                   {(triageProgress.auto_applied_groups ?? 0) === 1 ? '' : 's'}</span>
                               )}
                             </div>
                             <div className="mt-1 text-[10px] text-[#777777]">
                               Existing decisions, including escalations, were left untouched.
                             </div>
-                            <div className="mt-2 flex items-center gap-2">
-                              <button onClick={handleUndoAuto} disabled={autoApplyBusy}
-                                className="rounded-md border border-[#ff004d]/40 px-2.5 py-1 text-[10px] text-[#ff004d] transition-all hover:bg-[#ff004d]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                                {autoApplyBusy ? 'Undoing...' : 'Undo'}
-                              </button>
+                            <div className="mt-1 text-[10px] text-[#777777]">
+                              Undo individual changes from the Triage Activity tab.
                             </div>
                           </>
                         ) : (
@@ -1361,7 +1386,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                                     />
                                     <span style={{ color: category.color }}>{category.label}</span>
                                     <span className="text-[#666666]">
-                                      {counts.groups.toLocaleString()} group{counts.groups === 1 ? '' : 's'}
+                                      {counts.groups.toLocaleString()} content group{counts.groups === 1 ? '' : 's'}
                                       {' · '}
                                       {counts.pastes.toLocaleString()} paste{counts.pastes === 1 ? '' : 's'}
                                     </span>
@@ -1382,18 +1407,42 @@ function MainApp({ username, onLogout }: MainAppProps) {
                               />
                             </div>
                             <div className="mt-1 text-[10px] text-[#777777]">
-                              All untriaged identical pastes are updated together. Mixed-category groups are skipped.
+                              A content group is all pastes with identical content. Applying a group
+                              updates every untriaged paste in it. Up to {triageProgress.auto_max_groups ?? 100}
+                              {' '}content groups per apply.
+                            </div>
+                            <div className="mt-1 text-[10px] text-[#777777]">
+                              {autoPreviewLoading
+                                ? 'Recounting candidates...'
+                                : autoSelectedPreview
+                                  ? (
+                                    <>
+                                      Will apply to {autoSelectedPreview.pastes.toLocaleString()} paste
+                                      {autoSelectedPreview.pastes === 1 ? '' : 's'} across{' '}
+                                      {autoSelectedPreview.groups.toLocaleString()} identical-content group
+                                      {autoSelectedPreview.groups === 1 ? '' : 's'}.
+                                      {autoSelectedPreview.conflicts > 0 && (
+                                        <> {autoSelectedPreview.conflicts} content group
+                                          {autoSelectedPreview.conflicts === 1 ? ' has' : 's have'} mixed
+                                          categories and will be skipped.</>
+                                      )}
+                                    </>
+                                  )
+                                  : 'Select a category to see eligible candidates.'}
                             </div>
                             {!autoHasCandidates && (
                               <div className="mt-1 text-[10px] text-[#777777]">
                                 No auto-apply candidates for this run.
                               </div>
                             )}
+                            {autoPreviewError && (
+                              <div className="mt-1 text-[10px] text-[#ff004d]">{autoPreviewError}</div>
+                            )}
                             <div className="mt-2 flex items-center gap-2">
                               <button onClick={handleApplyAuto}
-                                disabled={autoApplyBusy || autoSelected.length === 0 || autoSelectedPastes === 0}
+                                disabled={autoApplyBusy || autoPreviewLoading || autoSelected.length === 0 || autoSelectedPastes === 0}
                                 className="rounded-md bg-[#ff004d] px-3 py-1 text-[10px] font-medium text-[#0d0d0d] transition-all hover:bg-[#ff1a5e] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                                {autoApplyBusy ? 'Applying...' : 'Apply selected'}
+                                {autoApplyBusy ? 'Applying...' : autoPreviewLoading ? 'Checking...' : 'Apply selected'}
                               </button>
                               <button onClick={handleSkipAuto} disabled={autoApplyBusy}
                                 className="rounded-md border border-[#222222] px-2.5 py-1 text-[10px] text-[#666666] transition-all hover:text-[#bbbbbb] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
@@ -1406,9 +1455,6 @@ function MainApp({ username, onLogout }: MainAppProps) {
                         {autoApplyError && <div className="mt-1.5 text-[10px] text-[#ff004d]">{autoApplyError}</div>}
                       </div>
                   )}
-                  <div className="text-xs text-[#555555] mt-3">
-                    Open a paste to review, accept or dismiss its suggestion.
-                  </div>
                   <button onClick={() => setShowTriageModal(false)}
                     className="mt-5 text-xs px-4 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
                     Close

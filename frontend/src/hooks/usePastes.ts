@@ -465,6 +465,7 @@ export interface TriageRunProgress {
     categories: Record<string, { groups: number; pastes: number }>
   } | null
   auto_min_confidence?: number
+  auto_max_groups?: number
   auto_applied_groups?: number
   auto_applied_pastes?: number
   auto_applied_categories?: string[]
@@ -488,6 +489,28 @@ export async function applyTriageAuto(
   paste_ids: string[]
 }> {
   const res = await fetch(`${API_BASE}/llm/triage/auto-apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      run_id: runId,
+      categories,
+      min_confidence: minConfidence,
+    }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data
+}
+
+export async function previewTriageAuto(
+  runId: string,
+  categories: string[],
+  minConfidence: number,
+): Promise<{
+  categories: Record<string, { groups: number; pastes: number }>
+  selected: { groups: number; pastes: number; conflicts: number }
+}> {
+  const res = await fetch(`${API_BASE}/llm/triage/auto-preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
