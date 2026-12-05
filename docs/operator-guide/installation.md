@@ -30,9 +30,61 @@ Only files directly inside a source folder are indexed. Nested folders are ignor
 docker compose up -d --build
 ```
 
-The default port is `9090`. Change the mapping in `docker-compose.yml` if needed.
+The default URL is `http://localhost:9090`. The port is bound to `127.0.0.1`
+only, so other machines cannot connect by default.
 
-First boot creates credentials and starts indexing. Continue with [Authentication](authentication.md) to log in.
+First boot creates credentials and starts indexing. Continue with
+[Authentication](authentication.md) to log in.
+
+## Network exposure
+
+The host binding is controlled by `BIND_ADDRESS`:
+
+```bash
+# Localhost only (default)
+docker compose up -d --build
+
+# Or explicitly:
+BIND_ADDRESS=127.0.0.1 docker compose up -d --build
+```
+
+To expose the app on all interfaces:
+
+```bash
+BIND_ADDRESS=0.0.0.0 \
+PUBLIC_URL=http://192.168.1.50:9090 \
+docker compose up -d --build
+```
+
+To bind one interface only:
+
+```bash
+BIND_ADDRESS=192.168.1.50 \
+PUBLIC_URL=http://192.168.1.50:9090 \
+docker compose up -d --build
+```
+
+`PUBLIC_URL` is shown in the first-boot credentials banner. Set it to the URL users actually open.
+
+For a local `.env` file:
+
+```text
+BIND_ADDRESS=127.0.0.1
+PUBLIC_URL=http://127.0.0.1:9090
+```
+
+If the container is already running, recreate it after changing the binding:
+
+```bash
+docker compose up -d --force-recreate
+```
+
+Before exposing the app remotely:
+
+- set a strong `AUTH_PASSWORD`
+- restrict the port with a firewall
+- use HTTPS if the app leaves a trusted network
+- do not set `AUTH_COOKIE_SECURE=true` unless HTTPS is configured
 
 ## Upgrade
 
@@ -41,7 +93,7 @@ git pull
 docker compose up -d --build
 ```
 
-Database migrations run automatically at startup. Back up `data/` before major upgrades is recommended.
+Database migrations run automatically at startup. Back up `data/` before major upgrades.
 
 ## Stop
 

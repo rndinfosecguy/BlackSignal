@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.4] - 2026-12-05
+
+### Security
+- Docker Compose now binds the published port to `127.0.0.1` by default. The app
+  is no longer reachable from other machines unless explicitly exposed.
+- Set `BIND_ADDRESS=0.0.0.0`, or a specific interface IP, to expose it. Set
+  `PUBLIC_URL` to the address users will open.
+
+### Changed
+- README and the installation guide document the localhost default and the
+  network exposure procedure, including firewall and HTTPS guidance.
+
+---
+
 ## [1.26.3] - 2026-12-05
 
 ### Added

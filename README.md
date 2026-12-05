@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.26.3-brightgreen)
+![Version](https://img.shields.io/badge/version-1.26.4-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.26.3** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
+**Version 1.26.4** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -63,7 +63,9 @@ raw_pastes/
 docker compose up -d --build
 ```
 
-> Default port is `9090`. Edit in `docker-compose.yml`.
+> Default URL is `http://localhost:9090`. The port is bound to `127.0.0.1`
+> only. To expose it on the network, see
+> [Network exposure](docs/operator-guide/installation.md#network-exposure).
 
 On boot the app indexes every paste file in `raw_pastes/` and generates
 credentials.

@@ -70,3 +70,7 @@ Do not delete `data/pastes.db`. Only the auth files need to be removed.
 - `AUTH_COOKIE_SECURE=true` marks the session cookie secure when serving over HTTPS.
 
 The credentials file, auth hash and signing secret are never sent to the browser.
+
+## Network exposure
+
+The Compose port binds to `127.0.0.1` by default. Authentication protects the app, but do not expose it remotely without a strong password, firewall rules and HTTPS. See [Network exposure](installation.md#network-exposure).

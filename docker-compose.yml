@@ -1,8 +1,10 @@
 services:
   app:
     build: .
+    # Localhost-only by default. Set BIND_ADDRESS=0.0.0.0 (or a specific
+    # interface IP) in the shell or .env to expose the app on the network.
     ports:
-      - "9090:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:9090:80"
     volumes:
       - ./raw_pastes:/app/raw_pastes:ro
       - ./data:/app/data
