@@ -12,6 +12,7 @@ Dates are based on commit timestamps (UTC+1).
 - Added a user and operator handbook under `docs/`, linked from the README.
 - Moved architecture, project structure, hardware/performance and detailed LLM
   guidance from the README into the handbook.
+- Consolidated the README documentation links into one short section.
 
 ### Fixed
 - A test-context reason no longer downgrades a confirmed sensitive finding from

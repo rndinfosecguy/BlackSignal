@@ -102,18 +102,6 @@ Visit `http://localhost:9090`
 | LLM (optional) | OpenRouter API (`llama-3.1-8b` for reports, `llama-3.3-70b` for triage) |
 | Runtime | Docker / docker-compose |
 
-## Documentation
-
-- [User handbook](docs/index.md)
-- [Architecture and project structure](docs/developer-guide/architecture.md)
-- [Hardware and performance](docs/operator-guide/performance.md)
-- [Installation](docs/operator-guide/installation.md)
-- [Authentication](docs/operator-guide/authentication.md)
-- [Indexing](docs/operator-guide/indexing.md)
-- [Backups](docs/operator-guide/operations.md)
-- [Troubleshooting](docs/operator-guide/troubleshooting.md)
-- [Using with Scavenger](docs/operator-guide/scavenger.md)
-
 ## LLM Integration (optional)
 
 LLM features are disabled by default and entirely opt-in. Even without an API key the app behaves exactly as before.
@@ -123,9 +111,10 @@ LLM features are disabled by default and entirely opt-in. Even without an API ke
 
 The project currently supports [OpenRouter](https://openrouter.ai).
 
-## API Documentation
+## Documentation
 
-See [API.md](API.md) for the full endpoint reference. When the app is running, `/api/docs` (Swagger UI) and `/api/redoc` are also available.
+- [User handbook](docs/index.md)
+- [API reference](API.md) - Swagger UI at `/api/docs`, ReDoc at `/api/redoc`
 
 ## Disclaimer
 
