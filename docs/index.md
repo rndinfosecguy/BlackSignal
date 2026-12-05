@@ -6,6 +6,7 @@ This handbook covers day-to-day use and operation of BlackSignal. The main [READ
 
 - [Getting started](user-guide/getting-started.md)
 - [Search and filters](user-guide/search-and-filters.md)
+- [Detection reference](user-guide/detection.md)
 - [Triage](user-guide/triage.md)
 - [Triage Activity and undo](user-guide/triage-activity.md)
 - [LLM suggestions and reports](user-guide/llm.md)

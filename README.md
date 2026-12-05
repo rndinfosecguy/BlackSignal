@@ -26,26 +26,14 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 ### Analyze Pastes
 ![image](assets/example2.jpg)
 
-- **Search & browse** - full-text search (SQLite FTS5) 
-- **Filtering** - by source site, detected content type, sensitive-data categories, technical/personal classification and triage state
-- **Sensitive-data detection** - automatic regex/keyword scanning for:
-  `email:password`, `credential_assignment`, `private_key`, `aws_key`, `github_token`, `github_pat`, `stripe_key`, `google_api_key`, `jwt_token`, `slack_token`, `discord_token`, `connection_string`, `onion_address`, `auth_header`, `credit_card`, `sql_user_insert`, `mysql_connect`, `wp_config`, `client_secret` + custom search terms via `backend/searchterms.txt`
-- **Personal data detection** - identifies exposed personally identifiable information: `personal_email`, `ssn` (US Social Security Numbers), `passport` (passport numbers), `btc_address` (Bitcoin wallet addresses), `eth_address` (Ethereum wallet addresses), `name_dob` (name + date of birth on the same line)
-- **Detailed paste view** - detected secrets are shown at the top. Whole paste with inline highlighting can be expanded.
-- **Triage workflow** - mark each paste as `New`, `Reviewed`, `False positive` or `Needs action`, with a note and the reviewer recorded. Filter and count by triage state, and the selection survives re-indexing (only a full purge clears it).
-- **Triage audit** - every triage change records its old/new state. The paste detail shows its own history for the latest change, and the **Triage Activity** tab groups recent changes by paste with expandable history. Events for pastes that are no longer indexed are kept and labelled **historical**.
-- **Duplicate handling** - identical pastes are grouped by content hash. A decision can be applied to every copy, and newly indexed copies inherit the most recent decision automatically.
-- **Syntax highlighting** - highlight.js for different coding languages
-- **Dashboard** - overview tab showing technical and personal detection rates, triage progress (including a reviewed percentage), source/type distributions, per-type breakdowns, and a triage breakdown by source and detection type
-- **Comprehensive reindex** - optional full-content scan mode (bypasses size limits) for deep inspection of large files
-- **Periodic re-indexing** - automatic daily scan for new/changed pastes (interval configurable in the Config tab)
-- **Export findings** - download search results as CSV or JSON with the current filter state
-- **LLM analysis per paste (optional)** -  produces a structured markdown summary with technical and personal findings plus a risk assessment.
-- **LLM batch report (optional)** - analyzes every paste matching the current filters individually, then creates an overall security report.
-- **LLM triage suggestions (optional)** - suggests `Reviewed`, `False positive` or `Needs action` with a confidence score. Suggestions can be accepted or dismissed from the paste detail view.
-- **LLM auto-apply (optional)** - after a triage run, choose which suggestion categories to apply.
-- **LLM usage tracking (optional)** - records token counts and the cost reported by OpenRouter for every request. An optional monthly budget warning is available.
-- **Report archive** - every LLM analysis (single and batch) is saved under `data/reports/` and listed in the **Report Archive** tab, where reports can be viewed, downloaded, or deleted. They survive restarts. the most recent 100 reports are kept.
+- **Search and browse** - FTS5 full-text search, source/type/secret/triage/date filters, grouping, priority and duplicate sorting, detailed paste view and CSV/JSON export.
+- **Sensitive-data detection** - regex and keyword scanning for technical and personal data, with finding details and inline content highlighting. See [Detection](docs/user-guide/detection.md).
+- **Triage** - New, Reviewed, False positive and Needs action states, notes, reviewer tracking, identical-content bulk apply and automatic duplicate decisions.
+- **Triage audit** - per-paste history, grouped Triage Activity, source filters, historical events, batch tracking and undo.
+- **Dashboard** - global detection and triage overview, including breakdowns by source and detection type.
+- **LLM analysis (optional)** - per-paste analysis, batch reports, triage suggestions, per-run auto-apply, usage and a report archive.
+- **Indexing** - standard, comprehensive and purge reindex modes, plus incremental scheduled indexing with configurable interval and workers.
+- **Operations** - Config, authentication, disk/inode monitoring, audit retention and runtime settings.
 
 ## Quick Start
 

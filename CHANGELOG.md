@@ -10,8 +10,10 @@ Dates are based on commit timestamps (UTC+1).
 
 ### Added
 - Added a user and operator handbook under `docs/`, linked from the README.
+- Added a detection reference page listing technical and personal categories.
 - Moved architecture, project structure, hardware/performance and detailed LLM
   guidance from the README into the handbook.
+- Condensed the README feature list into workflow-level summaries.
 - Consolidated the README documentation links into one short section.
 
 ### Fixed
