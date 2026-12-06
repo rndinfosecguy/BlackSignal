@@ -1,5 +1,7 @@
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { sourceColor } from '../lib/utils'
+import { useFocusTrap } from '../lib/useFocusTrap'
+import Button from '../ui/Button'
 
 interface SourceCount { source: string; count: number }
 interface TypeCount { content_type: string; count: number }
@@ -27,15 +29,15 @@ interface Props {
   onDateToChange: (d: string) => void
 }
 
-const ACTIVE = 'border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5'
-const INACTIVE = 'border-[#222222] text-[#666666] hover:border-[#444444] hover:text-[#888888]'
+const ACTIVE = 'border-accent text-accent bg-accent/5'
+const INACTIVE = 'border-line text-subtle hover:border-line-strong hover:text-muted'
 
 const PERSONAL_TYPES = ['personal_email','ssn','btc_address','eth_address','passport','name_dob']
 
 const TRIAGE_OPTIONS = [
   { id: 'new', label: 'New', dot: '#888888' },
-  { id: 'reviewed', label: 'Reviewed', dot: '#00ff41' },
-  { id: 'false_positive', label: 'False positive', dot: '#ffd700' },
+  { id: 'reviewed', label: 'Reviewed', dot: '#3ecf7a' },
+  { id: 'false_positive', label: 'False positive', dot: '#d9a441' },
   { id: 'escalated', label: 'Needs action', dot: '#ff004d' },
 ]
 
@@ -44,20 +46,20 @@ const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle 
   dotColor?: string; className?: string; activeStyle?: string
 }) => (
   <button onClick={onClick}
-    className={`text-xs px-3 py-1.5 rounded-md border transition-all duration-200 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${className || ''} ${active ? (activeStyle || ACTIVE) : INACTIVE}`}>
+    className={`text-xs px-3 py-1.5 rounded-control border transition-all duration-200 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${className || ''} ${active ? (activeStyle || ACTIVE) : INACTIVE}`}>
     {dotColor && <span style={{ backgroundColor: dotColor }} className="w-1.5 h-1.5 rounded-full shrink-0" />}
     {label}
-    {count !== undefined && <span className="text-[#444444] ml-0.5">{count.toLocaleString()}</span>}
+    {count !== undefined && <span className="text-subtle ml-0.5">{count.toLocaleString()}</span>}
   </button>
 )
 
 const Pill = ({ label, dotColor, onRemove, onClick }: {
   label: string; dotColor: string; onRemove: () => void; onClick: () => void
 }) => (
-  <div className="flex items-center gap-1 text-xs px-2 py-1 rounded-md border border-[#222222] bg-[#1a1a1a]">
+  <div className="flex items-center gap-1 text-xs px-2 py-1 rounded-control border border-line bg-raised">
     {dotColor && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />}
-    <span onClick={onClick} className="text-[#888888] cursor-pointer hover:text-[#ff004d]">{label}</span>
-    <button onClick={e => { e.stopPropagation(); onRemove() }} className="text-[#555555] hover:text-[#ff004d] ml-1 leading-none">&times;</button>
+    <span onClick={onClick} className="text-muted cursor-pointer hover:text-accent">{label}</span>
+    <button onClick={e => { e.stopPropagation(); onRemove() }} className="text-subtle hover:text-accent ml-1 leading-none">&times;</button>
   </div>
 )
 
@@ -68,6 +70,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
   const [overlayView, setOverlayView] = useState<string | null>(null)
 
   // Pending state — mutable closure object held alive by useRef
+  const drawerRef = useRef<HTMLDivElement | null>(null)
   const pending = useRef({
     sources: [...activeSources],
     types: [...activeTypes],
@@ -112,6 +115,21 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     setOverlayView(null)
   }
 
+  function resetPending() {
+    const p = pending.current
+    p.sources = []
+    p.types = []
+    p.secretTypes = []
+    p.triageStatuses = []
+    p.stale = false
+    p.hasSecrets = false
+    p.dateFrom = ''
+    p.dateTo = ''
+    setPendingVer(pendingVer + 1)
+  }
+
+  useFocusTrap(drawerRef, showOverlay)
+
   // Escape closes overlay
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && showOverlay) { closeOverlay() } }
@@ -131,7 +149,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     pills.push({ key: 'secrets', label: 'Has secrets', dotColor: '#ff004d', onRemove: () => onHasSecretsToggle(), filterId: 'secrets' })
   }
   activeSecretTypes.forEach(st => {
-    const dc = PERSONAL_TYPES.includes(st) ? '#ffd700' : '#00e5ff'
+    const dc = PERSONAL_TYPES.includes(st) ? '#d9a441' : '#4cc9d9'
     pills.push({ key: `st:${st}`, label: st, dotColor: dc, onRemove: () => onSecretTypeToggle(st), filterId: 'secrets' })
   })
   activeTriageStatuses.forEach(ts => {
@@ -145,7 +163,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     })
   })
   if (stale) {
-    pills.push({ key: 'stale', label: 'Changed since triage', dotColor: '#ffd700', onRemove: () => onStaleToggle(), filterId: 'triage' })
+    pills.push({ key: 'stale', label: 'Changed since triage', dotColor: '#d9a441', onRemove: () => onStaleToggle(), filterId: 'triage' })
   }
   if (dateFrom || dateTo) {
     const dl = dateFrom && dateTo ? `${dateFrom} to ${dateTo}` : dateFrom || dateTo || ''
@@ -162,37 +180,40 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
           <Pill key={p.key} label={p.label} dotColor={p.dotColor} onRemove={p.onRemove} onClick={() => {}} />
         ))}
         <button onClick={openOverlay}
-          className={`text-xs px-2.5 py-1 rounded-md border transition-all cursor-pointer ${showOverlay ? ACTIVE : INACTIVE}`}>
+          className={`text-xs px-2.5 py-1 rounded-control border transition-all cursor-pointer ${showOverlay ? ACTIVE : INACTIVE}`}>
           + Add filter
         </button>
         {canClear && (
           <button onClick={onClearAll}
-            className="text-xs px-2.5 py-1 rounded-md border border-[#222222] text-[#555555] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+            className="text-xs px-2.5 py-1 rounded-control border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
             Clear all
           </button>
         )}
       </div>
 
       {showOverlay && (
-        <div onClick={() => closeOverlay()}
-          className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0d0d]/40"
-          style={{ backdropFilter: 'blur(2px)', WebkitBackdropFilter: 'blur(2px)' }}>
-          <div onClick={e => e.stopPropagation()}
-            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-md max-h-[80vh] overflow-y-auto p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2.5">
+        <div onClick={() => closeOverlay()} role="dialog" aria-modal="true" aria-label="Filters"
+          className="fixed inset-0 z-30 bg-bg/70">
+          <div ref={drawerRef} tabIndex={-1} onClick={e => e.stopPropagation()}
+            className="absolute right-0 top-0 flex h-full w-full max-w-md flex-col border-l border-line bg-bg shadow-2xl focus:outline-none focus-visible:outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+              <div className="flex min-w-0 items-center gap-2.5">
                 {overlayView ? (
                   <button onClick={() => setOverlayView(null)}
-                    className="text-xs px-2 py-1 rounded-md border border-[#222222] text-[#555555] hover:border-[#444444] transition-all cursor-pointer">&#8592; Filters</button>
+                    className="rounded-control border border-line px-2 py-1 text-meta text-muted transition-colors hover:border-line-strong hover:text-ink cursor-pointer">&#8592; All filters</button>
                 ) : null}
-                <span className="text-sm text-[#888888] font-medium">{overlayView ? overlayView.charAt(0).toUpperCase() + overlayView.slice(1) : 'Add filter'}</span>
+                <span className="truncate text-body font-medium text-ink">
+                  {overlayView ? overlayView.charAt(0).toUpperCase() + overlayView.slice(1) : 'Filters'}
+                </span>
               </div>
               <button onClick={() => closeOverlay()}
-                className="text-[#666666] hover:text-[#ff004d] text-lg transition-all leading-none">&times;</button>
+                aria-label="Close filters"
+                className="text-lg leading-none text-subtle transition-colors hover:text-ink cursor-pointer">&times;</button>
             </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4">
 
             {!overlayView && (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-2">
                 {[
                   { id: 'source', label: 'Source', active: pending.current.sources.length, color: '#ff004d' },
                   { id: 'type', label: 'Type', active: pending.current.types.length, color: '#ff004d' },
@@ -201,15 +222,24 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                   { id: 'date', label: 'Date range', active: (pending.current.dateFrom || pending.current.dateTo) ? 1 : 0, color: '#ff004d' },
                 ].map(cat => (
                   <button key={cat.id} onClick={() => setOverlayView(cat.id)}
-                    className={`text-left px-4 py-3 rounded-lg border transition-all cursor-pointer ${cat.active > 0 ? 'border-[#ff004d] bg-[#ff004d]/5' : 'border-[#222222] hover:border-[#444444]'}`}>
-                    <div className="text-sm font-medium" style={{ color: cat.active > 0 ? cat.color : '#888888' }}>{cat.label}</div>
-                    <div className="text-[10px] text-[#555555] mt-0.5">
-                      {cat.id === 'source' ? (cat.active > 0 ? `${cat.active} selected` : 'Any source') : 
-                       cat.id === 'type' ? (cat.active > 0 ? `${cat.active} selected` : 'Any type') :
-                       cat.id === 'secrets' ? (cat.active > 0 ? 'Active' : 'Inactive') :
-                       cat.id === 'triage' ? (cat.active > 0 ? `${pending.current.triageStatuses.length || 'stale'} selected` : 'Any status') :
-                       cat.id === 'date' ? ((pending.current.dateFrom || pending.current.dateTo) ? `${pending.current.dateFrom || '...'} to ${pending.current.dateTo || '...'}` : 'Not set') : ''}
+                    className={`flex items-center justify-between gap-3 rounded-control border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                      cat.active > 0 ? 'border-accent/40 bg-accent/5' : 'border-line hover:border-line-strong hover:bg-raised'
+                    }`}>
+                    <div className="min-w-0">
+                      <div className="text-body font-medium text-ink">{cat.label}</div>
+                      <div className="mt-0.5 text-label text-subtle">
+                        {cat.id === 'source' ? (cat.active > 0 ? `${cat.active} selected` : 'Any source') :
+                         cat.id === 'type' ? (cat.active > 0 ? `${cat.active} selected` : 'Any type') :
+                         cat.id === 'secrets' ? (cat.active > 0 ? 'Active' : 'Inactive') :
+                         cat.id === 'triage' ? (cat.active > 0 ? `${pending.current.triageStatuses.length || 'stale'} selected` : 'Any status') :
+                         cat.id === 'date' ? ((pending.current.dateFrom || pending.current.dateTo) ? `${pending.current.dateFrom || '...'} to ${pending.current.dateTo || '...'}` : 'Not set') : ''}
+                      </div>
                     </div>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                      className="shrink-0 text-subtle" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
                   </button>
                 ))}
               </div>
@@ -250,7 +280,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
               <div>
                 <div className="flex flex-wrap gap-2 items-center mb-2">
                   <Chip label="Has secrets" active={pending.current.hasSecrets}
-                    activeStyle="border-[#ff004d] text-[#ff004d] bg-[#ff004d]/5"
+                    activeStyle="border-accent text-accent bg-accent/5"
                     onClick={() => { pending.current.hasSecrets = !pending.current.hasSecrets; setPendingVer(pendingVer + 1) }} />
                   <Chip label="All types" active={pending.current.secretTypes.length === 0} onClick={() => { pending.current.secretTypes = []; setPendingVer(pendingVer + 1) }} />
                 </div>
@@ -260,7 +290,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                       const active = pending.current.secretTypes.includes(st.type)
                       return (
                         <Chip key={st.type} label={st.type} count={st.count}
-                          dotColor={PERSONAL_TYPES.includes(st.type) ? '#ffd700' : '#00e5ff'}
+                          dotColor={PERSONAL_TYPES.includes(st.type) ? '#d9a441' : '#4cc9d9'}
                           active={active}
                           onClick={() => {
                             pending.current.secretTypes = active ? pending.current.secretTypes.filter(x => x !== st.type) : [...pending.current.secretTypes, st.type]
@@ -289,7 +319,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                       }} />
                   )
                 })}
-                <Chip label="Changed since triage" dotColor="#ffd700" active={pending.current.stale}
+                <Chip label="Changed since triage" dotColor="#d9a441" active={pending.current.stale}
                   onClick={() => { pending.current.stale = !pending.current.stale; setPendingVer(pendingVer + 1) }} />
               </div>
             )}
@@ -298,23 +328,25 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
               <div className="flex flex-wrap gap-2 items-center">
                 <input type="date" value={pending.current.dateFrom}
                   onChange={e => { pending.current.dateFrom = e.target.value; setPendingVer(pendingVer + 1) }}
-                  className="text-xs px-3 py-1.5 rounded-md border border-[#222222] bg-transparent text-[#888888] outline-none w-36" style={{ colorScheme: 'dark' }} />
-                <span className="text-xs text-[#444444]">to</span>
+                  className="h-8 w-36 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none" style={{ colorScheme: 'dark' }} />
+                <span className="text-xs text-subtle">to</span>
                 <input type="date" value={pending.current.dateTo}
                   onChange={e => { pending.current.dateTo = e.target.value; setPendingVer(pendingVer + 1) }}
-                  className="text-xs px-3 py-1.5 rounded-md border border-[#222222] bg-transparent text-[#888888] outline-none w-36" style={{ colorScheme: 'dark' }} />
+                  className="h-8 w-36 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none" style={{ colorScheme: 'dark' }} />
                 {(pending.current.dateFrom || pending.current.dateTo) && (
                   <button onClick={() => { pending.current.dateFrom = ''; pending.current.dateTo = ''; setPendingVer(pendingVer + 1) }}
-                    className="text-xs px-3 py-1.5 rounded-md border border-[#ff004d] text-[#ff004d] hover:bg-[#ff004d]/5 transition-all cursor-pointer">
+                    className="text-xs px-3 py-1.5 rounded-control border border-accent text-accent hover:bg-accent/5 transition-all cursor-pointer">
                     Clear
                   </button>
                 )}
               </div>
             )}
 
-            {overlayView && (
-              <div className="mt-3 flex justify-end" />
-            )}
+            </div>
+            <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-3">
+              <Button variant="ghost" size="sm" onClick={resetPending}>Clear filters</Button>
+              <Button variant="primary" size="sm" onClick={closeOverlay}>Done</Button>
+            </div>
           </div>
         </div>
       )}

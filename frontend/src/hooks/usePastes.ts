@@ -109,6 +109,9 @@ export function usePastes() {
 
   const pastesReqId = useRef(0)
   const statsReqId = useRef(0)
+  const sourcesReqId = useRef(0)
+  const typesReqId = useRef(0)
+  const secretTypesReqId = useRef(0)
   const runningRef = useRef(false)
   const reindexTriggeredRef = useRef(false)
   // Last applied filter state, so background refreshes (e.g. after an index
@@ -205,24 +208,27 @@ export function usePastes() {
   }, [fetchPastes, fetchGroupedPastes, fetchStats])
 
   const fetchSources = useCallback(async (typeFilter?: string[]) => {
+    const reqId = ++sourcesReqId.current
     const qs = typeFilter && typeFilter.length > 0 ? `?content_type=${encodeURIComponent(typeFilter[0])}` : ''
     const data = await fetchJson<SourceCount[]>(`${API_BASE}/sources${qs}`)
-    if (data) setSources(data)
+    if (data && sourcesReqId.current === reqId) setSources(data)
   }, [])
 
   const fetchTypes = useCallback(async (sourceFilter?: string[]) => {
+    const reqId = ++typesReqId.current
     const qs = sourceFilter && sourceFilter.length > 0 ? `?source=${encodeURIComponent(sourceFilter[0])}` : ''
     const data = await fetchJson<TypeCount[]>(`${API_BASE}/types${qs}`)
-    if (data) setTypes(data)
+    if (data && typesReqId.current === reqId) setTypes(data)
   }, [])
 
   const fetchSecretTypes = useCallback(async (sourceFilter?: string[], typeFilter?: string[]) => {
+    const reqId = ++secretTypesReqId.current
     const params: string[] = []
     if (sourceFilter && sourceFilter.length > 0) params.push(`source=${encodeURIComponent(sourceFilter[0])}`)
     if (typeFilter && typeFilter.length > 0) params.push(`content_type=${encodeURIComponent(typeFilter[0])}`)
     const qs = params.length > 0 ? `?${params.join('&')}` : ''
     const data = await fetchJson<SecretTypeCount[]>(`${API_BASE}/secret-types${qs}`)
-    if (data) setSecretTypes(data)
+    if (data && secretTypesReqId.current === reqId) setSecretTypes(data)
   }, [])
 
   // Poll index status adaptively: every 3s while indexing or before the first
@@ -251,36 +257,32 @@ export function usePastes() {
         // Fetch initial data only once the indexer is idle
         if (!data.running && !dataLoaded) {
           dataLoaded = true
-          const [s, t, st, v] = await Promise.all([
-            fetchJson<SourceCount[]>(`${API_BASE}/sources`),
-            fetchJson<TypeCount[]>(`${API_BASE}/types`),
-            fetchJson<SecretTypeCount[]>(`${API_BASE}/secret-types`),
+          const current = lastFilterRef.current
+          const [v] = await Promise.all([
             fetchJson<{ version: string }>(`${API_BASE}/version`),
+            fetchSources(current.types),
+            fetchTypes(current.sources),
+            fetchSecretTypes(current.sources, current.types),
           ])
           if (!cancelled) {
-            if (s) setSources(s)
-            if (t) setTypes(t)
-            if (st) setSecretTypes(st)
             if (v) setVersion(v.version)
-            fetchPastes({ ...lastFilterRef.current, page: 1 })
-            fetchStats(lastFilterRef.current)
+            fetchPastes({ ...current, page: 1 })
+            fetchStats(current)
           }
         }
         // Index just completed — refresh data and show result
         if (justFinished && dataLoaded) {
-          fetchPastes({ ...lastFilterRef.current, page: 1 })
-          fetchStats(lastFilterRef.current)
+          const current = lastFilterRef.current
+          fetchPastes({ ...current, page: 1 })
+          fetchStats(current)
           Promise.all([
-            fetchJson<SourceCount[]>(`${API_BASE}/sources`),
-            fetchJson<TypeCount[]>(`${API_BASE}/types`),
-            fetchJson<SecretTypeCount[]>(`${API_BASE}/secret-types`),
+            fetchSources(current.types),
+            fetchTypes(current.sources),
+            fetchSecretTypes(current.sources, current.types),
             fetchJson<{ version: string }>(`${API_BASE}/version`),
             fetchJson<{indexed:number;deleted:number;total:number;skipped:number}>(`${API_BASE}/last-reindex`),
-          ]).then(([s, t, st, v, last]) => {
+          ]).then(([, , , v, last]) => {
             if (!cancelled) {
-              if (s) setSources(s)
-              if (t) setTypes(t)
-              if (st) setSecretTypes(st)
               if (v) setVersion(v.version)
               if (last) setLastReindexResult(last)
             }
@@ -301,7 +303,7 @@ export function usePastes() {
       cancelled = true
       if (timeout) clearTimeout(timeout)
     }
-  }, [fetchPastes, fetchStats])
+  }, [fetchPastes, fetchStats, fetchSources, fetchTypes, fetchSecretTypes])
 
   const triggerReindex = useCallback(async (mode: string = 'standard') => {
     reindexTriggeredRef.current = true

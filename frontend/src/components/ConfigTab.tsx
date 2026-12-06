@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { lockScroll } from '../lib/scrollLock'
+import { useFocusTrap } from '../lib/useFocusTrap'
 import { usageCostLabel, formatUsd, formatTokens } from '../lib/utils'
 import type { LlmUsageTotals } from '../lib/utils'
 
@@ -36,37 +37,37 @@ function DiskMeter({ label, hint, disk }: { label: string; hint: string; disk?: 
   const usedPct = Math.min(100, Math.max(0, ((disk.total_bytes - disk.free_bytes) / disk.total_bytes) * 100))
   const low = disk.free_percent < 5 || disk.free_bytes < 1_000_000_000
   const warn = !low && disk.free_percent < 15
-  const color = low ? '#ff004d' : warn ? '#ffd700' : '#00ff41'
+  const color = low ? '#ff004d' : warn ? '#d9a441' : '#3ecf7a'
   const inodesLow = disk.inodes_total > 0 && disk.inodes_free < 1000
 
   return (
     <div title={hint}>
       <div className="flex items-baseline justify-between mb-1.5">
-        <div className="text-xs text-[#555555]">{label}</div>
-        <div className="text-[10px]" style={{ color: low || inodesLow ? '#ff004d' : warn ? '#ffd700' : '#666666' }}>
+        <div className="text-xs text-subtle">{label}</div>
+        <div className="text-label" style={{ color: low || inodesLow ? 'var(--color-accent)' : warn ? 'var(--color-warning)' : 'var(--color-subtle)' }}>
           {disk.free_percent.toFixed(1)}% free
         </div>
       </div>
-      <div className="h-1.5 rounded-full bg-[#222222] overflow-hidden">
+      <div className="h-1.5 rounded-full bg-line overflow-hidden">
         <div className="h-full rounded-full transition-all" style={{ width: `${usedPct}%`, backgroundColor: color }} />
       </div>
-      <div className="mt-1.5 flex flex-wrap justify-between gap-x-3 gap-y-1 text-[11px] text-[#777777]">
+      <div className="mt-1.5 flex flex-wrap justify-between gap-x-3 gap-y-1 text-label text-subtle">
         <span>
-          <span className="text-[#c8c8c8]">{formatBytes(disk.free_bytes)}</span> free of {formatBytes(disk.total_bytes)}
+          <span className="text-ink">{formatBytes(disk.free_bytes)}</span> free of {formatBytes(disk.total_bytes)}
         </span>
         {disk.inodes_total > 0 && (
-          <span className={inodesLow ? 'text-[#ff004d]' : undefined}>
+          <span className={inodesLow ? 'text-accent' : undefined}>
             {disk.inodes_free.toLocaleString()} inodes free
           </span>
         )}
       </div>
       {(low || inodesLow) && (
-        <div className="mt-1 text-[10px] text-[#ff004d]">
+        <div className="mt-1 text-label text-accent">
           {low ? 'Low disk space - reindexing or writes may fail.' : 'Low inode space - creating files may fail.'}
         </div>
       )}
       {warn && (
-        <div className="mt-1 text-[10px] text-[#ffd700]/80">
+        <div className="mt-1 text-label text-warning/80">
           Disk space is getting low.
         </div>
       )}
@@ -128,6 +129,8 @@ const FEATURE_LABELS: Record<string, string> = {
   summarize: 'Single analyses',
 }
 
+type SettingsTab = 'maintenance' | 'storage' | 'llm'
+
 interface LastReindex {
   indexed: number
   deleted: number
@@ -144,11 +147,11 @@ function UsageTotal({ label, usage }: { label: string; usage: LlmUsageTotals }) 
   const cost = usageCostLabel(usage)
   return (
     <div>
-      <div className="text-xs text-[#555555] mb-1">{label}</div>
-      <div className={`text-sm ${cost.partial ? 'text-[#ffd700]' : 'text-[#e8e8e8]'}`} title={cost.title}>
+      <div className="text-xs text-subtle mb-1">{label}</div>
+      <div className={`text-sm ${cost.partial ? 'text-warning' : 'text-ink'}`} title={cost.title}>
         {cost.text}
       </div>
-      <div className="text-[10px] text-[#666666] mt-0.5">
+      <div className="text-label text-subtle mt-0.5">
         {usage.calls > 0 ? `${formatTokens(usage.total_tokens)} tokens · ${usage.calls} call${usage.calls === 1 ? '' : 's'}` : 'No calls'}
       </div>
     </div>
@@ -163,16 +166,16 @@ function UsageTable({ title, rows, label }: {
   if (rows.length === 0) return null
   return (
     <div>
-      <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">{title}</div>
+      <div className="text-label text-subtle uppercase tracking-[0.08em] mb-2">{title}</div>
       <div className="space-y-1">
         {rows.map(row => {
           const cost = usageCostLabel(row)
           return (
             <div key={row.name} className="grid grid-cols-[1fr_auto_auto_auto] items-baseline gap-3 text-xs">
-              <span className="text-[#c8c8c8] truncate" title={label(row.name)}>{label(row.name)}</span>
-              <span className="text-[#555555] text-right tabular-nums">{row.calls}</span>
-              <span className="text-[#777777] text-right tabular-nums">{formatTokens(row.total_tokens)}</span>
-              <span className={`text-right tabular-nums ${cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}`} title={cost.title}>
+              <span className="text-ink truncate" title={label(row.name)}>{label(row.name)}</span>
+              <span className="text-subtle text-right tabular-nums">{row.calls}</span>
+              <span className="text-subtle text-right tabular-nums">{formatTokens(row.total_tokens)}</span>
+              <span className={`text-right tabular-nums ${cost.partial ? 'text-warning' : 'text-success'}`} title={cost.title}>
                 {cost.text}
               </span>
             </div>
@@ -188,6 +191,8 @@ interface Props {
 }
 
 export default function ConfigTab({ onReindex }: Props) {
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('maintenance')
+  const reindexModalRef = useRef<HTMLDivElement | null>(null)
   const [dbStats, setDbStats] = useState<DbStats | null>(null)
   const [indexerInfo, setIndexerInfo] = useState<IndexerInfo | null>(null)
   const [lastReindex, setLastReindex] = useState<LastReindex | null>(null)
@@ -257,6 +262,8 @@ export default function ConfigTab({ onReindex }: Props) {
     const interval = setInterval(loadIndexer, 15000)
     return () => { cancelled = true; clearInterval(interval) }
   }, [])
+
+  useFocusTrap(reindexModalRef, !!confirmReindex)
 
   // Lock background scrolling while the reindex confirmation is open.
   useEffect(() => {
@@ -470,16 +477,59 @@ export default function ConfigTab({ onReindex }: Props) {
     return rem > 0 ? `In ${hours}h ${rem}m` : `In ${hours}h`
   }
 
+  const settingsTabs: { id: SettingsTab; label: string }[] = [
+    { id: 'maintenance', label: 'Maintenance' },
+    { id: 'storage', label: 'Storage' },
+    { id: 'llm', label: 'LLM' },
+  ]
+
+  const handleSettingsTabKey = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
+    if (!keys.includes(e.key)) return
+    e.preventDefault()
+    let next = index
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (index - 1 + settingsTabs.length) % settingsTabs.length
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (index + 1) % settingsTabs.length
+    if (e.key === 'Home') next = 0
+    if (e.key === 'End') next = settingsTabs.length - 1
+    setSettingsTab(settingsTabs[next].id)
+    const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    buttons?.[next]?.focus()
+  }
+
   return (
-    <div className="space-y-5">
+    <>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[180px_minmax(0,1fr)]">
+        <nav role="tablist" aria-label="Settings"
+          className="flex gap-1 overflow-x-auto rounded-panel border border-line bg-surface p-1 lg:sticky lg:top-4 lg:flex-col lg:self-start lg:overflow-visible">
+          {settingsTabs.map((tab, index) => {
+            const active = settingsTab === tab.id
+            return (
+              <button key={tab.id} role="tab" aria-selected={active} tabIndex={active ? 0 : -1}
+                onClick={() => setSettingsTab(tab.id)}
+                onKeyDown={e => handleSettingsTabKey(e, index)}
+                className={`flex shrink-0 items-center gap-2 rounded-control px-3 py-2 text-left text-meta transition-colors cursor-pointer ${
+                  active ? 'bg-raised text-ink' : 'text-muted hover:bg-raised hover:text-ink'
+                }`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-accent' : 'bg-transparent'}`} />
+                {tab.label}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div role="tabpanel" aria-label={settingsTabs.find(t => t.id === settingsTab)?.label || 'Settings'}
+          className="min-w-0">
+          {settingsTab === 'maintenance' && (
+            <div className="divide-y divide-line rounded-panel border border-line bg-surface">
       {/* Indexing section */}
-      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
-        <div className="text-xs text-[#888888] font-medium mb-4 uppercase tracking-wider">
+      <div className="p-4 lg:p-5">
+        <div className="text-label font-medium mb-4 uppercase tracking-[0.08em] text-subtle">
           Indexing
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div>
-            <div className="text-xs text-[#555555] mb-1">Auto-index interval</div>
+            <div className="text-xs text-subtle mb-1">Auto-index interval</div>
             {editingInterval ? (
               <div className="space-y-1">
                 <div className="flex items-center gap-1.5">
@@ -489,63 +539,63 @@ export default function ConfigTab({ onReindex }: Props) {
                     step="0.5"
                     value={intervalValue}
                     onChange={e => setIntervalValue(e.target.value)}
-                    className="w-20 bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1 text-xs text-[#e8e8e8] outline-none focus:border-[#ff004d] transition-colors"
+                    className="w-20 bg-bg border border-line rounded-control px-2 py-1 text-meta text-ink outline-none focus:border-accent transition-colors"
                   />
-                  <span className="text-xs text-[#555555]">hours</span>
+                  <span className="text-xs text-subtle">hours</span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1">
                   <button onClick={handleSaveInterval}
-                    className="text-[11px] px-2 py-1 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
+                    className="text-label px-2 py-1 rounded-control border border-accent/40 text-accent hover:bg-accent/10 transition-all cursor-pointer">
                     Save
                   </button>
                   <button onClick={handleCancelInterval}
-                    className="text-[11px] px-2 py-1 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                    className="text-label px-2 py-1 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                     Cancel
                   </button>
                 </div>
-                {intervalError && <div className="text-xs text-[#ff004d]">{intervalError}</div>}
+                {intervalError && <div className="text-xs text-accent">{intervalError}</div>}
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <span className="text-sm text-[#e8e8e8]">
+                <span className="text-sm text-ink">
                   {indexerInfo ? fmtInterval(indexerInfo.interval_seconds) : '...'}
                 </span>
                 <button onClick={handleEditInterval}
-                  className="text-[10px] px-1.5 py-0.5 rounded border border-[#222222] text-[#555555] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+                  className="text-label px-1.5 py-0.5 rounded border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
                   Edit
                 </button>
               </div>
             )}
           </div>
           <div>
-            <div className="text-xs text-[#555555] mb-1">Next auto index</div>
-            <div className="text-sm text-[#e8e8e8]">
+            <div className="text-xs text-subtle mb-1">Next auto index</div>
+            <div className="text-sm text-ink">
               {indexerInfo ? fmtNextRun(indexerInfo.next_run) : '...'}
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#555555] mb-1">Last result</div>
-            <div className="text-sm text-[#e8e8e8]">
+            <div className="text-xs text-subtle mb-1">Last result</div>
+            <div className="text-sm text-ink">
               {lastReindex ? (
                 <span>
-                  <span className="text-[#00e5ff]">{lastReindex.indexed}</span> new,{' '}
-                  <span className="text-[#ff004d]">{lastReindex.deleted}</span> deleted
-                  {lastReindex.skipped > 0 && <span>, <span className="text-[#ffd700]">{lastReindex.skipped}</span> skipped</span>}
+                  <span className="text-info">{lastReindex.indexed}</span> new,{' '}
+                  <span className="text-accent">{lastReindex.deleted}</span> deleted
+                  {lastReindex.skipped > 0 && <span>, <span className="text-warning">{lastReindex.skipped}</span> skipped</span>}
                 </span>
               ) : (
-                <span className="text-[#555555]">Not yet indexed</span>
+                <span className="text-subtle">Not yet indexed</span>
               )}
             </div>
           </div>
           <div>
-            <div className="text-xs text-[#555555] mb-1"
+            <div className="text-xs text-subtle mb-1"
               title="Files discovered under raw_pastes during the last successful index run. Includes files skipped as too small (<32 bytes), so it can be higher than the number of pastes in the database.">
               Files scanned (last run)
             </div>
-            <div className="text-sm text-[#e8e8e8]">
+            <div className="text-sm text-ink">
               {lastReindex ? lastReindex.total.toLocaleString() : '...'}
               {lastReindex?.finished_at && (
-                <span className="text-[10px] text-[#666666] ml-1.5" title={lastReindex.finished_at}>
+                <span className="text-label text-subtle ml-1.5" title={lastReindex.finished_at}>
                   &middot; {fmtAgo(lastReindex.finished_at)}
                 </span>
               )}
@@ -553,7 +603,7 @@ export default function ConfigTab({ onReindex }: Props) {
           </div>
         </div>
         {lastReindex?.last_error && (
-          <div className="text-xs text-[#ff004d] mt-3 truncate"
+          <div className="text-xs text-accent mt-3 truncate"
             title={lastReindex.last_error}>
             Last index run failed{lastReindex.last_error_at ? ` (${fmtAgo(lastReindex.last_error_at)})` : ''}: {lastReindex.last_error}
           </div>
@@ -561,117 +611,93 @@ export default function ConfigTab({ onReindex }: Props) {
       </div>
 
       {/* Reindex section */}
-      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
-        <div className="text-xs text-[#888888] font-medium mb-4 uppercase tracking-wider">
+      <div className="p-4 lg:p-5">
+        <div className="text-label font-medium mb-4 uppercase tracking-[0.08em] text-subtle">
           Reindex
         </div>
         <div className="space-y-3">
           <div onClick={() => handleReindex('standard')}
-            className="flex items-center justify-between p-4 rounded-lg border border-[#222222] cursor-pointer hover:bg-[#00e5ff]/5 transition-all">
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                handleReindex('standard')
+              }
+            }}
+            role="button"
+            tabIndex={0}
+            aria-label="Start standard reindex"
+            className="flex items-center justify-between p-4 rounded-panel border border-line cursor-pointer hover:bg-info/5 focus-visible:bg-info/5 transition-all">
             <div>
-              <div className="text-sm font-medium text-[#00e5ff]">Standard reindex</div>
-              <div className="text-xs text-[#555555] mt-1">200K limit per file — quick, respects size limits</div>
+              <div className="text-sm font-medium text-info">Standard reindex</div>
+              <div className="text-xs text-subtle mt-1">200K limit per file — quick, respects size limits</div>
             </div>
-            <span className="text-[#00e5ff] text-lg">▶</span>
+            <span className="text-info text-lg">▶</span>
           </div>
 
-          <details className="border border-[#222222] rounded-lg p-4 open:border-[#ffd700]">
-            <summary className="text-sm font-medium text-[#ffd700] cursor-pointer">Comprehensive reindex</summary>
-            <div className="mt-3 text-xs text-[#777777] leading-relaxed">
+          <details className="border border-line rounded-panel p-4 open:border-warning">
+            <summary className="text-sm font-medium text-warning cursor-pointer">Comprehensive reindex</summary>
+            <div className="mt-3 text-xs text-subtle leading-relaxed">
               Disables the file size limit and scans the full content of every paste.
               The additional detections depend on your data — pastes with many large files
               will benefit more. It can take significantly longer; for large datasets it
               could take hours.
             </div>
             <button onClick={() => handleReindex('comprehensive')}
-              className="w-full mt-3 text-sm px-4 py-2 rounded-md border border-[#ffd700] text-[#ffd700] hover:bg-[#ffd700]/5 transition-all cursor-pointer">
+              className="w-full mt-3 text-sm px-4 py-2 rounded-control border border-warning text-warning hover:bg-warning/5 transition-all cursor-pointer">
               Start comprehensive reindex
             </button>
           </details>
 
-          <details className="border border-[#222222] rounded-lg p-4">
-            <summary className="text-sm font-medium text-[#ff004d] cursor-pointer">Purge & reindex</summary>
-            <div className="mt-3 text-xs text-[#ff004d]/80 leading-relaxed">
+          <details className="border border-line rounded-panel p-4">
+            <summary className="text-sm font-medium text-accent cursor-pointer">Purge & reindex</summary>
+            <div className="mt-3 text-xs text-accent/80 leading-relaxed">
               Permanently deletes all indexed data from the database and starts a
               fresh reindex from scratch. This cannot be undone. Only use this if
               you want to completely rebuild the index.
             </div>
             <button onClick={() => handleReindex('purge')}
-              className="w-full mt-3 text-sm px-4 py-2 rounded-md border border-[#ff004d] text-[#ff004d] hover:bg-[#ff004d]/5 transition-all cursor-pointer">
+              className="w-full mt-3 text-sm px-4 py-2 rounded-control border border-accent text-accent hover:bg-accent/5 transition-all cursor-pointer">
               Execute purge
             </button>
           </details>
         </div>
       </div>
 
-      {/* Reindex confirmation modal */}
-      {confirmReindex && (
-        <div onClick={() => setConfirmReindex(null)}
-          className="fixed inset-0 z-40 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
-          <div onClick={e => e.stopPropagation()}
-            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
-            {(() => {
-              const mode = confirmReindex
-              const accent = mode === 'purge' ? '#ff004d' : mode === 'comprehensive' ? '#ffd700' : '#00e5ff'
-              const title = mode === 'purge' ? 'Purge all data?' : mode === 'comprehensive' ? 'Comprehensive reindex?' : 'Standard reindex?'
-              const desc = mode === 'purge'
-                ? 'All indexed data will be permanently deleted. A fresh reindex will start from scratch.'
-                : mode === 'comprehensive'
-                  ? 'All large files will be re-scanned without size limits. This may take a long time.'
-                  : 'Only new paste files will be indexed. Already indexed files are skipped.'
-              return (
-                <>
-                <div className="text-sm font-medium mb-3" style={{ color: accent }}>{title}</div>
-                <div className="text-xs text-[#555555] mb-5">{desc}</div>
-                <div className="flex items-center gap-3 justify-center">
-                  <button onClick={() => triggerReindex(mode)}
-                    className="text-sm px-5 py-2 rounded-md transition-all cursor-pointer"
-                    style={{ border: `1px solid ${accent}`, color: accent, backgroundColor: 'transparent' }}>
-                    Yes, start reindex
-                  </button>
-                  <button onClick={() => setConfirmReindex(null)}
-                    className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
-                    Cancel
-                  </button>
-                </div>
-                </>
-              )
-            })()}
-          </div>
-        </div>
-      )}
-
+            </div>
+          )}
+          {settingsTab === 'storage' && (
+            <div className="divide-y divide-line rounded-panel border border-line bg-surface">
       {/* Database section */}
-      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
-        <div className="text-xs text-[#888888] font-medium mb-4 uppercase tracking-wider">
+      <div className="p-4 lg:p-5">
+        <div className="text-label font-medium mb-4 uppercase tracking-[0.08em] text-subtle">
           Database
         </div>
         {dbStats ? (
           <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             <div>
-              <div className="text-xs text-[#555555] mb-1">Database file size</div>
-              <div className="text-sm text-[#e8e8e8]">{fmt(dbStats.db_size_bytes)}</div>
+              <div className="text-xs text-subtle mb-1">Database file size</div>
+              <div className="text-sm text-ink">{fmt(dbStats.db_size_bytes)}</div>
             </div>
             <div>
-              <div className="text-xs text-[#555555] mb-1">Indexed pastes</div>
-              <div className="text-sm text-[#e8e8e8]">{dbStats.paste_count.toLocaleString()}</div>
+              <div className="text-xs text-subtle mb-1">Indexed pastes</div>
+              <div className="text-sm text-ink">{dbStats.paste_count.toLocaleString()}</div>
             </div>
             <div>
-              <div className="text-xs text-[#555555] mb-1">Raw pastes size</div>
-              <div className="text-sm text-[#e8e8e8]">{fmt(dbStats.raw_pastes_size_bytes)}</div>
+              <div className="text-xs text-subtle mb-1">Raw pastes size</div>
+              <div className="text-sm text-ink">{fmt(dbStats.raw_pastes_size_bytes)}</div>
             </div>
             <div>
-              <div className="text-xs text-[#555555] mb-1"
+              <div className="text-xs text-subtle mb-1"
                 title="Regular files directly inside each source folder — the files the indexer will scan.">
                 Indexable files
               </div>
-              <div className="text-sm text-[#e8e8e8]">{dbStats.indexable_files_count.toLocaleString()}</div>
+              <div className="text-sm text-ink">{dbStats.indexable_files_count.toLocaleString()}</div>
               {lastReindex && typeof lastReindex.total === 'number' && (() => {
                 const delta = dbStats.indexable_files_count - lastReindex.total
                 if (delta === 0) return null
                 return (
-                  <div className={`text-[10px] mt-0.5 ${delta > 0 ? 'text-[#ffd700]' : 'text-[#777777]'}`}
+                  <div className={`text-label mt-0.5 ${delta > 0 ? 'text-warning' : 'text-subtle'}`}
                     title="Difference between the live file count and the last index run's scan count.">
                     {delta > 0 ? '+' : ''}{delta.toLocaleString()} since last run
                   </div>
@@ -679,42 +705,42 @@ export default function ConfigTab({ onReindex }: Props) {
               })()}
             </div>
             <div>
-              <div className="text-xs text-[#555555] mb-1"
+              <div className="text-xs text-subtle mb-1"
                 title="All files under raw_pastes, recursively — including nested folders and files outside source folders, which the indexer ignores.">
                 Files on disk (recursive)
               </div>
-              <div className="text-sm text-[#e8e8e8]">{dbStats.raw_files_total.toLocaleString()}</div>
+              <div className="text-sm text-ink">{dbStats.raw_files_total.toLocaleString()}</div>
             </div>
           </div>
           {dbStats.raw_files_total > dbStats.indexable_files_count && (
-            <div className="text-xs text-[#ffd700]/80 mt-3"
+            <div className="text-xs text-warning/80 mt-3"
               title="Files nested in subfolders or placed directly in raw_pastes/ are not indexed. Only files directly inside a source folder are scanned.">
               {(dbStats.raw_files_total - dbStats.indexable_files_count).toLocaleString()} file(s) won't be indexed (nested or outside source folders)
             </div>
           )}
           {(dbStats.data_disk || dbStats.temp_disk) && (
-            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-[#222222] pt-4">
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-line pt-4">
               <DiskMeter label="Data volume" hint="Filesystem behind the database and report archive."
                 disk={dbStats.data_disk} />
               <DiskMeter label="Container temp" hint="Filesystem used for SQLite temporary sort files."
                 disk={dbStats.temp_disk} />
             </div>
           )}
-          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-[#222222] pt-4">
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4 border-t border-line pt-4">
             <div>
-              <div className="text-xs text-[#555555] mb-1"
+              <div className="text-xs text-subtle mb-1"
                 title="Audit rows are kept when a paste is deleted or purged, and labelled historical in Triage Activity.">
                 Triage audit events
               </div>
-              <div className="text-sm text-[#e8e8e8]">
+              <div className="text-sm text-ink">
                 {(dbStats.triage_events_count ?? 0).toLocaleString()}
               </div>
-              <div className="text-[10px] text-[#555555] mt-1">
+              <div className="text-label text-subtle mt-1">
                 Historical events survive paste deletion and purge.
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#555555] mb-1">Audit retention</div>
+              <div className="text-xs text-subtle mb-1">Audit retention</div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
@@ -722,62 +748,66 @@ export default function ConfigTab({ onReindex }: Props) {
                   step={1}
                   value={retentionInput}
                   onChange={e => setRetentionInput(e.target.value)}
-                  className="w-24 bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1 text-xs text-[#e8e8e8] outline-none focus:border-[#00e5ff] transition-colors"
+                  className="w-24 bg-bg border border-line rounded-control px-2 py-1 text-meta text-ink outline-none focus:border-accent transition-colors"
                 />
-                <span className="text-xs text-[#555555]">days</span>
+                <span className="text-xs text-subtle">days</span>
                 <button onClick={handleSaveRetention} disabled={savingRetention}
-                  className="text-[11px] px-2.5 py-1 rounded-md border border-[#00e5ff]/40 text-[#00e5ff] hover:bg-[#00e5ff]/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="text-label px-2.5 py-1 rounded-control border border-info/40 text-info hover:bg-info/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                   {savingRetention ? 'Saving...' : 'Save'}
                 </button>
               </div>
-              <div className="text-[10px] text-[#555555] mt-1">
+              <div className="text-label text-subtle mt-1">
                 0 keeps events forever. Pruning runs after index runs.
               </div>
-              {retentionMsg && <div className="text-[11px] text-[#00ff41] mt-1">{retentionMsg}</div>}
+              {retentionMsg && <div className="text-label text-success mt-1">{retentionMsg}</div>}
             </div>
           </div>
           </>
         ) : (
-          <div className="text-xs text-[#555555]">Loading...</div>
+          <div className="text-xs text-subtle">Loading...</div>
         )}
       </div>
 
+            </div>
+          )}
+          {settingsTab === 'llm' && (
+            <div className="divide-y divide-line rounded-panel border border-line bg-surface">
       {/* OpenRouter API Key section */}
-      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
-        <div className="text-xs text-[#888888] font-medium mb-4 uppercase tracking-wider">
+      <div className="p-4 lg:p-5">
+        <div className="text-label font-medium mb-4 uppercase tracking-[0.08em] text-subtle">
           OpenRouter API Key
         </div>
 
         {editing ? (
           <div className="space-y-3">
             <div>
-              <label className="text-xs text-[#555555] block mb-1">API Key</label>
+              <label className="text-xs text-subtle block mb-1">API Key</label>
               <div className="flex items-center gap-2">
                 <input
                   type={showKey ? 'text' : 'password'}
                   value={editValue}
                   onChange={e => setEditValue(e.target.value)}
                   placeholder="sk-or-v1-..."
-                  className="flex-1 bg-[#0d0d0d] border border-[#222222] rounded-md px-3 py-2 text-xs text-[#e8e8e8] outline-none focus:border-[#00e5ff] transition-colors"
+                  className="flex-1 bg-bg border border-line rounded-control px-3 py-2 text-meta text-ink outline-none focus:border-accent transition-colors"
                 />
                 <button onClick={() => setShowKey(!showKey)}
-                  className="text-[11px] px-2 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#00e5ff] hover:border-[#00e5ff] transition-all cursor-pointer">
+                  className="text-label px-2 py-1.5 rounded-control border border-line text-subtle hover:text-info hover:border-info transition-all cursor-pointer">
                   {showKey ? 'Hide' : 'Show'}
                 </button>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button onClick={handleSave} disabled={saving || !editValue.trim()}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#00e5ff]/40 text-[#00e5ff] hover:bg-[#00e5ff]/10 hover:border-[#00e5ff] transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info hover:bg-info/10 hover:border-info transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                 {saving ? 'Saving...' : 'Save'}
               </button>
               <button onClick={handleCancel}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                 Cancel
               </button>
             </div>
             {saveMsg && (
-              <div className={`text-xs ${saveMsg.includes('success') ? 'text-[#00ff41]' : 'text-[#ff004d]'}`}>
+              <div className={`text-xs ${saveMsg.includes('success') ? 'text-success' : 'text-accent'}`}>
                 {saveMsg}
               </div>
             )}
@@ -785,58 +815,58 @@ export default function ConfigTab({ onReindex }: Props) {
         ) : (
           <div className="space-y-3">
             <div>
-              <span className="text-xs text-[#555555] block mb-1">Current key</span>
+              <span className="text-xs text-subtle block mb-1">Current key</span>
               {keyPreview ? (
-                <span className="text-sm text-[#e8e8e8] font-mono">{keyPreview}</span>
+                <span className="text-sm text-ink font-mono">{keyPreview}</span>
               ) : (
-                <span className="text-sm text-[#555555] italic">Not configured</span>
+                <span className="text-sm text-subtle italic">Not configured</span>
               )}
             </div>
             <div className="flex items-center gap-2">
               <button onClick={handleEdit}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#666666] hover:text-[#00e5ff] hover:border-[#00e5ff] transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-info hover:border-info transition-all cursor-pointer">
                 {keyPreview ? 'Change' : 'Set Key'}
               </button>
               {keyPreview && !confirmRemove && (
                 <button onClick={handleRemove}
-                  className="text-xs px-4 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 hover:border-[#ff004d] transition-all cursor-pointer">
+                  className="text-xs px-4 py-1.5 rounded-control border border-accent/40 text-accent hover:bg-accent/10 hover:border-accent transition-all cursor-pointer">
                   Remove
                 </button>
               )}
               {keyPreview && confirmRemove && (
                 <span className="flex items-center gap-2">
-                  <span className="text-xs text-[#ff004d]">Remove key?</span>
+                  <span className="text-xs text-accent">Remove key?</span>
                   <button onClick={handleRemove}
-                    className="text-xs px-3 py-1 rounded-md bg-[#ff004d]/20 border border-[#ff004d] text-[#ff004d] hover:bg-[#ff004d]/30 transition-all cursor-pointer">
+                    className="text-xs px-3 py-1 rounded-control bg-accent/20 border border-accent text-accent hover:bg-accent/30 transition-all cursor-pointer">
                     Yes
                   </button>
                   <button onClick={() => setConfirmRemove(false)}
-                    className="text-xs px-3 py-1 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                    className="text-xs px-3 py-1 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                     No
                   </button>
                 </span>
               )}
             </div>
             {saveMsg && (
-              <div className="text-xs text-[#00ff41]">{saveMsg}</div>
+              <div className="text-xs text-success">{saveMsg}</div>
             )}
           </div>
         )}
       </div>
 
       {/* LLM usage section */}
-      <div className="bg-[#131313] border border-[#222222] rounded-lg p-5">
+      <div className="p-4 lg:p-5">
         <div className="flex items-center justify-between mb-4 gap-3">
-          <div className="text-xs text-[#888888] font-medium uppercase tracking-wider">
+          <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle">
             LLM usage
           </div>
           <div className="flex items-center gap-1">
             {[7, 30, 90].map(days => (
               <button key={days} onClick={() => setUsageDays(days)}
-                className={`text-[10px] px-2 py-1 rounded border transition-all cursor-pointer ${
+                className={`text-label px-2 py-1 rounded border transition-all cursor-pointer ${
                   usageDays === days
-                    ? 'border-[#00e5ff] text-[#00e5ff]'
-                    : 'border-[#222222] text-[#555555] hover:text-[#888888]'
+                    ? 'border-info text-info'
+                    : 'border-line text-subtle hover:text-muted'
                 }`}>
                 {days}d
               </button>
@@ -854,14 +884,14 @@ export default function ConfigTab({ onReindex }: Props) {
             </div>
 
             {usage.totals.all.unknown_cost_calls > 0 && (
-              <div className="text-[11px] text-[#ffd700]/80"
+              <div className="text-label text-warning/80"
                 title="Costs come only from OpenRouter's usage.cost; they are never estimated.">
                 {usage.totals.all.unknown_cost_calls.toLocaleString()} call(s) did not return a cost.
                 Known totals are lower bounds.
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5 border-t border-[#222222] pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5 border-t border-line pt-4">
               <UsageTable title={`By feature (${usage.window_days}d)`}
                 rows={usage.features}
                 label={name => FEATURE_LABELS[name] || name} />
@@ -870,12 +900,12 @@ export default function ConfigTab({ onReindex }: Props) {
                 label={name => name || 'unknown'} />
             </div>
 
-            <div className="border-t border-[#222222] pt-4">
-              <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">
+            <div className="border-t border-line pt-4">
+              <div className="text-label text-subtle uppercase tracking-[0.08em] mb-2">
                 Monthly budget warning
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-[#555555]">$</span>
+                <span className="text-xs text-subtle">$</span>
                 <input
                   type="number"
                   min={0}
@@ -883,38 +913,38 @@ export default function ConfigTab({ onReindex }: Props) {
                   value={budgetInput}
                   onChange={e => setBudgetInput(e.target.value)}
                   placeholder="No limit"
-                  className="w-28 bg-[#0d0d0d] border border-[#222222] rounded-md px-2 py-1 text-xs text-[#e8e8e8] outline-none focus:border-[#ffd700] transition-colors"
+                  className="w-28 bg-bg border border-line rounded-control px-2 py-1 text-meta text-ink outline-none focus:border-accent transition-colors"
                 />
                 <button onClick={handleSaveBudget} disabled={savingBudget}
-                  className="text-[11px] px-2.5 py-1 rounded-md border border-[#ffd700]/40 text-[#ffd700] hover:bg-[#ffd700]/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="text-label px-2.5 py-1 rounded-control border border-warning/40 text-warning hover:bg-warning/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                   {savingBudget ? 'Saving...' : 'Save'}
                 </button>
-                <span className="text-[11px] text-[#666666]">
+                <span className="text-label text-subtle">
                   Tracked this month: {formatUsd(usage.budget.month_cost_usd)}
                   {usage.budget.monthly_budget_usd
                     ? ` of $${usage.budget.monthly_budget_usd.toFixed(2)} (${usage.budget.percent}%)`
                     : ''}
                 </span>
               </div>
-              {budgetMsg && <div className="text-[11px] text-[#00ff41] mt-1.5">{budgetMsg}</div>}
+              {budgetMsg && <div className="text-label text-success mt-1.5">{budgetMsg}</div>}
               {usage.budget.warn && (
-                <div className="text-[11px] text-[#ffd700] mt-1.5">
+                <div className="text-label text-warning mt-1.5">
                   Monthly tracked spend is at {usage.budget.percent}% of the warning threshold.
                   {usage.budget.month_unknown_cost_calls > 0 && ' Some calls did not report a cost, so spend may be higher.'}
                   {' '}Runs are never blocked.
                 </div>
               )}
-              <div className="text-[10px] text-[#555555] mt-1">
+              <div className="text-label text-subtle mt-1">
                 Warning only. Leave blank to disable.
               </div>
             </div>
 
-            <div className="border-t border-[#222222] pt-4">
-              <div className="text-[11px] text-[#666666] uppercase tracking-wider mb-2">
+            <div className="border-t border-line pt-4">
+              <div className="text-label text-subtle uppercase tracking-[0.08em] mb-2">
                 Recent runs
               </div>
               {usage.runs.length === 0 ? (
-                <div className="text-xs text-[#555555]">No LLM runs in this period.</div>
+                <div className="text-xs text-subtle">No LLM runs in this period.</div>
               ) : (
                 <div className="space-y-1">
                   {usage.runs.slice(0, 10).map(run => {
@@ -922,15 +952,15 @@ export default function ConfigTab({ onReindex }: Props) {
                     return (
                       <div key={`${run.run_id}-${run.feature}`}
                         className="flex items-baseline gap-3 text-xs">
-                        <span className="text-[#555555] whitespace-nowrap">
+                        <span className="text-subtle whitespace-nowrap">
                           {new Date(run.started_at).toLocaleString()}
                         </span>
-                        <span className="text-[#c8c8c8] flex-1 truncate">
+                        <span className="text-ink flex-1 truncate">
                           {FEATURE_LABELS[run.feature] || run.feature}
                         </span>
-                        <span className="text-[#555555] tabular-nums">{run.calls} calls</span>
-                        <span className="text-[#777777] tabular-nums">{formatTokens(run.total_tokens)}</span>
-                        <span className={`tabular-nums ${cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}`} title={cost.title}>
+                        <span className="text-subtle tabular-nums">{run.calls} calls</span>
+                        <span className="text-subtle tabular-nums">{formatTokens(run.total_tokens)}</span>
+                        <span className={`tabular-nums ${cost.partial ? 'text-warning' : 'text-success'}`} title={cost.title}>
                           {cost.text}
                         </span>
                       </div>
@@ -941,9 +971,51 @@ export default function ConfigTab({ onReindex }: Props) {
             </div>
           </div>
         ) : (
-          <div className="text-xs text-[#555555]">Loading...</div>
+          <div className="text-xs text-subtle">Loading...</div>
         )}
+      </div>            </div>
+          )}
+        </div>
       </div>
-    </div>
+
+      {/* Reindex confirmation modal */}
+      {confirmReindex && (
+        <div onClick={() => setConfirmReindex(null)}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-bg/70 p-4">
+          <div ref={reindexModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Reindex confirmation"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-modal border border-line bg-surface p-6 text-center focus:outline-none focus-visible:outline-none">
+            {(() => {
+              const mode = confirmReindex
+              const accent = mode === 'purge' ? '#ff004d' : mode === 'comprehensive' ? '#d9a441' : '#4cc9d9'
+              const title = mode === 'purge' ? 'Purge all data?' : mode === 'comprehensive' ? 'Comprehensive reindex?' : 'Standard reindex?'
+              const desc = mode === 'purge'
+                ? 'All indexed data will be permanently deleted. A fresh reindex will start from scratch.'
+                : mode === 'comprehensive'
+                  ? 'All large files will be re-scanned without size limits. This may take a long time.'
+                  : 'Only new paste files will be indexed. Already indexed files are skipped.'
+              return (
+                <>
+                <div className="text-sm font-medium mb-3" style={{ color: accent }}>{title}</div>
+                <div className="text-xs text-subtle mb-5">{desc}</div>
+                <div className="flex items-center gap-3 justify-center">
+                  <button onClick={() => triggerReindex(mode)}
+                    className="text-sm px-5 py-2 rounded-control transition-all cursor-pointer"
+                    style={{ border: `1px solid ${accent}`, color: accent, backgroundColor: 'transparent' }}>
+                    Yes, start reindex
+                  </button>
+                  <button onClick={() => setConfirmReindex(null)}
+                    className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
+                    Cancel
+                  </button>
+                </div>
+                </>
+              )
+            })()}
+          </div>
+        </div>
+      )}
+
+    </>
   )
 }

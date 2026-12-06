@@ -614,6 +614,38 @@ def _replace_paste_indicators(conn, paste_id, secrets_detail):
         )
 
 
+# Order indexes for filtered paging. `search_pastes()` pages straight from
+# these instead of walking `idx_pastes_first_seen` and reading full rows.
+_ORDER_INDEXES = (
+    ("idx_pastes_content_type_first", "content_type"),
+    ("idx_pastes_source_first", "source"),
+)
+
+
+def ensure_order_indexes() -> list[str]:
+    """Create the order indexes used by content-type and source paging.
+
+    The build scans the whole `pastes` table once, so it must not run on the
+    startup path and should not overlap an index pass. The background thread
+    in `main.py` calls it after the initial index run, and `clear_all_data()`
+    calls it on the empty table left by a purge. Every later call is a no-op.
+
+    Returns the names of the indexes it created.
+    """
+    conn = get_conn()
+    created: list[str] = []
+    for name, column in _ORDER_INDEXES:
+        if _has_index(conn, name):
+            continue
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {name} "
+            f"ON pastes({column}, first_seen DESC)"
+        )
+        conn.commit()
+        created.append(name)
+    return created
+
+
 def upsert_paste(paste_id, filename, source, content, content_type, size,
                  has_passwords, has_secrets, secrets_detail, modified_at, fully_scanned=0, commit=True):
     conn = get_conn()
@@ -2350,6 +2382,9 @@ def clear_all_data():
         pass
     # Re-create the tables and indexes
     init_db()
+    # The table is empty, so this is instant. Keeping the order indexes here
+    # means a purge reindex maintains them instead of waiting for a restart.
+    ensure_order_indexes()
 
 
 def get_indexed_ids():

@@ -24,6 +24,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     backfill_meta_first_seen, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
     backfill_paste_indicators, INDICATOR_MAX_VALUE, \
+    ensure_order_indexes, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
@@ -266,6 +267,18 @@ async def lifespan(app: FastAPI):
                     logger.info(
                         "Indicator backfill complete: %d pastes", indicator_total
                     )
+
+            # One-time order indexes for content-type/source paging. Built
+            # here rather than in init_db so a large table scan never blocks
+            # ASGI startup, and after the index pass/backfills so it does not
+            # compete for the write lock. No-op on every later startup.
+            while get_index_progress().get("running"):
+                time.sleep(2)
+            built = ensure_order_indexes()
+            if built:
+                logger.info(
+                    "Built filter order indexes: %s", ", ".join(built)
+                )
         except Exception:
             logger.exception("Metadata backfill failed (non-fatal)")
 

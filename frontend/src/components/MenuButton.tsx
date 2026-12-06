@@ -49,35 +49,35 @@ export default function MenuButton({
     <div className="relative" ref={ref}>
       <button type="button" onClick={() => setOpen(v => !v)} disabled={disabled}
         aria-haspopup="menu" aria-expanded={open} title={title}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#242424] bg-[#151515] px-2.5 text-xs transition-colors hover:border-[#3a3a3a] hover:bg-[#191919] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-        {icon && <span className="text-[#666666]">{icon}</span>}
-        <span className="text-[10px] uppercase tracking-wider text-[#555555]">{label}</span>
+        className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-body transition-colors hover:border-line-strong hover:bg-raised disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+        {icon && <span className="text-subtle">{icon}</span>}
+        <span className="text-label uppercase tracking-[0.08em] text-subtle">{label}</span>
         {value && (
-          <span className="font-medium" style={accent ? { color: accent } : { color: '#c8c8c8' }}>
+          <span className="font-medium" style={accent ? { color: accent } : { color: 'var(--color-ink)' }}>
             {value}
           </span>
         )}
         {busy && (
-          <span className="inline-block h-3 w-3 rounded-full border-2 border-transparent border-t-[#00e5ff] border-r-[#00e5ff]/60 animate-spin" />
+          <span className="inline-block h-3 w-3 rounded-full border-2 border-transparent border-t-info border-r-info/60 animate-spin" />
         )}
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
-          className={`text-[#555555] transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true">
+          className={`text-subtle transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true">
           <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
 
       {open && (
         <div role="menu"
-          className={`absolute top-full z-20 mt-1.5 w-64 rounded-lg border border-[#2a2a2a] bg-[#161616] p-1 shadow-2xl ${
+          className={`absolute top-full z-20 mt-1.5 w-64 rounded-panel border border-line bg-raised p-1 shadow-lg ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}>
           {items.map(item => {
-            const common = 'flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors'
+            const common = 'flex w-full items-start gap-2 rounded-control px-2.5 py-2 text-left transition-colors'
             const state = item.disabled
               ? 'opacity-40 cursor-not-allowed'
-              : 'hover:bg-[#202020] cursor-pointer'
-            const text = item.active ? 'text-[#e8e8e8]' : 'text-[#a0a0a0]'
+              : 'hover:bg-surface cursor-pointer'
+            const text = item.active ? 'text-ink' : 'text-muted'
             const content = (
               <>
                 <span className="mt-0.5 w-4 shrink-0 text-center">
@@ -90,9 +90,9 @@ export default function MenuButton({
                   )}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className={`block text-xs ${text}`}>{item.label}</span>
+                  <span className={`block text-body ${text}`}>{item.label}</span>
                   {item.description && (
-                    <span className="mt-0.5 block text-[10px] leading-relaxed text-[#555555]">
+                    <span className="mt-0.5 block text-label leading-relaxed text-subtle">
                       {item.description}
                     </span>
                   )}

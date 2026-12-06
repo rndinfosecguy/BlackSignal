@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { fetchTriageActivity, fetchTriageHistory, undoTriageEvent } from '../hooks/usePastes'
 import type { TriageEvent } from '../hooks/usePastes'
+import Button from '../ui/Button'
+import EmptyState from '../ui/EmptyState'
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: 'Manual',
@@ -38,8 +40,8 @@ const FILTER_DESCRIPTIONS: Record<string, string> = Object.fromEntries(
 
 const STATUS: Record<string, { label: string; color: string }> = {
   new: { label: 'New', color: '#8a8a8a' },
-  reviewed: { label: 'Reviewed', color: '#00ff41' },
-  false_positive: { label: 'False positive', color: '#ffd700' },
+  reviewed: { label: 'Reviewed', color: '#3ecf7a' },
+  false_positive: { label: 'False positive', color: '#d9a441' },
   escalated: { label: 'Needs action', color: '#ff004d' },
 }
 
@@ -70,24 +72,23 @@ function EventCard({
   const canExpand = grouped && groupCount > 1 && !nested
 
   return (
-    <div className={`rounded-lg border border-[#222222] bg-[#131313] ${
-      nested ? 'px-3 py-2' : 'px-4 py-3'
+    <div className={`${nested
+      ? 'rounded-control border border-line bg-bg px-3 py-2'
+      : 'px-4 py-3'
     } ${ev.undone ? 'opacity-60' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#666666]">
-          <span className="rounded bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-[#999999]">
-            {SOURCE_LABELS[ev.source] || ev.source}
-          </span>
+        <div className="flex flex-wrap items-center gap-2 text-label text-subtle">
+          <span className="text-muted">{SOURCE_LABELS[ev.source] || ev.source}</span>
           {!nested && (
             ev.historical ? (
-              <span className="max-w-[320px] truncate text-[#c8c8c8]"
+              <span className="max-w-[320px] truncate text-body text-ink"
                 style={{ fontFamily: 'var(--font-mono)' }}
                 title={ev.paste_label || ev.paste_id}>
                 {ev.paste_label || ev.paste_id}
               </span>
             ) : (
               <button onClick={() => onOpenPaste?.(ev.paste_id)}
-                className="max-w-[320px] truncate text-left text-[#c8c8c8] transition-colors hover:text-[#00e5ff] cursor-pointer"
+                className="max-w-[320px] truncate text-left text-body text-ink transition-colors hover:text-info cursor-pointer"
                 style={{ fontFamily: 'var(--font-mono)' }}
                 title={ev.paste_label || ev.paste_id}>
                 {ev.paste_label || ev.paste_id}
@@ -95,50 +96,53 @@ function EventCard({
             )
           )}
           {!nested && ev.historical && (
-            <span className="rounded bg-[#ffd700]/10 px-1.5 py-0.5 text-[10px] text-[#ffd700]"
+            <span className="text-warning"
               title="This event predates the current paste row or index generation. It is kept as historical audit data.">
               historical
             </span>
           )}
           {canExpand && (
-            <span className="rounded bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-[#888888]">
+            <span className="text-subtle">
               {groupCount} {filtered ? 'matching changes' : 'changes'}
             </span>
           )}
           <span>{new Date(ev.created_at).toLocaleString()}</span>
           {ev.actor && <span>· {ev.actor}</span>}
-          {ev.undone && (
-            <span className="rounded bg-[#ff004d]/10 px-1.5 py-0.5 text-[10px] text-[#ff004d]/80">undone</span>
-          )}
+          {ev.undone && <span className="text-subtle">undone</span>}
         </div>
         <div className="flex items-center gap-2">
           {canExpand && (
-            <button onClick={() => onToggleHistory?.(ev.paste_id)}
-              className="rounded-md border border-[#222222] px-2.5 py-1 text-[10px] text-[#888888] transition-all hover:border-[#00e5ff] hover:text-[#00e5ff] cursor-pointer">
+            <Button variant="ghost" size="sm" onClick={() => onToggleHistory?.(ev.paste_id)}>
               {expanded ? 'Hide history' : 'History'}
-            </button>
+            </Button>
           )}
           {ev.undoable && !hideUndo && (
-            <button onClick={() => onUndo(ev.id, ev.paste_id)} disabled={undoBusy === ev.id}
-              className="rounded-md border border-[#ff004d]/30 px-2.5 py-1 text-[10px] text-[#ff004d]/90 transition-all hover:bg-[#ff004d]/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+            <Button variant="danger" size="sm" onClick={() => onUndo(ev.id, ev.paste_id)}
+              disabled={undoBusy === ev.id}>
               {undoBusy === ev.id ? 'Undoing...' : 'Undo'}
-            </button>
+            </Button>
           )}
         </div>
       </div>
-      <div className={`${nested ? 'mt-1' : 'mt-1.5'} flex flex-wrap items-center gap-1.5 text-xs`}>
-        <span style={{ color: oldOpt.color }}>{oldOpt.label}</span>
-        <span className="text-[#3a3a3a]">→</span>
-        <span style={{ color: newOpt.color }}>{newOpt.label}</span>
+      <div className={`${nested ? 'mt-1' : 'mt-1.5'} flex flex-wrap items-center gap-1.5 text-meta`}>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: oldOpt.color }} />
+          <span className="text-muted">{oldOpt.label}</span>
+        </span>
+        <span className="text-subtle">→</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: newOpt.color }} />
+          <span className="text-ink">{newOpt.label}</span>
+        </span>
         {ev.new_note && ev.new_note !== ev.old_note && (
-          <span className="truncate text-[#777777]" title={ev.new_note}>· {ev.new_note}</span>
+          <span className="truncate text-subtle" title={ev.new_note}>· {ev.new_note}</span>
         )}
         {ev.source === 'auto_identical' && ev.new_source && (
-          <span className="text-[#555555]">· auto from {ev.new_source}</span>
+          <span className="text-subtle">· auto from {ev.new_source}</span>
         )}
       </div>
       {ev.content_changed && (
-        <div className="mt-1 text-[10px] text-[#ffd700]/80">Content changed since this decision.</div>
+        <div className="mt-1 text-label text-warning">Content changed since this decision.</div>
       )}
     </div>
   )
@@ -236,22 +240,22 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-[#888888]">
+        <div className="text-meta text-subtle">
           {loading
             ? 'Loading activity...'
             : `${events.length.toLocaleString()} ${grouped ? 'paste' : 'event'}${events.length === 1 ? '' : 's'} with triage activity ${windowDays === 0 ? 'of all time' : `in the last ${windowDays} days`}`}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-[#222222] p-0.5">
+          <div className="flex rounded-control border border-line p-0.5">
             <button onClick={() => setGrouped(true)}
-              className={`rounded px-2 py-1 text-[10px] transition-all cursor-pointer ${
-                grouped ? 'bg-[#ff004d]/15 text-[#ff004d]' : 'text-[#555555] hover:text-[#888888]'
+              className={`rounded px-2 py-1 text-label transition-all cursor-pointer ${
+                grouped ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
               }`}>
               One row per paste
             </button>
             <button onClick={() => setGrouped(false)}
-              className={`rounded px-2 py-1 text-[10px] transition-all cursor-pointer ${
-                !grouped ? 'bg-[#ff004d]/15 text-[#ff004d]' : 'text-[#555555] hover:text-[#888888]'
+              className={`rounded px-2 py-1 text-label transition-all cursor-pointer ${
+                !grouped ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
               }`}>
               Every event
             </button>
@@ -260,7 +264,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             value={windowDays}
             onChange={e => setWindowDays(Number(e.target.value))}
             style={{ colorScheme: 'dark' }}
-            className="rounded-md border border-[#222222] bg-[#0d0d0d] px-2 py-1 text-xs text-[#888888] outline-none focus:border-[#ff004d]"
+            className="h-8 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none"
           >
             <option value={7}>Last 7 days</option>
             <option value={30}>Last 30 days</option>
@@ -272,7 +276,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             value={source}
             onChange={e => setSource(e.target.value)}
             style={{ colorScheme: 'dark' }}
-            className="rounded-md border border-[#222222] bg-[#0d0d0d] px-2 py-1 text-xs text-[#888888] outline-none focus:border-[#ff004d]"
+            className="h-8 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none"
           >
             <option value="">All sources</option>
             {FILTER_GROUPS.map(group => (
@@ -283,31 +287,29 @@ export default function TriageActivity({ onOpenPaste }: Props) {
               </optgroup>
             ))}
           </select>
-          <button onClick={() => load()}
-            className="rounded-md border border-[#222222] px-3 py-1.5 text-xs text-[#666666] transition-all hover:text-[#ff004d] hover:border-[#ff004d] cursor-pointer">
-            Refresh
-          </button>
+          <Button variant="ghost" size="sm" onClick={() => load()}>Refresh</Button>
         </div>
       </div>
 
-      <div className="text-[10px] text-[#666666]">
+      <div className="text-label text-subtle">
         {source
           ? FILTER_DESCRIPTIONS[source] || source
           : 'Every triage change, including automatic and LLM events.'}
       </div>
 
-      {msg && <div className="text-[11px] text-[#888888]">{msg}</div>}
+      {msg && <div className="text-label text-muted">{msg}</div>}
 
       {loading ? (
-        <div className="flex h-32 items-center justify-center text-[#555555]">Loading...</div>
+        <div className="flex h-32 items-center justify-center text-subtle">Loading...</div>
       ) : error ? (
-        <div className="flex h-32 items-center justify-center text-sm text-[#ff004d]">{error}</div>
+        <div className="flex h-32 items-center justify-center text-meta text-accent">{error}</div>
       ) : events.length === 0 ? (
-        <div className="flex h-32 items-center justify-center text-sm text-[#555555]">
-          No triage activity yet
-        </div>
+        <EmptyState
+          title="No triage activity yet"
+          description="Manual decisions and automatic triage events will appear here."
+        />
       ) : (
-        <div className="space-y-1.5">
+        <div className="divide-y divide-line rounded-panel border border-line bg-surface">
           {events.map(ev => {
             const groupCount = ev.event_count ?? 1
             const isExpanded = grouped && expanded === ev.paste_id
@@ -325,9 +327,9 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                   onOpenPaste={onOpenPaste}
                 />
                 {isExpanded && (
-                  <div className="ml-2 mt-1 space-y-1 border-l border-[#222222] pl-3">
+                  <div className="ml-2 mt-2 space-y-1 border-l border-line pb-3 pl-3">
                     {historyLoading === ev.paste_id ? (
-                      <div className="py-1 text-[10px] text-[#555555]">Loading history...</div>
+                      <div className="py-1 text-label text-subtle">Loading history...</div>
                     ) : (historyById[ev.paste_id] || []).map(h => (
                       <EventCard
                         key={h.id}

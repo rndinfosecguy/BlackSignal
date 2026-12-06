@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { login } from '../lib/auth'
+import Button from '../ui/Button'
 
 interface Props {
   onLogin: (username: string) => void
@@ -27,30 +28,30 @@ export default function LoginScreen({ onLogin }: Props) {
   }
 
   return (
-    <div className="min-h-screen bg-[#0d0d0d] flex flex-col items-center justify-center px-6">
-      <img src="/bs_logo.png" alt="BlackSignal" className="h-24 mb-10" />
+    <div className="min-h-screen bg-bg flex flex-col items-center justify-center px-6">
+      <img src="/bs_logo.png" alt="BlackSignal" className="h-20 mb-8" />
 
       <form onSubmit={submit}
-        className="w-full max-w-sm bg-[#131313] border border-[#222222] rounded-xl p-6 space-y-4">
+        className="w-full max-w-sm rounded-panel border border-line bg-surface p-6 space-y-4">
         <div>
-          <div className="text-sm text-[#e8e8e8] font-medium">Sign in</div>
-          <div className="text-xs text-[#555555] mt-0.5">BlackSignal &middot; Paste Intelligence System</div>
+          <div className="text-heading font-semibold text-ink">Sign in</div>
+          <div className="text-meta text-subtle mt-0.5">BlackSignal &middot; Paste Intelligence System</div>
         </div>
 
         <div>
-          <label htmlFor="username" className="text-xs text-[#555555] block mb-1">Username</label>
+          <label htmlFor="username" className="mb-1 block text-meta text-muted">Username</label>
           <input
             id="username"
             autoFocus
             autoComplete="username"
             value={username}
             onChange={e => setUsername(e.target.value)}
-            className="w-full bg-[#0d0d0d] border border-[#222222] rounded-md px-3 py-2 text-sm text-[#e8e8e8] outline-none focus:border-[#ff004d] transition-colors"
+            className="h-8 w-full rounded-control border border-line bg-bg px-3 text-body text-ink outline-none transition-colors focus:border-accent focus-visible:outline-none"
           />
         </div>
 
         <div>
-          <label htmlFor="password" className="text-xs text-[#555555] block mb-1">Password</label>
+          <label htmlFor="password" className="mb-1 block text-meta text-muted">Password</label>
           <div className="relative">
             <input
               id="password"
@@ -58,21 +59,21 @@ export default function LoginScreen({ onLogin }: Props) {
               autoComplete="current-password"
               value={password}
               onChange={e => setPassword(e.target.value)}
-              className="w-full bg-[#0d0d0d] border border-[#222222] rounded-md px-3 py-2 pr-14 text-sm text-[#e8e8e8] outline-none focus:border-[#ff004d] transition-colors"
+              className="h-8 w-full rounded-control border border-line bg-bg px-3 pr-14 text-body text-ink outline-none transition-colors focus:border-accent focus-visible:outline-none"
             />
             <button type="button" onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[#555555] hover:text-[#ff004d] transition-colors cursor-pointer">
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-meta text-muted transition-colors hover:text-ink cursor-pointer">
               {showPassword ? 'Hide' : 'Show'}
             </button>
           </div>
         </div>
 
-        {error && <div className="text-xs text-[#ff004d]">{error}</div>}
+        {error && <div role="alert" className="text-meta text-accent">{error}</div>}
 
-        <button type="submit" disabled={busy || !username.trim() || !password}
-          className="w-full text-sm px-4 py-2 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 hover:border-[#ff004d] transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+        <Button type="submit" variant="primary" className="w-full"
+          disabled={busy || !username.trim() || !password}>
           {busy ? 'Signing in...' : 'Sign in'}
-        </button>
+        </Button>
       </form>
     </div>
   )

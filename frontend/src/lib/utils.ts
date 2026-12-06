@@ -17,14 +17,14 @@ export function renderMarkdown(text: string): string {
   })
 
   // Inline code (`...`)
-  html = html.replace(/`([^`]+)`/g, '<code style="font-family:var(--font-mono);font-size:12px;background:#1a1a1a;padding:1px 5px;border-radius:3px;color:#ffd700;">$1</code>')
+  html = html.replace(/`([^`]+)`/g, '<code style="font-family:var(--font-mono);font-size:12px;background:#1a1a1a;padding:1px 5px;border-radius:3px;color:#d9a441;">$1</code>')
 
   // Bold **...**
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong style="color:#e8e8e8;">$1</strong>')
 
   // Headings (## then #)
-  html = html.replace(/^## (.+)$/gm, '<h3 style="color:#00e5ff;font-size:14px;font-weight:600;margin:16px 0 8px 0;border-bottom:1px solid #222;padding-bottom:4px;">$1</h3>')
-  html = html.replace(/^# (.+)$/gm, '<h2 style="color:#00e5ff;font-size:16px;font-weight:600;margin:20px 0 10px 0;border-bottom:1px solid #222;padding-bottom:6px;">$1</h2>')
+  html = html.replace(/^## (.+)$/gm, '<h3 style="color:#4cc9d9;font-size:14px;font-weight:600;margin:16px 0 8px 0;border-bottom:1px solid #222;padding-bottom:4px;">$1</h3>')
+  html = html.replace(/^# (.+)$/gm, '<h2 style="color:#4cc9d9;font-size:16px;font-weight:600;margin:20px 0 10px 0;border-bottom:1px solid #222;padding-bottom:6px;">$1</h2>')
 
   // Bullet lists (- item)
   html = html.replace(/^- (.+)$/gm, '<li style="color:#aaa;margin:2px 0 2px 16px;list-style:disc;">$1</li>')
@@ -78,7 +78,7 @@ export function renderMarkdown(text: string): string {
         if (tableLines.length > 1 && isSeparator(tableLines[1])) bodyStart = 2
       }
       const th = headerCells.map(c =>
-        `<th style="text-align:left;padding:6px 10px;border-bottom:1px solid #333;color:#00e5ff;font-weight:600;white-space:nowrap;">${c}</th>`
+        `<th style="text-align:left;padding:6px 10px;border-bottom:1px solid #333;color:#4cc9d9;font-weight:600;white-space:nowrap;">${c}</th>`
       ).join('')
       const bodyRows = tableLines.slice(bodyStart).map(row => {
         const cells = splitRow(row).map(c =>
@@ -191,12 +191,22 @@ export function formatTokens(tokens: number): string {
   return value.toLocaleString()
 }
 
+const SOURCE_PALETTE = [
+  '#6f9e8f',
+  '#7f92b8',
+  '#b08a6a',
+  '#9b7fa8',
+  '#b06c7c',
+  '#6f9aa8',
+  '#a39a6a',
+  '#8a8f98',
+]
+
 export function sourceColor(source: string): string {
   let hash = 0
   for (let i = 0; i < source.length; i++)
     hash = source.charCodeAt(i) + ((hash << 5) - hash)
-  const hue = Math.abs(hash) % 360
-  return `hsl(${hue}, 80%, 55%)`
+  return SOURCE_PALETTE[Math.abs(hash) % SOURCE_PALETTE.length]
 }
 
 export function formatSize(bytes: number): string {

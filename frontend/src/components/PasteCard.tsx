@@ -19,9 +19,9 @@ const SOURCE_NAMES: Record<string, string> = {
 }
 
 const TRIAGE_BADGES: Record<string, { label: string; color: string }> = {
-  reviewed:       { label: 'Reviewed', color: '#00ff41' },
-  false_positive: { label: 'False positive', color: '#ffd700' },
-  escalated:      { label: 'Needs action', color: '#ff004d' },
+  reviewed:       { label: 'Reviewed', color: '#3ecf7a' },
+  false_positive: { label: 'False positive', color: '#d9a441' },
+  escalated:      { label: 'Needs action', color: '#ff3b5c' },
 }
 
 export default memo(function PasteCard(props: Props) {
@@ -31,8 +31,8 @@ export default memo(function PasteCard(props: Props) {
   const suggestion = triage_suggestion ? {
     label: triage_suggestion === 'false_positive' ? 'FP'
       : triage_suggestion === 'escalated' ? 'Action' : 'Reviewed',
-    color: triage_suggestion === 'false_positive' ? '#ffd700'
-      : triage_suggestion === 'escalated' ? '#ff004d' : '#00ff41',
+    color: triage_suggestion === 'false_positive' ? '#d9a441'
+      : triage_suggestion === 'escalated' ? '#ff3b5c' : '#3ecf7a',
     pct: Math.round((triage_suggestion_confidence ?? 0) * 100),
   } : null
 
@@ -42,57 +42,66 @@ export default memo(function PasteCard(props: Props) {
   return (
     <div
       onClick={() => onClick(id)}
-      className="bg-[#131313] border border-[#222222] rounded-lg p-4 cursor-pointer hover:border-[#333333] hover:bg-[#181818] transition-all duration-200 min-w-0 overflow-hidden"
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onClick(id)
+        }
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label={`Open ${filename}`}
+      className="bg-surface border border-line rounded-panel p-4 cursor-pointer hover:border-line-strong hover:bg-raised focus-visible:bg-raised transition-colors min-w-0 overflow-hidden"
     >
       <div className="flex items-center justify-between mb-2 gap-2 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span style={{ backgroundColor: sourceColor(source) }} className="w-2 h-2 rounded-full shrink-0" />
           <div className="min-w-0">
-            <div className="text-sm font-medium text-[#e8e8e8]">{SOURCE_NAMES[source] || source}</div>
-            <div className="text-[11px] text-[#666666] mt-0.5 truncate" style={{ fontFamily: 'var(--font-mono)' }}>{filename}</div>
+            <div className="text-body font-medium text-ink">{SOURCE_NAMES[source] || source}</div>
+            <div className="text-label text-subtle mt-0.5 truncate" style={{ fontFamily: 'var(--font-mono)' }}>{filename}</div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {badge && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap"
+            <span className="text-label px-1.5 py-0.5 rounded border whitespace-nowrap"
               style={{ color: badge.color, borderColor: `${badge.color}55`, backgroundColor: `${badge.color}14` }}>
               {badge.label}
             </span>
           )}
           {triage_auto ? (
-            <span className="text-[10px] text-[#00e5ff]" title="Auto-applied from identical paste">auto</span>
+            <span className="text-label text-info" title="Auto-applied from identical paste">auto</span>
           ) : null}
           {duplicate_count && duplicate_count > 0 ? (
-            <span className="text-[10px] text-[#666666]" title={`${duplicate_count + 1}${duplicate_count >= 100 ? '+' : ''} pastes with identical content`}>
+            <span className="text-label text-subtle" title={`${duplicate_count + 1}${duplicate_count >= 100 ? '+' : ''} pastes with identical content`}>
               &times;{duplicate_count + 1}{duplicate_count >= 100 ? '+' : ''}
             </span>
           ) : null}
           {triage_note && triage_note.length > 0 && (
-            <span className="text-[11px] text-[#666666]" title={triage_note}>&#9998;</span>
+            <span className="text-label text-subtle" title={triage_note}>&#9998;</span>
           )}
-          <span className="text-xs text-[#555555]">{formatSize(size)}</span>
+          <span className="text-meta text-subtle">{formatSize(size)}</span>
         </div>
       </div>
 
-      <div className="text-[13px] text-[#555555] line-clamp-2 break-words leading-relaxed mb-0" style={{ fontFamily: 'var(--font-mono)' }}>
+      <div className="text-body text-muted line-clamp-2 break-words leading-relaxed mb-0" style={{ fontFamily: 'var(--font-mono)' }}>
         {snippet}
       </div>
 
       <div className="mt-2 flex items-end justify-between gap-2 min-w-0">
         <div className="flex flex-wrap gap-1 min-w-0">
           {suggestion && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap"
+            <span className="text-label px-1.5 py-0.5 rounded border whitespace-nowrap"
               style={{ color: suggestion.color, borderColor: `${suggestion.color}55`, backgroundColor: `${suggestion.color}14` }}
               title={`LLM suggests ${suggestion.label === 'FP' ? 'false positive' : suggestion.label.toLowerCase()} (${suggestion.pct}%)${triage_suggestion_reason ? ` - ${triage_suggestion_reason}` : ''}`}>
               LLM {suggestion.label} {suggestion.pct}%
             </span>
           )}
           {secretTypes.map(t => (
-            <span key={t} className="text-[10px] px-1.5 py-0.5 rounded bg-[#ff004d]/5 text-[#ff004d]/70 break-all">{t}</span>
+            <span key={t} className="text-label px-1.5 py-0.5 rounded bg-critical/5 text-critical/80 break-all">{t}</span>
           ))}
         </div>
         {indexedDate && (
-          <span className="text-[10px] text-[#444444] shrink-0">Indexed: {indexedDate}</span>
+          <span className="text-label text-subtle shrink-0">Indexed: {indexedDate}</span>
         )}
       </div>
     </div>

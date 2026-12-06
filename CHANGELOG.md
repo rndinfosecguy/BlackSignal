@@ -6,6 +6,61 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.28.0] - 2026-12-06
+
+### Added
+- New interface foundation with semantic color tokens, a compact type scale and
+  shared button, input, panel, badge and empty-state primitives. The logo, dark
+  theme and existing workflows are unchanged.
+- Dashboard restructured into a KPI strip and four panels: Triage status,
+  Coverage, Detection profile and Triage outcomes. Global totals now live on the
+  dashboard instead of the app header.
+- Pastes workspace gains a filter drawer with apply semantics, a result count, a
+  persisted Cards/List toggle and a compact list row. The search field has a
+  clear action and focuses with `/`.
+- Paste detail uses a two-column layout at 1280px and wider. Triage sits above
+  findings, and related copies and detected secrets show three items with
+  **Show all** / **Show fewer**.
+- Settings uses a left sub-nav, horizontal on mobile, with Maintenance, Storage
+  and LLM sections inside one panel.
+- Reports is a table archive with a document-style viewer. Activity is a divided
+  feed with grouped rows and clearer source and time filters.
+- Consistent empty states for Pastes, Reports and Activity.
+
+### Changed
+- Activity, Reports, Settings and Login use the same surfaces, labels and
+  controls as the rest of the app.
+- Page titles above each tab were removed. The version moved to the footer.
+- Filtering keeps the current results visible instead of showing a full-screen
+  loading overlay.
+
+### Performance
+- Source, content-type and secret-type facets use request-ID guards, so a slow
+  response can no longer overwrite newer counts after rapid filter changes.
+- Pending search timers are cleared when leaving the Pastes tab.
+- The source and content-type order indexes are built once in the background
+  after the initial index run, and on the empty table after a purge. Content
+  type and source filters page from the index instead of walking `first_seen`
+  and reading full paste rows. Startup is not blocked, and later starts skip
+  the build.
+
+### Accessibility
+- Added a shared focus trap for the filter drawer, report viewer, reindex
+  confirmation and paste detail.
+- Cards and the reindex options are keyboard operable. Pagination has labels and
+  current-page state, and triage save messages announce through a live region.
+- Focus indicators apply consistently and animation respects reduced motion.
+
+### Removed
+- The hide-content toggle. Paste content is always visible.
+- The dashboard Review queue action and the top-bar index indicator.
+- The full-screen loading overlay.
+
+### API
+- No contract changes. `/api/version` reports `1.28.0`.
+
+---
+
 ## [1.27.0] - 2026-12-06
 
 ### Added

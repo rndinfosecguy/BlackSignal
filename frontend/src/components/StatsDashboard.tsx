@@ -14,25 +14,25 @@ export default function StatsDashboard({ stats }: Props) {
       label: 'Total pastes',
       value: fmt(stats.total),
       total: stats.total_all !== undefined ? fmt(stats.total_all) : null,
-      accent: 'text-[#00ff41]',
+      accent: 'text-ink',
     },
     {
       label: 'Affected',
       value: fmt(stats.with_secrets),
       total: stats.with_secrets_all !== undefined ? fmt(stats.with_secrets_all) : null,
-      accent: 'text-[#ff004d]',
+      accent: 'text-critical',
     },
     {
       label: 'Email:password',
       value: fmt(stats.with_passwords),
       total: stats.with_passwords_all !== undefined ? fmt(stats.with_passwords_all) : null,
-      accent: 'text-[#ff004d]',
+      accent: 'text-critical',
     },
     {
       label: 'Sources',
       value: fmt(stats.sources),
       total: stats.sources_all !== undefined ? fmt(stats.sources_all) : null,
-      accent: 'text-[#00e5ff]',
+      accent: 'text-info',
     },
   ]
 
@@ -40,16 +40,16 @@ export default function StatsDashboard({ stats }: Props) {
 
   return (
     <div className="flex-1">
-      <div className="grid grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
       {cards.map(card => (
-        <div key={card.label} className="text-center border-b border-[#222222] pb-2">
-          <div className={`text-xl font-semibold ${card.accent}`}>
+        <div key={card.label} className="text-center border-b border-line pb-2">
+          <div className={`text-metric font-semibold tabular-nums ${card.accent}`}>
             {card.value}
             {isFiltered && card.total !== null && (
-              <span className="text-[#555555] text-sm font-normal"> / {card.total}</span>
+              <span className="text-subtle text-meta font-normal"> / {card.total}</span>
             )}
           </div>
-          <div className="text-[11px] text-[#666666] mt-1">{card.label}</div>
+          <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle mt-1">{card.label}</div>
         </div>
       ))}
     </div>

@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
+import IconButton from '../ui/IconButton'
 
 interface Props {
   /** Active search term from the parent (persists across tab switches). */
@@ -25,6 +26,27 @@ export default function SearchBar({ value, onSearch, loading }: Props) {
     }
   }, [value, text])
 
+  // Do not let a pending debounce run after leaving the Pastes tab.
+  useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      const target = e.target as HTMLElement | null
+      if (target && (
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable
+      )) return
+      e.preventDefault()
+      inputRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   const handleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const v = e.target.value
     setText(v)
@@ -39,9 +61,16 @@ export default function SearchBar({ value, onSearch, loading }: Props) {
     }
   }, [onSearch, text])
 
+  const handleClear = () => {
+    clearTimeout(timerRef.current)
+    setText('')
+    onSearch('')
+    inputRef.current?.focus()
+  }
+
   return (
     <div className="relative">
-      <div className="flex items-center border border-[#222222] bg-[#131313] rounded-lg px-4 py-2.5 focus-within:border-[#ff004d] focus-within:shadow-[0_0_12px_rgba(255,0,77,0.1)] transition-all duration-200">
+      <div className="flex items-center rounded-control border border-line bg-surface px-4 py-2.5 transition-colors focus-within:border-accent">
         <input
           ref={inputRef}
           type="search"
@@ -49,17 +78,24 @@ export default function SearchBar({ value, onSearch, loading }: Props) {
           onChange={handleChange}
           onKeyDown={handleKeyDown}
           placeholder="Search pastes..."
-          className="flex-1 bg-transparent border-none outline-none text-[#e8e8e8] text-sm placeholder:text-[#444444]"
+          aria-label="Search pastes"
+          className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-ink text-body-lg placeholder:text-subtle"
         />
         {loading && (
-          <span className="text-[#555555] text-xs ml-2">searching...</span>
+          <span className="text-subtle text-meta ml-2">searching...</span>
         )}
-        <button
-          onClick={() => { clearTimeout(timerRef.current); onSearch(text) }}
-          className="text-xs px-3 py-1 rounded-md border border-[#222222] text-[#666666] hover:text-[#ff004d] hover:border-[#ff004d] transition-all ml-2"
-        >
-          Search
-        </button>
+        {text ? (
+          <IconButton label="Clear search" onClick={handleClear} className="ml-2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </IconButton>
+        ) : (
+          <kbd className="ml-2 hidden rounded-control border border-line bg-raised px-1.5 py-0.5 text-label text-subtle sm:inline">
+            /
+          </kbd>
+        )}
       </div>
     </div>
   )

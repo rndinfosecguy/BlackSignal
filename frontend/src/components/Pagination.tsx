@@ -15,24 +15,24 @@ export default function Pagination({ page, totalPages, total, onChange }: Props)
 
   return (
     <div className="flex items-center justify-between mt-4">
-      <div className="text-xs text-[#666666]">{total.toLocaleString()} results &middot; Page {page} of {totalPages}</div>
+      <div className="text-meta text-subtle tabular-nums">{total.toLocaleString()} results &middot; Page {page} of {totalPages}</div>
       <div className="flex items-center gap-1.5">
-        <button onClick={() => onChange(page - 1)} disabled={page <= 1}
-          className="text-sm px-2 py-1 rounded-md border border-[#222222] text-[#666666] hover:text-[#00e5ff] hover:border-[#00e5ff] transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+        <button onClick={() => onChange(page - 1)} disabled={page <= 1} aria-label="Previous page"
+          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
           &larr;
         </button>
         {pages.map((p, i) =>
           typeof p === 'number' ? (
-            <button key={i} onClick={() => onChange(p)}
-              className={`text-sm px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-                p === page ? 'text-[#ff004d] border border-[#ff004d] bg-[#ff004d]/5' : 'text-[#666666] hover:text-[#888888]'
+            <button key={i} onClick={() => onChange(p)} aria-label={`Page ${p}`} aria-current={p === page ? 'page' : undefined}
+              className={`text-body px-2.5 py-1 rounded-control transition-colors cursor-pointer ${
+                p === page ? 'text-accent border border-accent bg-accent/5' : 'text-muted hover:text-ink'
               }`}>
               {p}
             </button>
-          ) : <span key={i} className="text-[#444444] text-xs">&hellip;</span>
+          ) : <span key={i} className="text-subtle text-meta">&hellip;</span>
         )}
-        <button onClick={() => onChange(page + 1)} disabled={page >= totalPages}
-          className="text-sm px-2 py-1 rounded-md border border-[#222222] text-[#666666] hover:text-[#00e5ff] hover:border-[#00e5ff] transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+        <button onClick={() => onChange(page + 1)} disabled={page >= totalPages} aria-label="Next page"
+          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
           &rarr;
         </button>
       </div>

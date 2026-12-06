@@ -6,23 +6,26 @@ import { lockScroll } from './lib/scrollLock'
 import SearchBar from './components/SearchBar'
 import FilterChips from './components/FilterChips'
 import PasteCard from './components/PasteCard'
+import PasteRow from './components/PasteRow'
 import PasteDetail from './components/PasteDetail'
-import StatsDashboard from './components/StatsDashboard'
+import Dashboard from './components/Dashboard'
 import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
 import TriageActivity from './components/TriageActivity'
-import TriageInsights from './components/TriageInsights'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
+import AppHeader from './components/AppHeader'
+import Button from './ui/Button'
+import EmptyState from './ui/EmptyState'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
 
 const AUTO_CATEGORIES = [
-  { id: 'false_positive', label: 'False positive', color: '#ffd700' },
-  { id: 'reviewed', label: 'Reviewed', color: '#00ff41' },
+  { id: 'false_positive', label: 'False positive', color: '#d9a441' },
+  { id: 'reviewed', label: 'Reviewed', color: '#3ecf7a' },
   { id: 'escalated', label: 'Needs action', color: '#ff004d' },
 ]
 
@@ -89,8 +92,8 @@ export default function App() {
 
   if (authState === 'checking') {
     return (
-      <div className="min-h-screen bg-[#0d0d0d] flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-transparent border-t-[#ff004d] border-r-[#ff004d]/60 animate-spin" />
+      <div className="min-h-screen bg-bg flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-transparent border-t-accent border-r-accent/60 animate-spin" />
       </div>
     )
   }
@@ -140,6 +143,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [activeTriageStatuses, setActiveTriageStatuses] = useState<string[]>([])
   const [staleOnly, setStaleOnly] = useState(false)
   const [sortBy, setSortBy] = useState('')
+  const [viewMode, setViewMode] = useState<'cards' | 'list'>(() => {
+    try {
+      return localStorage.getItem('bs-paste-view') === 'list' ? 'list' : 'cards'
+    } catch {
+      return 'cards'
+    }
+  })
   const [hasSecrets, setHasSecrets] = useState(false)
   const [groupBy, setGroupBy] = useState('')
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -149,7 +159,6 @@ function MainApp({ username, onLogout }: MainAppProps) {
   // Computed filter state flags (used before the dashboard section)
   const [currentTab, setCurrentTab] = useState('dashboard')
   const [reindexToast, setReindexToast] = useState<string | null>(null)
-  const [showLoadingOverlay, setShowLoadingOverlay] = useState(false)
   const [llmReportRunning, setLlmReportRunning] = useState(false)
   const [llmReportProgress, setLlmReportProgress] = useState<{ current: number; total: number; phase?: string; usage?: LlmUsageTotals | null } | null>(null)
   const [llmReportResult, setLlmReportResult] = useState<string | null>(null)
@@ -225,23 +234,6 @@ function MainApp({ username, onLogout }: MainAppProps) {
       void fetchDashboardData()
     }
   }, [currentTab, indexStatus.running, fetchDashboardData])
-
-  // Show loading overlay when filters take > 1 second
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    if (loading) {
-      timer = setTimeout(() => setShowLoadingOverlay(true), 1000)
-    } else {
-      setShowLoadingOverlay(false)
-    }
-    return () => { if (timer) clearTimeout(timer) }
-  }, [loading])
-
-  // Prevent background scrolling while an overlay/modal is open.
-  useEffect(() => {
-    if (!showLoadingOverlay) return
-    return lockScroll()
-  }, [showLoadingOverlay])
 
   useEffect(() => {
     if (!showLlmReport) return
@@ -393,6 +385,15 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setSortBy(next)
     applyAll({ sort: next })
   }, [applyAll])
+
+  const handleViewMode = (mode: 'cards' | 'list') => {
+    setViewMode(mode)
+    try {
+      localStorage.setItem('bs-paste-view', mode)
+    } catch {
+      /* storage may be unavailable */
+    }
+  }
 
   const activeNeedsTriage = activeTriageStatuses.length === 1 && activeTriageStatuses[0] === 'new'
 
@@ -730,31 +731,64 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const dashSources = dashboardSources ?? []
   const dashTypes = dashboardTypes ?? []
   const dashSecretTypes = dashboardSecretTypes ?? []
-  const totalDetections = dashSecretTypes.reduce((sum: number, st: any) => sum + (st.count || 0), 0)
-  const personalTypes = ['personal_email','ssn','btc_address','eth_address','passport','name_dob']
-  const personalSecretCount = dashSecretTypes
-    .filter((st: any) => personalTypes.includes(st.type))
-    .reduce((sum: number, st: any) => sum + (st.count || 0), 0)
-  const technicalSecretCount = dashSecretTypes
-    .filter((st: any) => !personalTypes.includes(st.type))
-    .reduce((sum: number, st: any) => sum + (st.count || 0), 0)
-  const personalSecretTypes = dashSecretTypes.filter((st: any) => personalTypes.includes(st.type))
-  const technicalSecretTypes = dashSecretTypes.filter((st: any) => !personalTypes.includes(st.type))
-  const topTechnicalType = technicalSecretTypes
-    .filter(st => st.count > 0)
-    .sort((a: any, b: any) => b.count - a.count)[0]
-  const topPersonalType = personalSecretTypes
-    .filter(st => st.count > 0)
-    .sort((a: any, b: any) => b.count - a.count)[0]
+
+  const handleTabChange = (tab: string) => {
+    if (tab === 'pastes') {
+      fetchStats({
+        q: query,
+        sources: activeSources,
+        types: activeTypes,
+        secretTypes: activeSecretTypes.length > 0 ? activeSecretTypes : undefined,
+        triageStatuses: activeTriageStatuses.length > 0 ? activeTriageStatuses : undefined,
+        stale: staleOnly || undefined,
+        hasSecrets,
+        dateFrom,
+        dateTo,
+      })
+      fetch('/api/llm/config')
+        .then(r => r.json())
+        .then(d => setLlmConfigured(d.configured))
+        .catch(() => {})
+    }
+    setCurrentTab(tab)
+  }
+
+  const handleSelectSource = (source: string) => {
+    setActiveSources([source])
+    applyAll({ sources: [source] })
+    setCurrentTab('pastes')
+  }
+
+  const handleSelectContentType = (type: string) => {
+    setActiveTypes([type])
+    applyAll({ types: [type] })
+    setCurrentTab('pastes')
+  }
+
+  const handleSelectSecretType = (type: string) => {
+    setActiveSecretTypes([type])
+    applyAll({ secretTypes: [type] })
+    setCurrentTab('pastes')
+  }
+
+  const handleSelectTriageStatus = (status: string) => {
+    setActiveTriageStatuses([status])
+    applyAll({ triageStatuses: [status] })
+    setCurrentTab('pastes')
+  }
 
   return (
-    <div className="min-h-screen bg-[#0d0d0d]">
+    <div className="min-h-screen bg-bg">
+      <a href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-control focus:bg-accent focus:px-3 focus:py-2 focus:text-bg">
+        Skip to content
+      </a>
       {indexing ? (
         /* Full-screen indexing overlay whenever the indexer is active */
         <div className="min-h-screen flex flex-col items-center justify-center px-6">
           <img src="/bs_logo.png" alt="BlackSignal" className="h-24 mb-8 opacity-60" />
           <div className="w-full max-w-md">
-            <div className="flex justify-between text-[13px] text-[#555555] mb-2">
+            <div className="flex justify-between text-body text-subtle mb-2">
               <span>Indexing pastes...</span>
               <span>
                 {indexStatus.current > 0
@@ -764,58 +798,31 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     : 'Scanning files...'}
               </span>
             </div>
-            <div className="w-full h-2 bg-[#1a1a1a] rounded-full overflow-hidden">
+            <div className="w-full h-2 bg-raised rounded-full overflow-hidden">
               <div
-                className="h-full bg-[#ff004d] rounded-full transition-all duration-500 ease-out"
+                className="h-full bg-accent rounded-full transition-all duration-500 ease-out"
                 style={{ width: `${indexStatus.total > 0 ? progressPct : 5}%` }}
               />
             </div>
-            <p className="text-[12px] text-[#444444] text-center mt-3">
+            <p className="text-meta text-subtle text-center mt-3">
               Indexing in progress — the UI will appear automatically when ready
             </p>
           </div>
         </div>
       ) : (
-        <div className="max-w-5xl mx-auto px-6 py-6">
-          <header className="mb-6">
-            <div className="flex items-center gap-6">
-              <img src="/bs_logo.png" alt="BlackSignal" className="h-16 shrink-0" />
-              <StatsDashboard stats={stats} />
-            </div>
-          </header>
-
-          <div className="flex items-center gap-0 mb-5 border-b border-[#222222]">
-            <button onClick={() => { setCurrentTab('dashboard') }}
-              className={`text-sm px-4 py-2 ${currentTab === 'dashboard' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
-              Dashboard
-            </button>
-            <button onClick={() => {
-                fetchStats({ q: query, sources: activeSources, types: activeTypes, secretTypes: activeSecretTypes.length > 0 ? activeSecretTypes : undefined, triageStatuses: activeTriageStatuses.length > 0 ? activeTriageStatuses : undefined, stale: staleOnly || undefined, hasSecrets, dateFrom, dateTo })
-                fetch('/api/llm/config').then(r => r.json()).then(d => setLlmConfigured(d.configured)).catch(() => {})
-                setCurrentTab('pastes')
-              }}
-              className={`text-sm px-4 py-2 ${currentTab === 'pastes' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
-              Pastes
-            </button>
-            <button onClick={() => setCurrentTab('reports')}
-              className={`text-sm px-4 py-2 ${currentTab === 'reports' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
-              Report Archive
-            </button>
-            <button onClick={() => setCurrentTab('activity')}
-              className={`text-sm px-4 py-2 ${currentTab === 'activity' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
-              Triage Activity
-            </button>
-            <button onClick={() => setCurrentTab('config')}
-              className={`text-sm px-4 py-2 ${currentTab === 'config' ? 'text-[#ff004d] border-b-2 border-[#ff004d]' : 'text-[#555555] hover:text-[#777777]'} transition-all cursor-pointer`}>
-              Config
-            </button>
-          </div>
-
+        <>
+          <AppHeader
+            currentTab={currentTab}
+            onTabChange={handleTabChange}
+            username={username}
+            onLogout={onLogout}
+          />
+          <main id="main-content" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
           {reindexToast && (
-            <div className="mb-4 bg-[#131313] border border-[#222222] rounded-lg px-4 py-3 shadow-lg flex items-center gap-3"
-              style={{ borderLeft: '3px solid #00e5ff' }}>
-              <div className="flex-1 text-xs text-[#888888]">{reindexToast}</div>
-              <button onClick={() => setReindexToast(null)} className="text-[#666666] hover:text-[#ff004d] text-sm transition-all leading-none cursor-pointer">&times;</button>
+            <div className="mb-4 bg-surface border border-line rounded-panel px-4 py-3 flex items-center gap-3"
+              style={{ borderLeft: '3px solid #4cc9d9' }}>
+              <div className="flex-1 text-xs text-muted">{reindexToast}</div>
+              <button onClick={() => setReindexToast(null)} className="text-subtle hover:text-accent text-sm transition-all leading-none cursor-pointer">&times;</button>
             </div>
           )}
 
@@ -853,7 +860,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
             <div className="space-y-3">
               {/* View + action toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1e1e1e] bg-[#101010] px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-modal border border-line bg-surface px-3 py-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <MenuButton
                     label="Group"
@@ -879,17 +886,32 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   />
                   <button onClick={toggleNeedsTriage}
                     title="Show unreviewed pastes, priority-sorted"
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors cursor-pointer ${
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-panel border px-2.5 text-xs transition-colors cursor-pointer ${
                       activeNeedsTriage
-                        ? 'border-[#ffd700]/60 bg-[#ffd700]/10 text-[#ffd700]'
-                        : 'border-[#242424] bg-[#151515] text-[#7a7a7a] hover:border-[#3a3a3a] hover:text-[#d0d0d0]'
+                        ? 'border-warning/60 bg-warning/10 text-warning'
+                        : 'border-line bg-raised text-muted hover:border-line-strong hover:text-ink'
                     }`}>
                     {Icons.bolt}
                     Needs triage
                   </button>
+                  {!groupBy && (
+                    <div className="inline-flex h-8 items-center rounded-control border border-line bg-surface p-0.5">
+                      {(['cards', 'list'] as const).map(mode => (
+                        <button key={mode} onClick={() => handleViewMode(mode)}
+                          className={`rounded-[3px] px-2 py-1 text-label transition-colors cursor-pointer ${
+                            viewMode === mode ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
+                          }`}>
+                          {mode === 'cards' ? 'Cards' : 'List'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <span className="hidden text-meta text-subtle tabular-nums sm:inline">
+                    {total.toLocaleString()} results
+                  </span>
                   <MenuButton
                     label="AI"
                     value={llmReportRunning
@@ -898,7 +920,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                         ? `Triage ${triageProgress?.current ?? 0}/${triageProgress?.total ?? 0}`
                         : undefined}
                     icon={Icons.sparkles}
-                    accent="#00e5ff"
+                    accent="#4cc9d9"
                     busy={llmReportRunning || triageStarting || triageRunning}
                     disabled={!llmConfigured}
                     title={!llmConfigured ? 'Add an OpenRouter API key in the Config tab to enable' : 'LLM actions'}
@@ -932,32 +954,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 </div>
               </div>
 
-              {/* Loading overlay with liquid glass effect */}
-              {showLoadingOverlay && (
-                <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0d0d]/40"
-                  style={{ backdropFilter: 'blur(3px)', WebkitBackdropFilter: 'blur(3px)' }}>
-                  <div className="relative flex flex-col items-center gap-4">
-                    {/* Spinner */}
-                    <div className="w-10 h-10 rounded-full border-2 border-transparent border-t-[#ff004d] border-r-[#ff004d]/60 animate-spin"
-                      style={{ animation: 'spin 0.8s linear infinite' }} />
-                    <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-                    <div className="text-xs text-[#555555]">Loading...</div>
-                  </div>
-                </div>
-              )}
-
               {loading && pastes.length === 0 && groupedData === null ? (
-                <div className="flex items-center justify-center h-32 text-[#555555]">Loading pastes...</div>
+                <div className="flex items-center justify-center h-32 text-subtle">Loading pastes...</div>
               ) : error ? (
-                <div className="flex items-center justify-center h-32"><span className="text-[#ff004d]">Error: {error}</span></div>
+                <div className="flex items-center justify-center h-32"><span className="text-accent">Error: {error}</span></div>
               ) : groupedData ? (
                 <div className="space-y-4">
                   {groupedData.groups.map(g => (
-                    <details key={g.key} className="bg-[#131313] border border-[#222222] rounded-lg p-3">
+                    <details key={g.key} className="bg-surface border border-line rounded-panel p-3">
                       <summary className="text-xs font-medium cursor-pointer flex items-center gap-2"
-                        style={{ color: groupBy === 'source' ? sourceColor(g.key) : '#00e5ff' }}>
+                        style={{ color: groupBy === 'source' ? sourceColor(g.key) : '#4cc9d9' }}>
                         <span>{g.key}</span>
-                        <span className="text-[#555555]">({g.total.toLocaleString()})</span>
+                        <span className="text-subtle">({g.total.toLocaleString()})</span>
                       </summary>
                       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {g.results.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={setDetailId} />)}
@@ -967,7 +975,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                           if (groupBy === 'source') { setActiveSources([g.key]); applyAll({ sources: [g.key] }) }
                           else { setActiveTypes([g.key]); applyAll({ types: [g.key] }) }
                         }}
-                          className="w-full mt-2 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#777777] hover:border-[#444444] transition-all cursor-pointer">
+                          className="w-full mt-2 text-xs px-3 py-1.5 rounded-control border border-line text-subtle hover:text-ink hover:border-line-strong transition-all cursor-pointer">
                           View all {g.total.toLocaleString()} results
                         </button>
                       )}
@@ -975,7 +983,47 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   ))}
                 </div>
               ) : pastes.length === 0 ? (
-                <div className="flex items-center justify-center h-32 text-[#555555]">No results found</div>
+                <EmptyState
+                  title="No pastes match these filters."
+                  description={hasActiveFilters
+                    ? 'Adjust the search or remove a filter to see more results.'
+                    : 'Index a source folder to populate the workspace.'}
+                  action={hasActiveFilters
+                    ? <Button variant="secondary" size="sm" onClick={handleClearAllFilters}>Clear filters</Button>
+                    : undefined}
+                />
+              ) : viewMode === 'list' ? (
+                <div className="overflow-x-auto rounded-panel border border-line bg-surface">
+                  <table className="w-full min-w-[900px] border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-line text-label uppercase tracking-[0.08em] text-subtle">
+                        <th className="px-3 py-2 font-medium">Source</th>
+                        <th className="px-3 py-2 font-medium">Filename</th>
+                        <th className="px-3 py-2 font-medium">Snippet</th>
+                        <th className="px-3 py-2 font-medium">Findings</th>
+                        <th className="px-3 py-2 font-medium">Triage</th>
+                        <th className="px-3 py-2 text-right font-medium">Size</th>
+                        <th className="px-3 py-2 text-right font-medium">Indexed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pastes.map(p => (
+                        <PasteRow key={`${p.source}:${p.id}`}
+                          id={p.id}
+                          filename={p.filename}
+                          source={p.source}
+                          size={p.size}
+                          secret_types={p.secret_types}
+                          snippet={p.snippet}
+                          first_seen={p.first_seen}
+                          triage_status={p.triage_status}
+                          duplicate_count={p.duplicate_count}
+                          onClick={setDetailId}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {pastes.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={setDetailId} />)}
@@ -988,229 +1036,54 @@ function MainApp({ username, onLogout }: MainAppProps) {
           )}
 
           {currentTab === 'dashboard' && !dashStats && (
-            <div className="flex h-32 items-center justify-center text-[#555555]">
+            <div className="flex h-32 items-center justify-center text-subtle">
               Loading dashboard...
             </div>
           )}
 
           {currentTab === 'dashboard' && dashStats && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-5">
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
-                  <div className="text-xs text-[#888888] mb-2">Detection hits</div>
-                  <div className="text-2xl font-semibold text-[#ff004d]">{totalDetections.toLocaleString()}</div>
-                  <div className="text-[11px] text-[#555555] mt-1">
-                    in {dashStats.with_secrets.toLocaleString()} affected pastes
-                  </div>
-                </div>
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
-                  <div className="text-xs text-[#888888] mb-2">Technical</div>
-                  <div className="text-2xl font-semibold text-[#00e5ff]">{technicalSecretCount.toLocaleString()}</div>
-                  <div className="text-[11px] text-[#555555] mt-1">
-                    {topTechnicalType?.type || '—'}: {topTechnicalType?.count.toLocaleString() || '0'}
-                  </div>
-                </div>
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
-                  <div className="text-xs text-[#888888] mb-2">Personal</div>
-                  <div className="text-2xl font-semibold text-[#ffd700]">{personalSecretCount.toLocaleString()}</div>
-                  <div className="text-[11px] text-[#555555] mt-1">
-                    {topPersonalType?.type || '—'}: {topPersonalType?.count.toLocaleString() || '0'}
-                  </div>
-                </div>
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-5 text-center">
-                  <div className="text-xs text-[#888888] mb-2">Detection types</div>
-                  <div className="text-2xl font-semibold text-[#555555]">{dashSecretTypes.filter((st: any) => st.count > 0).length.toLocaleString()}</div>
-                  <div className="text-[11px] text-[#555555] mt-1">
-                    different categories
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
-                <div className="text-xs text-[#888888] font-medium uppercase tracking-wider mb-3">Triage progress</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[
-                    { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed, color: '#00ff41' },
-                    { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive, color: '#ffd700' },
-                    { id: 'escalated', label: 'Needs action', value: dashStats.escalated_all ?? dashStats.escalated, color: '#ff004d' },
-                    { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed, color: '#888888' },
-                  ].map(t => (
-                    <button key={t.id}
-                      onClick={() => { setActiveTriageStatuses([t.id]); applyAll({ triageStatuses: [t.id] }); setCurrentTab('pastes') }}
-                      className="text-left rounded-md border border-[#222222] px-3 py-2 hover:border-[#444444] hover:bg-[#181818] transition-all cursor-pointer">
-                      <div className="text-lg font-semibold" style={{ color: t.color }}>{(t.value ?? 0).toLocaleString()}</div>
-                      <div className="text-[10px] text-[#666666]">{t.label}</div>
-                    </button>
-                  ))}
-                </div>
-                {(() => {
-                  const total = dashStats.total_all ?? 0
-                  const done = total > 0 ? Math.max(0, total - (dashStats.unreviewed_all ?? 0)) : 0
-                  const pct = total > 0 ? Math.round((done / total) * 100) : 0
-                  const segments = [
-                    { id: 'reviewed', label: 'Reviewed', value: dashStats.reviewed_all ?? dashStats.reviewed ?? 0, color: '#00ff41' },
-                    { id: 'false_positive', label: 'False positive', value: dashStats.false_positive_all ?? dashStats.false_positive ?? 0, color: '#ffd700' },
-                    { id: 'escalated', label: 'Needs action', value: dashStats.escalated_all ?? dashStats.escalated ?? 0, color: '#ff004d' },
-                    { id: 'new', label: 'Needs triage', value: dashStats.unreviewed_all ?? dashStats.unreviewed ?? 0, color: '#888888' },
-                  ]
-                  const aria = segments
-                    .map(s => `${s.label}: ${s.value.toLocaleString()}`)
-                    .join(', ')
-                  return (
-                    <div className="mt-3">
-                      <div className="flex items-center justify-between text-[10px] text-[#555555] mb-1">
-                        <span>{done.toLocaleString()} of {total.toLocaleString()} triaged</span>
-                        <span>{pct}%</span>
-                      </div>
-                      <div className="flex h-1.5 rounded-full bg-[#222222] overflow-hidden"
-                        role="img"
-                        aria-label={`Triage progress, ${pct}% triaged. ${aria}`}>
-                        {segments.map(s => {
-                          const share = total > 0 ? (s.value / total) * 100 : 0
-                          if (share <= 0) return null
-                          return (
-                            <div key={s.id}
-                              className="h-full transition-all"
-                              style={{ width: `${share}%`, backgroundColor: s.color }}
-                              title={`${s.label}: ${s.value.toLocaleString()} (${Math.round(share)}%)`} />
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )
-                })()}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
-                  <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Sources</div>
-                  {dashSources.filter(s => s.count > 0).slice(0, 10).map(s => {
-                    const pct = dashStats.total_all && dashStats.total_all > 0 ? (s.count / dashStats.total_all * 100) : 0
-                    return (
-                      <div key={s.source} className="flex items-center gap-2 mb-1.5">
-                        <span style={{ backgroundColor: sourceColor(s.source) }} className="w-2 h-2 rounded-full shrink-0" />
-                        <span className="text-xs text-[#777777]">{s.source}</span>
-                        <div className="flex-1 h-1.5 rounded-full bg-[#222222] overflow-hidden">
-                          <div className="h-full bg-[#00e5ff] rounded-full" style={{ width: `${pct}%`, maxWidth: '100%' }} />
-                        </div>
-                        <span className="text-xs text-[#555555]">{s.count.toLocaleString()}</span>
-                      </div>
-                    )
-                  })}
-                </div>
-
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
-                  <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Content Types</div>
-                  {dashTypes.filter(t => t.count > 0).slice(0, 10).map(t => {
-                    const pct = dashStats.total_all && dashStats.total_all > 0 ? (t.count / dashStats.total_all * 100) : 0
-                    return (
-                      <div key={t.content_type} className="flex items-center gap-2 mb-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#555555]" />
-                        <span className="text-xs text-[#777777]">{t.content_type}</span>
-                        <div className="flex-1 h-1.5 rounded-full bg-[#222222] overflow-hidden">
-                          <div className="h-full bg-[#00ff41] rounded-full" style={{ width: `${pct}%`, maxWidth: '100%' }} />
-                        </div>
-                        <span className="text-xs text-[#555555]">{t.count.toLocaleString()}</span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
-                  <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Technical Detections</div>
-                  {(() => {
-                    const withCounts = technicalSecretTypes.filter((st: any) => st.count > 0)
-                    const td = withCounts.reduce((s: number, st: any) => s + (st.count || 0), 0)
-                    return withCounts.length > 0 ? withCounts.slice(0, 15).map((st: any) => {
-                      const pct = td > 0 ? st.count / td * 100 : 0
-                      return (
-                        <div key={st.type} className="flex items-center gap-2 mb-1.5">
-                          <span className="w-2 h-2 rounded-full bg-[#00e5ff]" />
-                          <span className="text-xs text-[#777777]">{st.type}</span>
-                          <div className="flex-1 h-1.5 rounded-full bg-[#222222] overflow-hidden">
-                            <div className="h-full bg-[#00e5ff] rounded-full" style={{ width: `${pct}%`, maxWidth: '100%' }} />
-                          </div>
-                          <span className="text-xs text-[#555555]">{st.count.toLocaleString()}</span>
-                        </div>
-                      )
-                    }) : <div className="text-xs text-[#555555]">No technical detections</div>
-                  })()}
-                </div>
-                <div className="bg-[#131313] border border-[#222222] rounded-lg p-4">
-                  <div className="text-xs text-[#888888] font-medium mb-3 uppercase tracking-wider">Personal Detections</div>
-                  {(() => {
-                    const withCounts = personalSecretTypes.filter((st: any) => st.count > 0)
-                    const pd = withCounts.reduce((s: number, st: any) => s + (st.count || 0), 0)
-                    return withCounts.length > 0 ? withCounts.slice(0, 15).map((st: any) => {
-                      const pct = pd > 0 ? st.count / pd * 100 : 0
-                      return (
-                        <div key={st.type} className="flex items-center gap-2 mb-1.5">
-                          <span className="w-2 h-2 rounded-full bg-[#ffd700]" />
-                          <span className="text-xs text-[#777777]">{st.type}</span>
-                          <div className="flex-1 h-1.5 rounded-full bg-[#222222] overflow-hidden">
-                            <div className="h-full bg-[#ffd700] rounded-full" style={{ width: `${pct}%`, maxWidth: '100%' }} />
-                          </div>
-                          <span className="text-xs text-[#555555]">{st.count.toLocaleString()}</span>
-                        </div>
-                      )
-                    }) : <div className="text-xs text-[#555555]">No personal data detected</div>
-                  })()}
-                </div>
-              </div>
-
-              <TriageInsights
-                onSelectSource={source => {
-                  setActiveSources([source])
-                  applyAll({ sources: [source] })
-                  setCurrentTab('pastes')
-                }}
-                onSelectType={type => {
-                  setActiveSecretTypes([type])
-                  applyAll({ secretTypes: [type] })
-                  setCurrentTab('pastes')
-                }}
-              />
-            </div>
+            <Dashboard
+              stats={dashStats}
+              sources={dashSources}
+              types={dashTypes}
+              secretTypes={dashSecretTypes}
+              onSelectSource={handleSelectSource}
+              onSelectContentType={handleSelectContentType}
+              onSelectSecretType={handleSelectSecretType}
+              onSelectTriageStatus={handleSelectTriageStatus}
+            />
           )}
 
           {currentTab === 'reports' && <ReportArchive />}
           {currentTab === 'activity' && <TriageActivity onOpenPaste={setDetailId} />}
           {currentTab === 'config' && <ConfigTab onReindex={triggerReindex} />}
-          <footer className="mt-10 pt-5 border-t border-[#1a1a1a] flex items-center justify-between gap-4">
-            <div className="flex items-center gap-4 text-[12px] text-[#444444]">
+          </main>
+          <footer className="mx-auto max-w-7xl px-4 pb-6 sm:px-6 lg:px-8">
+            <div className="flex flex-wrap items-center gap-4 border-t border-line pt-5 text-meta text-subtle">
               <span>BlackSignal &middot; Paste Intelligence System</span>
-              <span className="text-[#555555]">|</span>
-              <span className="text-[#555555]">FOR RESEARCH ONLY</span>
-              {version && <><span className="text-[#555555]">|</span><span>{version}</span></>}
-            </div>
-            <div className="flex items-center gap-3 text-[12px]">
-              {username && <span className="text-[#555555]">{username}</span>}
-              <button onClick={onLogout}
-                className="text-[#555555] hover:text-[#ff004d] transition-all cursor-pointer">
-                Sign out
-              </button>
+              <span>|</span>
+              <span>FOR RESEARCH ONLY</span>
+              {version && <><span>|</span><span>{version}</span></>}
             </div>
           </footer>
-        </div>
+        </>
       )}
 
       {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} onOpenPaste={setDetailId} />}
 
       {confirmTriage && (
         <div onClick={() => setConfirmTriage(false)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 p-4">
           <div onClick={e => e.stopPropagation()}
-            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
+            className="bg-surface border border-line rounded-modal w-full max-w-sm p-6 text-center">
             <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Run LLM triage?</div>
-            <div className="text-xs text-[#555555] mb-5 leading-relaxed">
+            <div className="text-xs text-subtle mb-5 leading-relaxed">
               The LLM will suggest a triage decision for up to{' '}
               {Math.min(stats?.total ?? 100, 100).toLocaleString()} pastes matching the current filters.
               Suggestions are not applied automatically. This uses OpenRouter credits.
             </div>
             {llmBudget?.warn && (
-              <div className="text-[11px] text-[#ffd700] mb-4 leading-relaxed">
+              <div className="text-label text-warning mb-4 leading-relaxed">
                 Monthly tracked LLM spend is {formatUsd(llmBudget.month_cost_usd)}
                 {llmBudget.monthly_budget_usd
                   ? ` of $${llmBudget.monthly_budget_usd.toFixed(2)} (${llmBudget.percent}%)`
@@ -1223,11 +1096,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
             )}
             <div className="flex items-center gap-3 justify-center">
               <button onClick={() => setConfirmTriage(false)}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                 Cancel
               </button>
               <button onClick={handleStartTriage}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#ff004d] text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-accent text-accent hover:bg-accent/10 transition-all cursor-pointer">
                 Start
               </button>
             </div>
@@ -1238,11 +1111,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
       {/* LLM Report cancel confirmation */}
       {confirmLlmCancel && (
         <div onClick={() => setConfirmLlmCancel(false)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 p-4">
           <div onClick={e => e.stopPropagation()}
-            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
+            className="bg-surface border border-line rounded-modal w-full max-w-sm p-6 text-center">
             <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Cancel report generation?</div>
-            <div className="text-xs text-[#555555] mb-5">
+            <div className="text-xs text-subtle mb-5">
               The LLM report is still generating. Closing will cancel the analysis and you will lose progress.
             </div>
             <div className="flex items-center gap-3 justify-center">
@@ -1257,12 +1130,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 setShowLlmReport(false)
                 setLlmReportRunning(false)
               }}
-                className="text-sm px-5 py-2 rounded-md transition-all cursor-pointer"
+                className="text-sm px-5 py-2 rounded-control transition-all cursor-pointer"
                 style={{ border: '1px solid #ff004d', color: '#ff004d', backgroundColor: 'transparent' }}>
                 Yes, cancel
               </button>
               <button onClick={() => setConfirmLlmCancel(false)}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                 Continue
               </button>
             </div>
@@ -1273,63 +1146,63 @@ function MainApp({ username, onLogout }: MainAppProps) {
       {/* LLM Report modal */}
       {showTriageModal && (
         <div onClick={handleCloseTriageModal}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-4">
+          className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 overflow-y-hidden p-4">
           <div onClick={e => e.stopPropagation()}
-            className="bg-[#0d0d0d] border border-[#222222] rounded-xl w-full max-w-lg max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-[#222222]">
-              <div className="text-sm text-[#e8e8e8] font-medium">
+            className="bg-bg border border-line rounded-modal w-full max-w-lg max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-line">
+              <div className="text-sm text-ink font-medium">
                 {(triageStarting || triageRunning) ? 'Generating triage suggestions...' : 'LLM Triage'}
               </div>
               <button onClick={handleCloseTriageModal}
-                className="text-[#666666] hover:text-[#ff004d] text-lg transition-all leading-none cursor-pointer">&times;</button>
+                className="text-subtle hover:text-accent text-lg transition-all leading-none cursor-pointer">&times;</button>
             </div>
             <div className="flex-1 overflow-y-auto px-4 pb-4">
               {(triageStarting || triageRunning) && (
                 <div className="py-8 text-center">
-                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-[#ff004d] border-r-[#ff004d]/60 animate-spin mb-3" />
-                  <div className="text-sm text-[#555555] mb-2">
+                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-accent border-r-accent/60 animate-spin mb-3" />
+                  <div className="text-sm text-subtle mb-2">
                     {triageStarting || triageProgress?.phase !== 'analyzing'
                       ? 'Preparing triage run...'
                       : 'Analyzing pastes with LLM...'}
                   </div>
                   {triageProgress && (
-                    <div className="text-xs text-[#444444]">
+                    <div className="text-xs text-subtle">
                       {triageProgress.current} / {triageProgress.total} pastes
                     </div>
                   )}
                   {triageProgress && triageProgress.total > 0 && (
-                    <div className="w-64 h-1.5 bg-[#1a1a1a] rounded-full overflow-hidden mt-3 mx-auto">
-                      <div className="h-full bg-[#ff004d] rounded-full transition-all duration-500"
+                    <div className="w-64 h-1.5 bg-raised rounded-full overflow-hidden mt-3 mx-auto">
+                      <div className="h-full bg-accent rounded-full transition-all duration-500"
                         style={{ width: `${Math.round(triageProgress.current / triageProgress.total * 100)}%` }} />
                     </div>
                   )}
                   {triageProgress && ((triageProgress.suggested ?? 0) > 0 || (triageProgress.cached ?? 0) > 0) && (
-                    <div className="text-[11px] text-[#555555] mt-2">
+                    <div className="text-label text-subtle mt-2">
                       {triageProgress.suggested ?? 0} new · {triageProgress.cached ?? 0} cached
                     </div>
                   )}
                   <button onClick={handleCloseTriageModal}
-                    className="mt-5 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+                    className="mt-5 text-xs px-3 py-1.5 rounded-control border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
                     Cancel
                   </button>
                 </div>
               )}
               {!triageRunning && triageError && (
                 <div className="py-8 text-center">
-                  <div className="text-sm text-[#ff004d] mb-1">Triage failed</div>
-                  <div className="text-xs text-[#555555]">{triageError}</div>
+                  <div className="text-sm text-accent mb-1">Triage failed</div>
+                  <div className="text-xs text-subtle">{triageError}</div>
                   <button onClick={() => setShowTriageModal(false)}
-                    className="mt-4 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                    className="mt-4 text-xs px-3 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                     Close
                   </button>
                 </div>
               )}
               {!triageStarting && !triageRunning && !triageError && triageProgress && (
                 <div className="py-8 text-center">
-                  <div className="text-sm text-[#e8e8e8] mb-2">
+                  <div className="text-sm text-ink mb-2">
                     {triageProgress.cancelled ? 'Triage cancelled' : 'Triage complete'}
                   </div>
-                  <div className="text-xs text-[#555555]">
+                  <div className="text-xs text-subtle">
                     {triageProgress.suggested ?? 0} new suggestion{(triageProgress.suggested ?? 0) === 1 ? '' : 's'}
                     {' · '}
                     {triageProgress.cached ?? 0} reused from cache
@@ -1337,8 +1210,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   {triageProgress.usage && triageProgress.usage.calls > 0 && (() => {
                     const cost = usageCostLabel(triageProgress.usage)
                     return (
-                      <div className="text-[11px] text-[#666666] mt-2" title={cost.title}>
-                        Cost: <span className={cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}>{cost.text}</span>
+                      <div className="text-label text-subtle mt-2" title={cost.title}>
+                        Cost: <span className={cost.partial ? 'text-warning' : 'text-success'}>{cost.text}</span>
                         {' · '}{formatTokens(triageProgress.usage.total_tokens)} tokens
                         {(triageProgress.usage.cached_calls ?? 0) > 0 && (
                           <> · {triageProgress.usage.cached_calls} cached ($0.00)</>
@@ -1350,42 +1223,42 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     && triageProgress.auto_preview
                     && !autoSkipped
                     && (
-                      <div className="mx-auto mt-3 max-w-sm rounded-lg border border-[#ff004d]/25 bg-[#ff004d]/5 px-3 py-2.5 text-left">
+                      <div className="mx-auto mt-3 max-w-sm rounded-panel border border-accent/25 bg-accent/5 px-3 py-2.5 text-left">
                         {(triageProgress.auto_applied_pastes ?? 0) > 0 ? (
                           <>
-                            <div className="text-[11px] text-[#e8e8e8]">
+                            <div className="text-label text-ink">
                               Applied to {(triageProgress.auto_applied_pastes ?? 0).toLocaleString()} paste
                               {(triageProgress.auto_applied_pastes ?? 0) === 1 ? '' : 's'}
                               {(triageProgress.auto_applied_groups ?? 0) > 0 && (
-                                <span className="text-[#666666]"> · {triageProgress.auto_applied_groups} content group
+                                <span className="text-subtle"> · {triageProgress.auto_applied_groups} content group
                                   {(triageProgress.auto_applied_groups ?? 0) === 1 ? '' : 's'}</span>
                               )}
                             </div>
-                            <div className="mt-1 text-[10px] text-[#777777]">
+                            <div className="mt-1 text-label text-subtle">
                               Existing decisions, including escalations, were left untouched.
                             </div>
-                            <div className="mt-1 text-[10px] text-[#777777]">
+                            <div className="mt-1 text-label text-subtle">
                               Undo individual changes from the Triage Activity tab.
                             </div>
                           </>
                         ) : (
                           <>
-                            <div className="text-[11px] text-[#e8e8e8]">Auto-apply suggestions?</div>
+                            <div className="text-label text-ink">Auto-apply suggestions?</div>
                             <div className="mt-2 space-y-1">
                               {AUTO_CATEGORIES.map(category => {
                                 const counts = autoPreview[category.id] || { groups: 0, pastes: 0 }
                                 return (
-                                  <label key={category.id} className="flex items-center gap-2 text-[11px] cursor-pointer">
+                                  <label key={category.id} className="flex items-center gap-2 text-label cursor-pointer">
                                     <input
                                       type="checkbox"
                                       checked={!!autoCategories[category.id]}
                                       onChange={e => setAutoCategories(prev => ({
                                         ...prev, [category.id]: e.target.checked,
                                       }))}
-                                      className="accent-[#ff004d]"
+                                      className="accent-accent"
                                     />
                                     <span style={{ color: category.color }}>{category.label}</span>
-                                    <span className="text-[#666666]">
+                                    <span className="text-subtle">
                                       {counts.groups.toLocaleString()} content group{counts.groups === 1 ? '' : 's'}
                                       {' · '}
                                       {counts.pastes.toLocaleString()} paste{counts.pastes === 1 ? '' : 's'}
@@ -1394,7 +1267,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                                 )
                               })}
                             </div>
-                            <div className="mt-2 flex items-center gap-2 text-[10px] text-[#777777]">
+                            <div className="mt-2 flex items-center gap-2 text-label text-subtle">
                               <span>Min confidence</span>
                               <input
                                 type="number"
@@ -1403,15 +1276,15 @@ function MainApp({ username, onLogout }: MainAppProps) {
                                 step="0.05"
                                 value={autoMinConfidence}
                                 onChange={e => setAutoMinConfidence(e.target.value)}
-                                className="w-16 rounded border border-[#222222] bg-[#0d0d0d] px-1.5 py-0.5 text-[10px] text-[#e8e8e8] outline-none focus:border-[#ff004d]"
+                                className="w-16 rounded border border-line bg-bg px-1.5 py-0.5 text-label text-ink outline-none focus:border-accent"
                               />
                             </div>
-                            <div className="mt-1 text-[10px] text-[#777777]">
+                            <div className="mt-1 text-label text-subtle">
                               A content group is all pastes with identical content. Applying a group
                               updates every untriaged paste in it. Up to {triageProgress.auto_max_groups ?? 100}
                               {' '}content groups per apply.
                             </div>
-                            <div className="mt-1 text-[10px] text-[#777777]">
+                            <div className="mt-1 text-label text-subtle">
                               {autoPreviewLoading
                                 ? 'Recounting candidates...'
                                 : autoSelectedPreview
@@ -1431,32 +1304,32 @@ function MainApp({ username, onLogout }: MainAppProps) {
                                   : 'Select a category to see eligible candidates.'}
                             </div>
                             {!autoHasCandidates && (
-                              <div className="mt-1 text-[10px] text-[#777777]">
+                              <div className="mt-1 text-label text-subtle">
                                 No auto-apply candidates for this run.
                               </div>
                             )}
                             {autoPreviewError && (
-                              <div className="mt-1 text-[10px] text-[#ff004d]">{autoPreviewError}</div>
+                              <div className="mt-1 text-label text-accent">{autoPreviewError}</div>
                             )}
                             <div className="mt-2 flex items-center gap-2">
                               <button onClick={handleApplyAuto}
                                 disabled={autoApplyBusy || autoPreviewLoading || autoSelected.length === 0 || autoSelectedPastes === 0}
-                                className="rounded-md bg-[#ff004d] px-3 py-1 text-[10px] font-medium text-[#0d0d0d] transition-all hover:bg-[#ff1a5e] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                className="rounded-control bg-accent px-3 py-1 text-label font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                                 {autoApplyBusy ? 'Applying...' : autoPreviewLoading ? 'Checking...' : 'Apply selected'}
                               </button>
                               <button onClick={handleSkipAuto} disabled={autoApplyBusy}
-                                className="rounded-md border border-[#222222] px-2.5 py-1 text-[10px] text-[#666666] transition-all hover:text-[#bbbbbb] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                className="rounded-control border border-line px-2.5 py-1 text-label text-subtle transition-all hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                                 Skip
                               </button>
                             </div>
                           </>
                         )}
-                        {autoApplyMsg && <div className="mt-1.5 text-[10px] text-[#00ff41]">{autoApplyMsg}</div>}
-                        {autoApplyError && <div className="mt-1.5 text-[10px] text-[#ff004d]">{autoApplyError}</div>}
+                        {autoApplyMsg && <div className="mt-1.5 text-label text-success">{autoApplyMsg}</div>}
+                        {autoApplyError && <div className="mt-1.5 text-label text-accent">{autoApplyError}</div>}
                       </div>
                   )}
                   <button onClick={() => setShowTriageModal(false)}
-                    className="mt-5 text-xs px-4 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 transition-all cursor-pointer">
+                    className="mt-5 text-xs px-4 py-1.5 rounded-control border border-accent/40 text-accent hover:bg-accent/10 transition-all cursor-pointer">
                     Close
                   </button>
                 </div>
@@ -1468,21 +1341,21 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {confirmTriageCancel && (
         <div onClick={() => setConfirmTriageCancel(false)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm p-4">
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-bg/70 p-4">
           <div onClick={e => e.stopPropagation()}
-            className="bg-[#131313] border border-[#222222] rounded-xl w-full max-w-sm p-6 text-center">
+            className="bg-surface border border-line rounded-modal w-full max-w-sm p-6 text-center">
             <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Cancel LLM triage?</div>
-            <div className="text-xs text-[#555555] mb-5">
+            <div className="text-xs text-subtle mb-5">
               Suggestions are still generating. Closing will cancel the run; suggestions already created are kept.
             </div>
             <div className="flex items-center gap-3 justify-center">
               <button onClick={handleCancelTriage}
-                className="text-sm px-5 py-2 rounded-md transition-all cursor-pointer"
+                className="text-sm px-5 py-2 rounded-control transition-all cursor-pointer"
                 style={{ border: '1px solid #ff004d', color: '#ff004d', backgroundColor: 'transparent' }}>
                 Yes, cancel
               </button>
               <button onClick={() => setConfirmTriageCancel(false)}
-                className="text-xs px-4 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                 Continue
               </button>
             </div>
@@ -1492,41 +1365,41 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {showLlmReport && (
         <div onClick={handleCloseLlmReport}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-4">
+          className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 overflow-y-hidden p-4">
           <div onClick={e => e.stopPropagation()}
-            className="bg-[#0d0d0d] border border-[#222222] rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-[#222222]">
-              <div className="text-sm text-[#e8e8e8] font-medium">
+            className="bg-bg border border-line rounded-modal w-full max-w-4xl max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-line">
+              <div className="text-sm text-ink font-medium">
                 {llmReportRunning ? 'Generating LLM Report...' : 'LLM Security Report'}
               </div>
               <div className="flex items-center gap-2.5">
                 {llmReportResult && (
                   <button onClick={handleDownloadReport}
-                    className="text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#666666] hover:text-[#ff004d] hover:border-[#ff004d] transition-all cursor-pointer">
+                    className="text-xs px-3 py-1.5 rounded-control border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
                     Download Report
                   </button>
                 )}
                 <button onClick={handleCloseLlmReport}
-                  className="text-[#666666] hover:text-[#ff004d] text-lg transition-all leading-none cursor-pointer">&times;</button>
+                  className="text-subtle hover:text-accent text-lg transition-all leading-none cursor-pointer">&times;</button>
               </div>
             </div>
             <div className="flex-1 overflow-y-auto px-4 pb-4">
               {llmReportRunning && (
                 <div className="py-8 text-center">
-                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-[#ff004d] border-r-[#ff004d]/60 animate-spin mb-3" />
-                  <div className="text-sm text-[#555555] mb-2">
+                  <div className="inline-block w-8 h-8 rounded-full border-2 border-transparent border-t-accent border-r-accent/60 animate-spin mb-3" />
+                  <div className="text-sm text-subtle mb-2">
                     {llmReportProgress?.phase === 'aggregating'
                       ? 'Synthesizing final report...'
                       : 'Analyzing pastes with LLM...'}
                   </div>
                   {llmReportProgress && (
-                    <div className="text-xs text-[#444444]">
+                    <div className="text-xs text-subtle">
                       {llmReportProgress.current} / {llmReportProgress.total} pastes analyzed
                     </div>
                   )}
                   {llmReportProgress && llmReportProgress.total > 0 && (
-                    <div className="w-64 h-1.5 bg-[#1a1a1a] rounded-full overflow-hidden mt-3 mx-auto">
-                      <div className="h-full bg-[#ff004d] rounded-full transition-all duration-500"
+                    <div className="w-64 h-1.5 bg-raised rounded-full overflow-hidden mt-3 mx-auto">
+                      <div className="h-full bg-accent rounded-full transition-all duration-500"
                         style={{ width: `${Math.round(llmReportProgress.current / llmReportProgress.total * 100)}%` }} />
                     </div>
                   )}
@@ -1534,10 +1407,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
               )}
               {llmReportError && !llmReportRunning && (
                 <div className="py-8 text-center">
-                  <div className="text-sm text-[#ff004d] mb-1">Report failed</div>
-                  <div className="text-xs text-[#555555]">{llmReportError}</div>
+                  <div className="text-sm text-accent mb-1">Report failed</div>
+                  <div className="text-xs text-subtle">{llmReportError}</div>
                   <button onClick={handleCloseLlmReport}
-                    className="mt-4 text-xs px-3 py-1.5 rounded-md border border-[#222222] text-[#555555] hover:text-[#666666] transition-all cursor-pointer">
+                    className="mt-4 text-xs px-3 py-1.5 rounded-control border border-line text-subtle hover:text-ink transition-all cursor-pointer">
                     Close
                   </button>
                 </div>
@@ -1545,8 +1418,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
               {llmReportResult && llmReportUsage && llmReportUsage.calls > 0 && (() => {
                 const cost = usageCostLabel(llmReportUsage)
                 return (
-                  <div className="pt-3 text-[11px] text-[#666666]" title={cost.title}>
-                    Report cost: <span className={cost.partial ? 'text-[#ffd700]' : 'text-[#00ff41]'}>{cost.text}</span>
+                  <div className="pt-3 text-label text-subtle" title={cost.title}>
+                    Report cost: <span className={cost.partial ? 'text-warning' : 'text-success'}>{cost.text}</span>
                     {' · '}{formatTokens(llmReportUsage.total_tokens)} tokens
                     {(llmReportUsage.unknown_cost_calls ?? 0) > 0 && (
                       <> · {llmReportUsage.unknown_cost_calls} call(s) without cost</>
