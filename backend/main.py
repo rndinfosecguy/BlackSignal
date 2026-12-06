@@ -20,7 +20,8 @@ import uvicorn
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
     clear_all_data, DB_PATH, count_pastes, \
-    QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, TRIAGE_STATUSES, \
+    QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, \
+    backfill_meta_first_seen, TRIAGE_STATUSES, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
@@ -230,6 +231,20 @@ async def lifespan(app: FastAPI):
             if total:
                 rebuild_content_groups()
                 logger.info("Metadata backfill complete: %d pastes", total)
+
+            # Copy first_seen into paste_meta for rows created before that
+            # column existed. Batched so startup never waits for a full scan.
+            seen_total = 0
+            while True:
+                n = backfill_meta_first_seen()
+                if not n:
+                    break
+                seen_total += n
+                if seen_total % 5000 < n:
+                    logger.info("first_seen backfill: %d pastes processed", seen_total)
+                time.sleep(0.05)
+            if seen_total:
+                logger.info("first_seen backfill complete: %d pastes", seen_total)
         except Exception:
             logger.exception("Metadata backfill failed (non-fatal)")
 

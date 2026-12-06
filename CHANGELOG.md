@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.6] - 2026-12-06
+
+### Fixed
+- Upgrading a large database no longer blocks application startup while
+  building order indexes or backfilling metadata. The optional source and
+  content-type order indexes are no longer built at startup; when absent,
+  broad newest pages walk the existing first_seen index instead of sorting the
+  whole filtered set.
+- The `paste_meta.first_seen` copy is now backfilled after startup in small
+  committed batches. Priority queries use the old filter-first path until the
+  backfill finishes, then switch to the covering priority index.
+
+---
+
 ## [1.26.5] - 2026-12-06
 
 ### Performance

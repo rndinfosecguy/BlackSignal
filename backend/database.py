@@ -11,6 +11,10 @@ DB_PATH = os.environ.get("DB_PATH", "/app/data/pastes.db")
 
 _local = threading.local()
 
+# True once every paste_meta row has its first_seen copy. Until then the
+# priority sort falls back to reading first_seen from the pastes table.
+_meta_order_ready = False
+
 
 class QueryError(Exception):
     """Raised when a user-supplied FTS5 query is malformed."""
@@ -29,6 +33,19 @@ def _execute(conn: sqlite3.Connection, sql: str, params):
         if _is_fts_error(e):
             raise QueryError("Invalid search query") from e
         raise
+
+
+def _has_index(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? LIMIT 1",
+        (name,),
+    ).fetchone() is not None
+
+
+def _meta_first_seen_complete(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM paste_meta WHERE first_seen = '' LIMIT 1"
+    ).fetchone() is None
 
 
 def get_conn():
@@ -285,8 +302,6 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pastes_secret_types ON pastes(secret_types);
         CREATE INDEX IF NOT EXISTS idx_pastes_first_seen ON pastes(first_seen DESC);
         CREATE INDEX IF NOT EXISTS idx_pastes_has_first ON pastes(has_secrets, first_seen DESC);
-        CREATE INDEX IF NOT EXISTS idx_pastes_source_first ON pastes(source, first_seen DESC);
-        CREATE INDEX IF NOT EXISTS idx_pastes_content_type_first ON pastes(content_type, first_seen DESC);
     """)
 
     try:
@@ -376,8 +391,9 @@ def init_db():
 
     # Priority sorting needs `first_seen` beside the priority score so a
     # covering index can page the queue without touching the large paste rows.
-    # Older databases get the column and a one-time backfill. `first_seen` is
-    # immutable after insert, so no trigger is needed to keep the copy in sync.
+    # Older databases get the column here; the copy is backfilled after
+    # startup in batches. `first_seen` is immutable after insert, so no trigger
+    # is needed to keep it in sync.
     try:
         conn.execute(
             "ALTER TABLE paste_meta ADD COLUMN first_seen TEXT NOT NULL DEFAULT ''"
@@ -387,25 +403,10 @@ def init_db():
         pass
 
     try:
-        missing_seen = conn.execute(
-            "SELECT COUNT(*) FROM paste_meta WHERE first_seen = ''"
-        ).fetchone()[0]
-        if missing_seen:
-            # One-time copy for rows indexed before the column existed. A
-            # sequential table scan is cheaper here than walking first_seen
-            # order and fetching rows at random. Only id and first_seen are
-            # returned, so the Python-side result set stays small.
-            rows = conn.execute("SELECT id, first_seen FROM pastes").fetchall()
-            conn.executemany(
-                "UPDATE paste_meta SET first_seen = ? "
-                "WHERE paste_id = ? AND first_seen = ''",
-                [(r["first_seen"] or "", r["id"]) for r in rows],
-            )
-            conn.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_meta_first_seen "
+            "ON paste_meta(first_seen)"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_meta_priority_first "
             "ON paste_meta(priority DESC, first_seen DESC, paste_id)"
@@ -413,6 +414,15 @@ def init_db():
         conn.commit()
     except sqlite3.OperationalError:
         pass
+
+    # The first_seen backfill runs in the background after startup, so a large
+    # database does not block the ASGI lifespan on a full pastes scan. Until it
+    # finishes, priority queries keep the filter-first fallback.
+    global _meta_order_ready
+    try:
+        _meta_order_ready = _meta_first_seen_complete(conn)
+    except sqlite3.OperationalError:
+        _meta_order_ready = False
 
     # Backfill the precomputed secret-type counts once (new table or databases
     # indexed before it existed). Kept incremental afterwards by upsert/delete.
@@ -819,11 +829,9 @@ def search_pastes(query=None, source=None, content_type=None,
             paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
             meta_complete = meta_count > 0 and meta_count == paste_count
             broad = not conditions or total * 5 >= meta_count
-            meta_index_ready = conn.execute(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type='index' AND name='idx_meta_priority_first'"
-            ).fetchone() is not None
-            if meta_complete and broad and meta_index_ready:
+            meta_index_ready = _has_index(conn, "idx_meta_priority_first")
+            meta_order_ready = _meta_order_ready
+            if meta_complete and broad and meta_index_ready and meta_order_ready:
                 if conditions:
                     id_sql = f"""
                         SELECT m.paste_id AS id
@@ -841,7 +849,7 @@ def search_pastes(query=None, source=None, content_type=None,
                         LIMIT ? OFFSET ?
                     """
             else:
-                if meta_complete and meta_index_ready:
+                if meta_complete and meta_index_ready and meta_order_ready:
                     # Narrow filters are cheaper to apply first, but the sort
                     # still uses the metadata copy of first_seen so the large
                     # paste rows are never read just to order the result.
@@ -861,13 +869,43 @@ def search_pastes(query=None, source=None, content_type=None,
                         LIMIT ? OFFSET ?
                     """
         else:
-            id_sql = f"""
-                SELECT p.id
-                FROM pastes p
-                WHERE {where}
-                ORDER BY p.first_seen DESC
-                LIMIT ? OFFSET ?
-            """
+            # The dedicated source/content-type order indexes are optional and
+            # are not built at startup. When they are missing (fresh install or
+            # after a purge), walk the existing first_seen index for broad
+            # filters instead of sorting the whole filtered set. Narrow filters
+            # keep the filter-first plan.
+            use_first_seen = False
+            if source or content_type:
+                source_idx = _has_index(conn, "idx_pastes_source_first")
+                type_idx = _has_index(conn, "idx_pastes_content_type_first")
+                if source and content_type:
+                    order_index_ready = source_idx and type_idx
+                elif source:
+                    order_index_ready = source_idx
+                else:
+                    order_index_ready = type_idx
+                if not order_index_ready:
+                    paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+                    use_first_seen = (
+                        total > 0 and paste_count > 0
+                        and total * 100 >= paste_count
+                    )
+            if use_first_seen:
+                id_sql = f"""
+                    SELECT p.id
+                    FROM pastes p INDEXED BY idx_pastes_first_seen
+                    WHERE {where}
+                    ORDER BY p.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            else:
+                id_sql = f"""
+                    SELECT p.id
+                    FROM pastes p
+                    WHERE {where}
+                    ORDER BY p.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
         ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
         rows = _fetch_page_rows(conn, ids, select_columns)
 
@@ -2074,5 +2112,33 @@ def backfill_meta(batch: int = 200) -> int:
               r["first_seen"] or ""))
         if cur.rowcount:
             _adjust_group_count(conn, h, 1)
+    conn.commit()
+    return len(rows)
+
+
+def backfill_meta_first_seen(batch: int = 500) -> int:
+    """Copy pastes.first_seen into paste_meta for rows created before the
+    column existed.
+
+    Runs in small committed batches so a large database never blocks startup.
+    Returns the number of rows updated (0 means the backfill is complete).
+    """
+    global _meta_order_ready
+    conn = get_conn()
+    rows = conn.execute("""
+        SELECT m.paste_id AS id, p.first_seen AS first_seen
+        FROM paste_meta m INDEXED BY idx_meta_first_seen
+        CROSS JOIN pastes p
+        WHERE p.id = m.paste_id AND m.first_seen = ''
+        LIMIT ?
+    """, (batch,)).fetchall()
+    if not rows:
+        _meta_order_ready = True
+        return 0
+    conn.executemany(
+        "UPDATE paste_meta SET first_seen = ? "
+        "WHERE paste_id = ? AND first_seen = ''",
+        [(r["first_seen"] or "", r["id"]) for r in rows],
+    )
     conn.commit()
     return len(rows)
