@@ -6,6 +6,23 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.26.5] - 2026-12-06
+
+### Performance
+- Source and content-type filters with the default newest sort now use covering
+  `(source, first_seen DESC)` and `(content_type, first_seen DESC)` indexes, so
+  paging no longer reads every matching paste row just to sort it.
+- Priority sorting now pages from the small `paste_meta` table using a covering
+  `(priority DESC, first_seen DESC, paste_id)` index. `first_seen` is copied
+  into `paste_meta` and backfilled once. Narrow filters keep the filter-first
+  path; both paths use the same deterministic tie-break, so totals and page
+  contents are unchanged.
+- The first startup after upgrading builds the new indexes and backfills
+  `paste_meta.first_seen`. Expect a one-time delay proportional to database
+  size; later starts skip both steps.
+
+---
+
 ## [1.26.4] - 2026-12-05
 
 ### Security

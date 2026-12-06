@@ -72,7 +72,7 @@ SQLite creates `pastes.db-wal` and `pastes.db-shm` while the database is open, a
 
 - `pastes` stores one row per indexed file, including content and triage state.
 - `pastes_fts` is the FTS5 search index.
-- `paste_meta` stores content hash, priority and review state.
+- `paste_meta` stores content hash, priority score, a `first_seen` copy used by the priority order index, and review state.
 - `content_groups` stores duplicate-group sizes.
 - `paste_secret_types` stores detected secret categories for a paste.
 - `triage_suggestions` stores cached LLM suggestions by content hash.

@@ -190,7 +190,8 @@ def init_db():
             paste_id     TEXT PRIMARY KEY,
             content_hash TEXT,
             priority     INTEGER NOT NULL DEFAULT 0,
-            triage_stale INTEGER NOT NULL DEFAULT 0
+            triage_stale INTEGER NOT NULL DEFAULT 0,
+            first_seen   TEXT NOT NULL DEFAULT ''
         );
 
         CREATE INDEX IF NOT EXISTS idx_meta_hash ON paste_meta(content_hash);
@@ -284,6 +285,8 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pastes_secret_types ON pastes(secret_types);
         CREATE INDEX IF NOT EXISTS idx_pastes_first_seen ON pastes(first_seen DESC);
         CREATE INDEX IF NOT EXISTS idx_pastes_has_first ON pastes(has_secrets, first_seen DESC);
+        CREATE INDEX IF NOT EXISTS idx_pastes_source_first ON pastes(source, first_seen DESC);
+        CREATE INDEX IF NOT EXISTS idx_pastes_content_type_first ON pastes(content_type, first_seen DESC);
     """)
 
     try:
@@ -370,6 +373,46 @@ def init_db():
             conn.commit()
         except sqlite3.OperationalError:
             pass
+
+    # Priority sorting needs `first_seen` beside the priority score so a
+    # covering index can page the queue without touching the large paste rows.
+    # Older databases get the column and a one-time backfill. `first_seen` is
+    # immutable after insert, so no trigger is needed to keep the copy in sync.
+    try:
+        conn.execute(
+            "ALTER TABLE paste_meta ADD COLUMN first_seen TEXT NOT NULL DEFAULT ''"
+        )
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        missing_seen = conn.execute(
+            "SELECT COUNT(*) FROM paste_meta WHERE first_seen = ''"
+        ).fetchone()[0]
+        if missing_seen:
+            # One-time copy for rows indexed before the column existed. A
+            # sequential table scan is cheaper here than walking first_seen
+            # order and fetching rows at random. Only id and first_seen are
+            # returned, so the Python-side result set stays small.
+            rows = conn.execute("SELECT id, first_seen FROM pastes").fetchall()
+            conn.executemany(
+                "UPDATE paste_meta SET first_seen = ? "
+                "WHERE paste_id = ? AND first_seen = ''",
+                [(r["first_seen"] or "", r["id"]) for r in rows],
+            )
+            conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_meta_priority_first "
+            "ON paste_meta(priority DESC, first_seen DESC, paste_id)"
+        )
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     # Backfill the precomputed secret-type counts once (new table or databases
     # indexed before it existed). Kept incremental afterwards by upsert/delete.
@@ -523,13 +566,14 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
           secret_types, content[:200], modified_at, fully_scanned))
 
     conn.execute("""
-        INSERT INTO paste_meta (paste_id, content_hash, priority, triage_stale)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO paste_meta (paste_id, content_hash, priority, triage_stale, first_seen)
+        VALUES (?, ?, ?, ?, COALESCE((SELECT first_seen FROM pastes WHERE id = ?), ''))
         ON CONFLICT(paste_id) DO UPDATE SET
             content_hash=excluded.content_hash,
             priority=excluded.priority,
             triage_stale=excluded.triage_stale
-    """, (paste_id, new_hash, compute_priority(secret_types, has_passwords), stale))
+    """, (paste_id, new_hash, compute_priority(secret_types, has_passwords), stale,
+          paste_id))
 
     # A suggestion only applies to the content it was generated from.
     conn.execute(
@@ -764,17 +808,66 @@ def search_pastes(query=None, source=None, content_type=None,
         # id query is much cheaper than sorting complete rows with snippets and
         # duplicate counts, and the row payload is fetched for one page only.
         if sort == "priority":
-            id_from = "FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id"
-            order_sql = "m.priority DESC, p.first_seen DESC"
+            # Page the priority queue from paste_meta so the covering
+            # idx_meta_priority_first index supplies the order. This avoids
+            # scanning the content-heavy pastes table just to read first_seen.
+            # The shortcut is only safe when every paste has metadata, and only
+            # worthwhile when the filters are broad enough that walking the
+            # queue reaches a page of matches quickly. Narrow filters stay on
+            # the filter-first path, where few rows need sorting.
+            meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
+            paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+            meta_complete = meta_count > 0 and meta_count == paste_count
+            broad = not conditions or total * 5 >= meta_count
+            meta_index_ready = conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='index' AND name='idx_meta_priority_first'"
+            ).fetchone() is not None
+            if meta_complete and broad and meta_index_ready:
+                if conditions:
+                    id_sql = f"""
+                        SELECT m.paste_id AS id
+                        FROM paste_meta m INDEXED BY idx_meta_priority_first
+                        JOIN pastes p ON p.id = m.paste_id
+                        WHERE {where}
+                        ORDER BY m.priority DESC, m.first_seen DESC, m.paste_id
+                        LIMIT ? OFFSET ?
+                    """
+                else:
+                    id_sql = """
+                        SELECT paste_id AS id
+                        FROM paste_meta INDEXED BY idx_meta_priority_first
+                        ORDER BY priority DESC, first_seen DESC, paste_id
+                        LIMIT ? OFFSET ?
+                    """
+            else:
+                if meta_complete and meta_index_ready:
+                    # Narrow filters are cheaper to apply first, but the sort
+                    # still uses the metadata copy of first_seen so the large
+                    # paste rows are never read just to order the result.
+                    id_sql = f"""
+                        SELECT p.id
+                        FROM pastes p JOIN paste_meta m ON m.paste_id = p.id
+                        WHERE {where}
+                        ORDER BY m.priority DESC, m.first_seen DESC, p.id
+                        LIMIT ? OFFSET ?
+                    """
+                else:
+                    id_sql = f"""
+                        SELECT p.id
+                        FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id
+                        WHERE {where}
+                        ORDER BY m.priority DESC, p.first_seen DESC, p.id
+                        LIMIT ? OFFSET ?
+                    """
         else:
-            id_from = "FROM pastes p"
-            order_sql = "p.first_seen DESC"
-        id_sql = f"""
-            SELECT p.id {id_from}
-            WHERE {where}
-            ORDER BY {order_sql}
-            LIMIT ? OFFSET ?
-        """
+            id_sql = f"""
+                SELECT p.id
+                FROM pastes p
+                WHERE {where}
+                ORDER BY p.first_seen DESC
+                LIMIT ? OFFSET ?
+            """
         ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
         rows = _fetch_page_rows(conn, ids, select_columns)
 
@@ -1961,7 +2054,8 @@ def backfill_meta(batch: int = 200) -> int:
     """
     conn = get_conn()
     rows = conn.execute("""
-        SELECT p.id, p.content, p.secret_types, p.has_passwords, p.triage_status
+        SELECT p.id, p.content, p.secret_types, p.has_passwords, p.triage_status,
+               p.first_seen
         FROM pastes p LEFT JOIN paste_meta m ON m.paste_id = p.id
         WHERE m.paste_id IS NULL
         ORDER BY (p.triage_status != 'new') DESC, p.has_secrets DESC, p.id
@@ -1972,10 +2066,12 @@ def backfill_meta(batch: int = 200) -> int:
     for r in rows:
         h = content_hash(r["content"])
         cur = conn.execute("""
-            INSERT OR IGNORE INTO paste_meta (paste_id, content_hash, priority, triage_stale)
-            VALUES (?, ?, ?, 0)
+            INSERT OR IGNORE INTO paste_meta
+                (paste_id, content_hash, priority, triage_stale, first_seen)
+            VALUES (?, ?, ?, 0, ?)
         """, (r["id"], h,
-              compute_priority(r["secret_types"], r["has_passwords"])))
+              compute_priority(r["secret_types"], r["has_passwords"]),
+              r["first_seen"] or ""))
         if cur.rowcount:
             _adjust_group_count(conn, h, 1)
     conn.commit()

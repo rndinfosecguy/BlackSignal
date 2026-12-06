@@ -50,7 +50,7 @@ Useful environment variables:
 
 The indexer maintains:
 
-- `paste_meta`: content hash, priority and triage-stale flag
+- `paste_meta`: content hash, priority, first_seen copy and triage-stale flag
 - `content_groups`: duplicate-group sizes
 - `paste_secret_types`: normalized secret-type membership
 - triage auto-copy from identical content
