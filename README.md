@@ -5,10 +5,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.26.6-brightgreen)
+![Version](https://img.shields.io/badge/version-1.27.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.26.6** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
+**Version 1.27.0** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -28,6 +28,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 
 - **Search and browse** - FTS5 full-text search, source/type/secret/triage/date filters, grouping, priority and duplicate sorting, detailed paste view and CSV/JSON export.
 - **Sensitive-data detection** - regex and keyword scanning for technical and personal data, with finding details and inline content highlighting. See [Detection](docs/user-guide/detection.md).
+- **Investigation** - look up in which other pastes a particular secret occurs. See [Related copies and indicator pivots](docs/user-guide/investigation.md).
 - **Triage** - New, Reviewed, False positive and Needs action states, notes, reviewer tracking, identical-content bulk apply and automatic duplicate decisions.
 - **Triage audit** - per-paste history, grouped Triage Activity, source filters, historical events, batch tracking and undo.
 - **Dashboard** - global detection and triage overview, including breakdowns by source and detection type.

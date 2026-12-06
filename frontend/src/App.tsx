@@ -1196,7 +1196,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
         </div>
       )}
 
-      {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} />}
+      {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} onOpenPaste={setDetailId} />}
 
       {confirmTriage && (
         <div onClick={() => setConfirmTriage(false)}

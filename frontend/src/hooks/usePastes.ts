@@ -326,8 +326,52 @@ export function usePastes() {
   }
 }
 
-export async function fetchPasteDetail(id: string): Promise<PasteResult | null> {
-  return fetchJson<PasteResult>(`${API_BASE}/pastes/${encodeURIComponent(id)}`)
+export async function fetchPasteDetail<T = PasteResult>(id: string): Promise<T | null> {
+  return fetchJson<T>(`${API_BASE}/pastes/${encodeURIComponent(id)}`)
+}
+
+export interface RelatedPaste {
+  id: string
+  filename: string
+  source: string
+  first_seen: string
+}
+
+export interface RelatedResult {
+  total: number
+  page: number
+  per_page: number
+  total_pages: number
+  results: RelatedPaste[]
+}
+
+export async function fetchRelatedPastes(
+  id: string,
+  page = 1,
+  perPage = 50,
+): Promise<RelatedResult | null> {
+  return fetchJson<RelatedResult>(
+    `${API_BASE}/pastes/${encodeURIComponent(id)}/related?page=${page}&per_page=${perPage}`,
+  )
+}
+
+export async function fetchIndicatorPastes(
+  indicatorType: string,
+  value: string,
+  page = 1,
+  perPage = 50,
+): Promise<RelatedResult | null> {
+  const qp = new URLSearchParams({
+    type: indicatorType,
+    value,
+    page: String(page),
+    per_page: String(perPage),
+  })
+  return fetchJson<RelatedResult>(`${API_BASE}/indicators/pastes?${qp.toString()}`)
+}
+
+export async function fetchIndicatorStatus(): Promise<{ ready: boolean } | null> {
+  return fetchJson<{ ready: boolean }>(`${API_BASE}/indicators/status`)
 }
 
 export interface TriageState {

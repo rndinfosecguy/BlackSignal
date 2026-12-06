@@ -230,6 +230,22 @@ def init_db():
 
         CREATE INDEX IF NOT EXISTS idx_pst_type ON paste_secret_types(type, paste_id);
 
+        CREATE TABLE IF NOT EXISTS paste_indicators (
+            paste_id   TEXT NOT NULL,
+            type       TEXT NOT NULL,
+            value_hash TEXT NOT NULL,
+            first_line INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (paste_id, type, value_hash)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_indicator_value
+            ON paste_indicators(value_hash, type, paste_id);
+
+        CREATE TABLE IF NOT EXISTS migration_state (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT ''
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS triage_suggestions (
             paste_id       TEXT PRIMARY KEY,
             content_hash   TEXT NOT NULL DEFAULT '',
@@ -424,6 +440,19 @@ def init_db():
     except sqlite3.OperationalError:
         _meta_order_ready = False
 
+    # An empty database (fresh install or purge) will get indicators from
+    # upsert_paste as rows are indexed, so there is nothing to backfill.
+    try:
+        if conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0] == 0:
+            conn.execute(
+                "INSERT INTO migration_state (key, value) "
+                "VALUES ('paste_indicators_done', '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
+            conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
     # Backfill the precomputed secret-type counts once (new table or databases
     # indexed before it existed). Kept incremental afterwards by upsert/delete.
     try:
@@ -525,6 +554,66 @@ def content_hash(content: str) -> str:
     return hashlib.sha256((content or "").encode("utf-8", "replace")).hexdigest()
 
 
+# Indicators are short detection values used for investigation pivots. The
+# index stores a hash and type only, never the raw value, and caps both the
+# value length and the number of unique values per paste.
+INDICATOR_MAX_VALUE = 512
+INDICATOR_MAX_PER_PASTE = 500
+INDICATOR_HASH_LEN = 32
+
+
+def indicator_hash(value: str) -> str:
+    return hashlib.sha256((value or "").strip().encode("utf-8", "replace")).hexdigest()[
+        :INDICATOR_HASH_LEN
+    ]
+
+
+def extract_indicators(secrets_detail):
+    """Return deduplicated (type, value_hash, first_line) tuples.
+
+    Values longer than INDICATOR_MAX_VALUE are skipped so a pathological
+    match cannot bloat the indicator index.
+    """
+    if not secrets_detail:
+        return []
+    rows = []
+    seen = set()
+    for item in secrets_detail:
+        if not isinstance(item, dict):
+            continue
+        typ = str(item.get("type") or "").strip()
+        value = item.get("match")
+        if not typ or not isinstance(value, str):
+            continue
+        value = value.strip()
+        if not value or len(value) > INDICATOR_MAX_VALUE:
+            continue
+        value_hash = indicator_hash(value)
+        key = (typ, value_hash)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            line = int(item.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        rows.append((typ, value_hash, line))
+        if len(rows) >= INDICATOR_MAX_PER_PASTE:
+            break
+    return rows
+
+
+def _replace_paste_indicators(conn, paste_id, secrets_detail):
+    conn.execute("DELETE FROM paste_indicators WHERE paste_id = ?", (paste_id,))
+    rows = extract_indicators(secrets_detail)
+    if rows:
+        conn.executemany(
+            "INSERT OR IGNORE INTO paste_indicators "
+            "(paste_id, type, value_hash, first_line) VALUES (?, ?, ?, ?)",
+            [(paste_id, typ, value_hash, line) for typ, value_hash, line in rows],
+        )
+
+
 def upsert_paste(paste_id, filename, source, content, content_type, size,
                  has_passwords, has_secrets, secrets_detail, modified_at, fully_scanned=0, commit=True):
     conn = get_conn()
@@ -595,6 +684,11 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
         if old_hash:
             _adjust_group_count(conn, old_hash, -1)
         _adjust_group_count(conn, new_hash, +1)
+
+    # Content changes always replace indicators. Type changes also replace them
+    # so a detector update cannot leave stale pivot rows for unchanged content.
+    if old_hash != new_hash or old_types != new_types:
+        _replace_paste_indicators(conn, paste_id, secrets_detail)
 
     if old_types != new_types:
         _adjust_type_counts(conn, old_types - new_types, -1)
@@ -674,6 +768,7 @@ def delete_paste(paste_id, commit=True):
     conn.execute("DELETE FROM paste_meta WHERE paste_id = ?", (paste_id,))
     conn.execute("DELETE FROM triage_suggestions WHERE paste_id = ?", (paste_id,))
     conn.execute("DELETE FROM paste_secret_types WHERE paste_id = ?", (paste_id,))
+    conn.execute("DELETE FROM paste_indicators WHERE paste_id = ?", (paste_id,))
     if row:
         _adjust_type_counts(conn, _split_types(row["secret_types"]), -1)
     if meta:
@@ -1696,6 +1791,192 @@ def get_paste_by_id(paste_id):
     return None
 
 
+def _page_payload(page, per_page, total, rows):
+    return {
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": max(1, (total + per_page - 1) // per_page),
+        "results": [dict(r) for r in rows],
+    }
+
+
+def get_related_pastes(paste_id, page=1, per_page=50):
+    """Identical-content copies of a paste, metadata only.
+
+    Uses idx_meta_hash and never reads paste content or secrets_detail.
+    Returns None when the paste has no metadata row.
+    """
+    conn = get_conn()
+    meta = conn.execute(
+        "SELECT content_hash FROM paste_meta WHERE paste_id = ?", (paste_id,)
+    ).fetchone()
+    if meta is None:
+        return None
+    content = meta["content_hash"]
+    if not content:
+        return _page_payload(page, per_page, 0, [])
+    total = conn.execute(
+        "SELECT COUNT(*) FROM paste_meta "
+        "WHERE content_hash = ? AND paste_id != ?",
+        (content, paste_id),
+    ).fetchone()[0]
+    offset = (page - 1) * per_page
+    rows = conn.execute(
+        """
+        SELECT p.id, p.filename, p.source, m.first_seen
+        FROM paste_meta m
+        JOIN pastes p ON p.id = m.paste_id
+        WHERE m.content_hash = ? AND p.id != ?
+        ORDER BY m.first_seen DESC, p.id
+        LIMIT ? OFFSET ?
+        """,
+        (content, paste_id, per_page, offset),
+    ).fetchall()
+    return _page_payload(page, per_page, total, rows)
+
+
+def get_indicator_pastes(indicator_type, value, page=1, per_page=50):
+    """Pastes containing an exact indicator value, metadata only.
+
+    The count is index-only. The page query reads only early paste columns
+    (id, filename, source) plus paste_meta.first_seen.
+    """
+    conn = get_conn()
+    value_hash = indicator_hash(value)
+    total = conn.execute(
+        "SELECT COUNT(*) FROM paste_indicators "
+        "WHERE type = ? AND value_hash = ?",
+        (indicator_type, value_hash),
+    ).fetchone()[0]
+    offset = (page - 1) * per_page
+
+    # A very common indicator would otherwise sort every match just to return
+    # one page. When matches are a large share of the database, walk first_seen
+    # order from paste_meta and check indicator membership until the page is
+    # full. Rare or medium indicators stay on the direct index path.
+    use_recent = False
+    if total >= 1000:
+        paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+        if (paste_count and total * 10 >= paste_count
+                and _has_index(conn, "idx_meta_first_seen")):
+            use_recent = True
+
+    if use_recent:
+        rows = conn.execute(
+            """
+            SELECT p.id, p.filename, p.source, m.first_seen
+            FROM paste_meta m INDEXED BY idx_meta_first_seen
+            JOIN pastes p ON p.id = m.paste_id
+            JOIN paste_indicators i ON i.paste_id = m.paste_id
+            WHERE i.type = ? AND i.value_hash = ?
+            ORDER BY m.first_seen DESC, p.id
+            LIMIT ? OFFSET ?
+            """,
+            (indicator_type, value_hash, per_page, offset),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT p.id, p.filename, p.source, m.first_seen
+            FROM paste_indicators i
+            JOIN paste_meta m ON m.paste_id = i.paste_id
+            JOIN pastes p ON p.id = i.paste_id
+            WHERE i.type = ? AND i.value_hash = ?
+            ORDER BY m.first_seen DESC, p.id
+            LIMIT ? OFFSET ?
+            """,
+            (indicator_type, value_hash, per_page, offset),
+        ).fetchall()
+    return _page_payload(page, per_page, total, rows)
+
+
+def get_indicator_status():
+    """Whether the legacy indicator backfill has finished."""
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT value FROM migration_state WHERE key = 'paste_indicators_done'"
+    ).fetchone()
+    cursor = conn.execute(
+        "SELECT value FROM migration_state WHERE key = 'paste_indicators_rowid'"
+    ).fetchone()
+    try:
+        cursor_value = int(cursor["value"]) if cursor else 0
+    except (TypeError, ValueError):
+        cursor_value = 0
+    return {"ready": bool(row and row["value"] == "1"), "cursor": cursor_value}
+
+
+def backfill_paste_indicators(batch=200, max_detail_bytes=2_000_000):
+    """Backfill indicator rows for pastes indexed before the table existed.
+
+    Processes a rowid-ordered batch of has_secrets=1 pastes and commits. Rows
+    that already have indicators are skipped without reading their detection
+    JSON. Pathological detection payloads above max_detail_bytes are skipped so
+    one huge row cannot block the migration. Returns the number of rows examined.
+    """
+    conn = get_conn()
+    state = conn.execute(
+        "SELECT value FROM migration_state WHERE key = 'paste_indicators_rowid'"
+    ).fetchone()
+    try:
+        cursor = int(state["value"]) if state else 0
+    except (TypeError, ValueError):
+        cursor = 0
+
+    rows = conn.execute(
+        "SELECT rowid AS rid, id FROM pastes "
+        "INDEXED BY idx_pastes_has_secrets "
+        "WHERE has_secrets = 1 AND rowid > ? "
+        "ORDER BY rowid LIMIT ?",
+        (cursor, batch),
+    ).fetchall()
+    if not rows:
+        conn.execute(
+            "INSERT INTO migration_state (key, value) "
+            "VALUES ('paste_indicators_done', '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        conn.commit()
+        return 0
+
+    for r in rows:
+        cursor = r["rid"]
+        exists = conn.execute(
+            "SELECT 1 FROM paste_indicators WHERE paste_id = ? LIMIT 1",
+            (r["id"],),
+        ).fetchone()
+        if exists:
+            continue
+        detail_row = conn.execute(
+            "SELECT secrets_detail FROM pastes WHERE id = ?", (r["id"],)
+        ).fetchone()
+        detail = detail_row["secrets_detail"] if detail_row else None
+        if not detail or len(detail) > max_detail_bytes:
+            continue
+        try:
+            parsed = json.loads(detail)
+        except (TypeError, ValueError):
+            continue
+        indicator_rows = extract_indicators(parsed)
+        if indicator_rows:
+            conn.executemany(
+                "INSERT OR IGNORE INTO paste_indicators "
+                "(paste_id, type, value_hash, first_line) VALUES (?, ?, ?, ?)",
+                [(r["id"], typ, value_hash, line)
+                 for typ, value_hash, line in indicator_rows],
+            )
+
+    conn.execute(
+        "INSERT INTO migration_state (key, value) "
+        "VALUES ('paste_indicators_rowid', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(cursor),),
+    )
+    conn.commit()
+    return len(rows)
+
+
 def get_sources(content_type=None):
     conn = get_conn()
     where, params = "", []
@@ -2059,6 +2340,8 @@ def clear_all_data():
     conn.execute("DROP TABLE IF EXISTS triage_suggestions")
     conn.execute("DROP TABLE IF EXISTS content_groups")
     conn.execute("DROP TABLE IF EXISTS paste_secret_types")
+    conn.execute("DROP TABLE IF EXISTS paste_indicators")
+    conn.execute("DROP TABLE IF EXISTS migration_state")
     conn.commit()
     conn.execute("PRAGMA synchronous=NORMAL")
     try:

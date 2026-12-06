@@ -22,6 +22,8 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     clear_all_data, DB_PATH, count_pastes, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, \
     backfill_meta_first_seen, TRIAGE_STATUSES, \
+    get_related_pastes, get_indicator_pastes, get_indicator_status, \
+    backfill_paste_indicators, INDICATOR_MAX_VALUE, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
@@ -245,6 +247,25 @@ async def lifespan(app: FastAPI):
                 time.sleep(0.05)
             if seen_total:
                 logger.info("first_seen backfill complete: %d pastes", seen_total)
+
+            # Build the indicator index for pastes indexed before it existed.
+            # New and changed pastes are handled by upsert_paste.
+            if not get_indicator_status().get("ready"):
+                indicator_total = 0
+                while True:
+                    n = backfill_paste_indicators()
+                    if not n:
+                        break
+                    indicator_total += n
+                    if indicator_total % 5000 < n:
+                        logger.info(
+                            "Indicator backfill: %d pastes processed", indicator_total
+                        )
+                    time.sleep(0.05)
+                if indicator_total:
+                    logger.info(
+                        "Indicator backfill complete: %d pastes", indicator_total
+                    )
         except Exception:
             logger.exception("Metadata backfill failed (non-fatal)")
 
@@ -599,6 +620,38 @@ def api_paste_detail(paste_id: str):
     if not paste:
         raise HTTPException(status_code=404, detail="Paste not found")
     return paste
+
+
+@app.get("/api/pastes/{paste_id}/related")
+def api_paste_related(
+    paste_id: str,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=200),
+):
+    """Identical-content copies of a paste, metadata only."""
+    data = get_related_pastes(paste_id, page=page, per_page=per_page)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Paste not found")
+    return data
+
+
+@app.get("/api/indicators/pastes")
+def api_indicator_pastes(
+    indicator_type: str = Query(..., alias="type", min_length=1),
+    value: str = Query(..., min_length=1, max_length=INDICATOR_MAX_VALUE),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=200),
+):
+    """Pastes containing an exact indicator value, metadata only."""
+    return get_indicator_pastes(
+        indicator_type, value, page=page, per_page=per_page
+    )
+
+
+@app.get("/api/indicators/status")
+def api_indicator_status():
+    """Whether the legacy indicator backfill has finished."""
+    return get_indicator_status()
 
 
 @app.patch("/api/pastes/{paste_id}/triage")

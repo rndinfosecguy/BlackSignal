@@ -75,6 +75,8 @@ SQLite creates `pastes.db-wal` and `pastes.db-shm` while the database is open, a
 - `paste_meta` stores content hash, priority score, a `first_seen` copy used by the priority order index, and review state.
 - `content_groups` stores duplicate-group sizes.
 - `paste_secret_types` stores detected secret categories for a paste.
+- `paste_indicators` stores hashed detection values for exact pivots, with a
+  `migration_state` cursor for the background legacy backfill.
 - `triage_suggestions` stores cached LLM suggestions by content hash.
 - `triage_events` is the triage audit trail.
 - `llm_usage` stores token and cost records per LLM request.

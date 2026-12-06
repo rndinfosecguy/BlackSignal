@@ -53,9 +53,10 @@ The indexer maintains:
 - `paste_meta`: content hash, priority, first_seen copy and triage-stale flag
 - `content_groups`: duplicate-group sizes
 - `paste_secret_types`: normalized secret-type membership
+- `paste_indicators`: hashed detection values used by investigation pivots
 - triage auto-copy from identical content
 
-Startup backfills missing metadata in small background batches.
+Startup backfills missing metadata in small background batches. The indicator backfill processes only pastes marked `has_secrets=1`, resumes after a restart and skips detection payloads over 2 MB.
 
 ## Progress
 

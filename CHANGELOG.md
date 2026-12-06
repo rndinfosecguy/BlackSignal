@@ -6,6 +6,38 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.27.0] - 2026-12-06
+
+### Added
+- Related copies panel in the paste detail: lists identical-content pastes with
+  source, filename and first-seen date, and opens them directly.
+- Indicator pivot: each detected value can be pivoted to every paste containing
+  the same exact value, with a paginated metadata-only result list.
+- Normalized `paste_indicators` table for exact pivots. New and changed pastes
+  update it during indexing; existing databases are backfilled in the
+  background.
+- `/api/pastes/{id}/related`, `/api/indicators/pastes` and
+  `/api/indicators/status` endpoints.
+- The paste detail view is responsive: a two-column content and investigation
+  sidebar at 1280px and wider, and full-screen Content, Findings and Triage tabs
+  below that. Triage sits above findings in the sidebar.
+- Paste content is always visible. The content toolbar keeps the copy action.
+- Detection rows use a fixed action column and a magnifier button for pivots.
+- The Related copies section shows up to three copies and can be expanded with
+  **Show all**; **Show fewer** returns to the preview.
+- The detected secrets list shows up to three findings and can be expanded the
+  same way.
+
+### Performance
+- Related-copy counts use the existing `idx_meta_hash` index. Lists return
+  metadata only and are capped at 200 rows per page.
+- Indicator lookups use a compact `WITHOUT ROWID` table and one covering index.
+  Common indicators switch to a first-seen scan instead of sorting every match.
+- The legacy indicator backfill runs in committed background batches, resumes
+  after restarts and skips pathological detection payloads.
+
+---
+
 ## [1.26.6] - 2026-12-06
 
 ### Fixed

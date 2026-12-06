@@ -11,8 +11,8 @@ import php from 'highlight.js/lib/languages/php'
 import java from 'highlight.js/lib/languages/java'
 import c from 'highlight.js/lib/languages/c'
 import markdown_h from 'highlight.js/lib/languages/markdown'
-import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch } from '../hooks/usePastes'
-import type { TriageEvent } from '../hooks/usePastes'
+import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch, fetchRelatedPastes, fetchIndicatorPastes, fetchIndicatorStatus } from '../hooks/usePastes'
+import type { TriageEvent, RelatedResult } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 
@@ -37,6 +37,10 @@ const TYPE_LANG_MAP: Record<string, string> = {
 const SCAN_LIMIT = 200000  // must match backend/detector.py scan_content() default
 const RENDER_LINE_LIMIT = 2000    // cap rendered lines to prevent browser freeze
 const RENDER_CHAR_LIMIT = 200000  // cap rendered chars to prevent browser freeze (matches backend scan limit)
+const INDICATOR_VALUE_MAX = 512   // must match backend/database.py
+const PREVIEW_COUNT = 3
+
+type DetailTab = 'content' | 'findings' | 'triage'
 
 interface Secret { type: string; line: number; match: string }
 interface PasteDetailData {
@@ -56,7 +60,7 @@ interface PasteDetailData {
   triage_suggestion_reason?: string
   duplicate_count?: number
 }
-interface Props { id: string; onClose: () => void; onTriageSaved?: () => void }
+interface Props { id: string; onClose: () => void; onTriageSaved?: () => void; onOpenPaste?: (id: string) => void }
 
 const TRIAGE_OPTIONS = [
   { id: 'new', label: 'New', color: '#8a8a8a' },
@@ -97,13 +101,28 @@ function TriageIcon({ id, size = 14 }: { id: string; size?: number }) {
   return <svg {...common}><circle cx="12" cy="12" r="9" /></svg>
 }
 
-export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
+export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }: Props) {
   const [paste, setPaste] = useState<PasteDetailData | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [contentVisible, setContentVisible] = useState(true)
+  const [mobileTab, setMobileTab] = useState<DetailTab>('content')
   const fetchReqId = useRef(0)
+
+  // Related copies and indicator pivot state.
+  const [related, setRelated] = useState<RelatedResult | null>(null)
+  const [relatedLoading, setRelatedLoading] = useState(false)
+  const [relatedMoreLoading, setRelatedMoreLoading] = useState(false)
+  const [relatedError, setRelatedError] = useState<string | null>(null)
+  const [relatedExpanded, setRelatedExpanded] = useState(false)
+  const [secretsExpanded, setSecretsExpanded] = useState(false)
+  const [indicatorReady, setIndicatorReady] = useState(true)
+  const [pivot, setPivot] = useState<{ type: string; value: string } | null>(null)
+  const [pivotData, setPivotData] = useState<RelatedResult | null>(null)
+  const [pivotLoading, setPivotLoading] = useState(false)
+  const [pivotError, setPivotError] = useState<string | null>(null)
+  const pivotReqId = useRef(0)
+  const pivotRef = useRef<HTMLDivElement | null>(null)
 
   // Triage state
   const [triageStatus, setTriageStatus] = useState('new')
@@ -136,7 +155,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
 
     // Fetch paste detail and LLM config in parallel
     Promise.all([
-      fetchPasteDetail(id),
+      fetchPasteDetail<PasteDetailData>(id),
       fetch('/api/llm/config').then(r => r.json()).then(d => d.configured).catch(() => false),
     ]).then(([p, configured]) => {
       if (fetchReqId.current !== reqId) return
@@ -144,8 +163,6 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
       setLlmConfigured(configured)
       setLoading(false)
       if (!p) setFetchError(true)
-      else if (p.secrets_detail && p.secrets_detail.length > 0) setContentVisible(false)
-      else setContentVisible(true)
       setTriageStatus(p?.triage_status || 'new')
       setTriageNote(p?.triage_note || '')
       setTriageMsg(null)
@@ -155,6 +172,53 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
       setFetchError(true)
     })
   }, [id])
+
+  const relatedCount = paste?.id === id ? (paste.duplicate_count || 0) : 0
+
+  useEffect(() => {
+    setMobileTab('content')
+    setSecretsExpanded(false)
+  }, [id])
+
+  useEffect(() => {
+    let cancelled = false
+    setRelated(null)
+    setRelatedError(null)
+    setRelatedLoading(false)
+    setRelatedMoreLoading(false)
+    setRelatedExpanded(false)
+    pivotReqId.current += 1
+    setPivot(null)
+    setPivotData(null)
+    setPivotError(null)
+    if (!relatedCount) return
+    setRelatedLoading(true)
+    fetchRelatedPastes(id)
+      .then(d => {
+        if (!cancelled) setRelated(d)
+      })
+      .catch(e => {
+        if (!cancelled) setRelatedError(e instanceof Error ? e.message : 'Failed to load related copies')
+      })
+      .finally(() => {
+        if (!cancelled) setRelatedLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [id, relatedCount])
+
+  useEffect(() => {
+    fetchIndicatorStatus()
+      .then(s => {
+        if (s) setIndicatorReady(!!s.ready)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (pivot) {
+      pivotRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [pivot])
 
   // Lock background scrolling while the modal is open.
   useEffect(() => lockScroll(), [])
@@ -256,6 +320,72 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
     URL.revokeObjectURL(url)
   }
 
+  const handlePivot = (indicatorType: string, value: string) => {
+    if (!value || value.length > INDICATOR_VALUE_MAX) return
+    const reqId = ++pivotReqId.current
+    setPivot({ type: indicatorType, value })
+    setPivotData(null)
+    setPivotError(null)
+    setPivotLoading(true)
+    fetchIndicatorPastes(indicatorType, value, 1)
+      .then(d => {
+        if (pivotReqId.current === reqId) setPivotData(d)
+      })
+      .catch(e => {
+        if (pivotReqId.current === reqId) {
+          setPivotError(e instanceof Error ? e.message : 'Failed to load indicator matches')
+        }
+      })
+      .finally(() => {
+        if (pivotReqId.current === reqId) setPivotLoading(false)
+      })
+  }
+
+  const handlePivotMore = () => {
+    if (!pivot || !pivotData || pivotData.page >= pivotData.total_pages) return
+    const reqId = ++pivotReqId.current
+    const nextPage = pivotData.page + 1
+    setPivotLoading(true)
+    fetchIndicatorPastes(pivot.type, pivot.value, nextPage)
+      .then(d => {
+        if (pivotReqId.current !== reqId || !d) return
+        setPivotData(prev => prev ? {
+          ...d,
+          results: [...prev.results, ...d.results],
+        } : d)
+      })
+      .catch(e => {
+        if (pivotReqId.current === reqId) {
+          setPivotError(e instanceof Error ? e.message : 'Failed to load more matches')
+        }
+      })
+      .finally(() => {
+        if (pivotReqId.current === reqId) setPivotLoading(false)
+      })
+  }
+
+  const openRelatedPaste = (pasteId: string) => {
+    if (onOpenPaste) onOpenPaste(pasteId)
+  }
+
+  const handleRelatedMore = () => {
+    if (!related || related.page >= related.total_pages || relatedMoreLoading) return
+    const nextPage = related.page + 1
+    setRelatedMoreLoading(true)
+    fetchRelatedPastes(id, nextPage)
+      .then(d => {
+        if (!d) return
+        setRelated(prev => prev ? {
+          ...d,
+          results: [...prev.results, ...d.results],
+        } : d)
+      })
+      .catch(e => {
+        setRelatedError(e instanceof Error ? e.message : 'Failed to load more copies')
+      })
+      .finally(() => setRelatedMoreLoading(false))
+  }
+
   const loadHistory = async () => {
     setHistoryLoading(true)
     setHistoryMsg(null)
@@ -275,7 +405,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
   }
 
   const refreshPaste = async () => {
-    const p = await fetchPasteDetail(id)
+    const p = await fetchPasteDetail<PasteDetailData>(id)
     if (!p) return
     setPaste(p)
     setTriageStatus(p.triage_status || 'new')
@@ -432,6 +562,16 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
 
   const currentTriage = TRIAGE_OPTIONS.find(o => o.id === triageStatus) || TRIAGE_OPTIONS[0]
   const savedTriage = TRIAGE_OPTIONS.find(o => o.id === (paste?.triage_status || 'new')) || TRIAGE_OPTIONS[0]
+  const relatedTotal = related?.total ?? relatedCount
+  const canExpandRelated = relatedTotal > PREVIEW_COUNT
+  const relatedVisible = related
+    ? (relatedExpanded ? related.results : related.results.slice(0, PREVIEW_COUNT))
+    : []
+  const secrets = paste?.secrets_detail || []
+  const secretsTotal = secrets.length
+  const canExpandSecrets = secretsTotal > PREVIEW_COUNT
+  const secretsVisible = secretsExpanded ? secrets : secrets.slice(0, PREVIEW_COUNT)
+  const findingsCount = secretsTotal + relatedTotal
   const suggestion = paste?.triage_suggestion ? {
     label: paste.triage_suggestion === 'false_positive' ? 'False positive'
       : paste.triage_suggestion === 'escalated' ? 'Needs action' : 'Reviewed',
@@ -445,7 +585,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
   const canReset = triageStatus !== 'new' || triageNote !== ''
 
   const highlighted = useMemo(() => {
-    if (!paste || !contentVisible) return ''
+    if (!paste) return ''
     const lang = TYPE_LANG_MAP[paste.content_type] || 'plaintext'
     const txt = paste.content || ''
     const isLong = txt.length > RENDER_CHAR_LIMIT
@@ -456,7 +596,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
       const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       return esc(input)
     }
-  }, [paste, contentVisible])
+  }, [paste])
 
   const highlightedLines = useMemo(
     () => (highlighted ? splitHighlighted(highlighted) : []),
@@ -483,9 +623,9 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
   )
 
   return (
-    <div onClick={handleCloseRequest} className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-4">
-      <div onClick={e => e.stopPropagation()} className="relative bg-[#0d0d0d] border border-[#222222] rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between p-4 border-b border-[#222222]">
+    <div onClick={handleCloseRequest} className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0d0d]/70 backdrop-blur-sm overflow-y-hidden p-0 xl:p-4">
+      <div onClick={e => e.stopPropagation()} className="relative flex h-[100dvh] max-h-none w-full flex-col overflow-hidden border-0 bg-[#0d0d0d] xl:h-[92vh] xl:max-h-[92vh] xl:max-w-7xl xl:rounded-xl xl:border xl:border-[#222222]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#222222] p-4">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-sm text-[#e8e8e8] font-medium whitespace-nowrap">{paste?.source || 'Paste Detail'}</span>
             <span className="text-xs text-[#666666] whitespace-nowrap">{paste?.content_type}</span>
@@ -510,7 +650,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             {/* LLM Summarize button */}
             <button onClick={handleLlmSummarize} disabled={llmLoading || !llmConfigured}
               className="text-xs px-3 py-1.5 rounded-md border border-[#ff004d]/40 text-[#ff004d] hover:bg-[#ff004d]/10 hover:border-[#ff004d] transition-all disabled:opacity-30 disabled:cursor-not-allowed"
@@ -530,6 +670,26 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
           </div>
         </div>
 
+        <div className="flex shrink-0 items-center gap-1 border-b border-[#222222] px-3 pt-2 xl:hidden">
+          {([
+            { id: 'content', label: 'Content' },
+            { id: 'findings', label: findingsCount ? `Findings (${findingsCount})` : 'Findings' },
+            { id: 'triage', label: 'Triage' },
+          ] as const).map(t => (
+            <button key={t.id} onClick={() => setMobileTab(t.id)}
+              className={`rounded-t-md border-b-2 px-3 py-2 text-xs transition-colors cursor-pointer ${
+                mobileTab === t.id
+                  ? 'border-[#ff004d] text-[#ff004d]'
+                  : 'border-transparent text-[#666666] hover:text-[#aaaaaa]'
+              }`}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
+          <div className={`${mobileTab === 'content' ? 'hidden' : 'flex'} min-h-0 flex-1 flex-col overflow-y-auto border-[#222222] xl:order-2 xl:flex xl:w-[40%] xl:min-w-[400px] xl:max-w-[520px] xl:flex-none xl:shrink-0 xl:border-l`}>
+            <div className={`${mobileTab === 'triage' ? 'block' : 'hidden'} xl:block`}>
         {paste && (
           <div className="border-b border-[#222222] p-4"
             style={{
@@ -597,7 +757,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
             </div>
 
             <div role="radiogroup" aria-label="Triage status"
-              className="grid grid-cols-2 gap-1 rounded-xl border border-[#222222] bg-[#090909] p-1 sm:grid-cols-4">
+              className="grid grid-cols-2 gap-1 rounded-xl border border-[#222222] bg-[#090909] p-1">
               {TRIAGE_OPTIONS.map(opt => {
                 const active = triageStatus === opt.id
                 return (
@@ -736,28 +896,237 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
           </div>
         )}
 
-        {paste && paste.secrets_detail && paste.secrets_detail.length > 0 && (
-          <div className="bg-[#0d0d0d] p-4 border-b border-[#222222]">
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-xs text-[#ff004d] font-medium">{paste.secrets_detail.length} secret{paste.secrets_detail.length === 1 ? '' : 's'} detected</div>
-              <button onClick={() => setContentVisible(!contentVisible)}
-                className="text-[11px] px-2.5 py-1.5 rounded-md border border-[#222222] text-[#00e5ff] hover:text-[#ff004d] transition-all cursor-pointer">
-                {contentVisible ? 'Hide content' : 'Show content'}
+            </div>
+            <div className={`${mobileTab === 'findings' ? 'block' : 'hidden'} xl:block`}>
+        {secretsTotal > 0 && (
+          <div className="border-b border-[#222222] bg-[#0d0d0d] p-4">
+            <button type="button" onClick={() => setSecretsExpanded(v => !v)}
+              disabled={!canExpandSecrets}
+              aria-expanded={secretsExpanded}
+              aria-controls="detected-secrets-list"
+              className={`flex w-full items-center justify-between gap-2 text-left ${
+                canExpandSecrets ? 'cursor-pointer' : 'cursor-default'
+              }`}>
+              <span className="text-xs font-medium text-[#ff004d]">
+                {secretsTotal} secret{secretsTotal === 1 ? '' : 's'} detected
+              </span>
+              {canExpandSecrets && (
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                  className={`text-[#666666] transition-transform ${secretsExpanded ? 'rotate-180' : ''}`}>
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              )}
+            </button>
+            <div id="detected-secrets-list" className="mt-2 space-y-0.5">
+              {secretsVisible.map((s, i) => {
+                const pivotable = !!s.match && s.match.length <= INDICATOR_VALUE_MAX
+                return (
+                  <div key={i}
+                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_28px] items-start gap-2 rounded px-1 py-1.5 text-xs leading-relaxed text-[#777777] transition-colors hover:bg-[#151515]">
+                    <span className="whitespace-nowrap text-[#ff004d]">ln {s.line}</span>
+                    <span className="max-w-[140px] truncate whitespace-nowrap text-[#ffd700]" title={s.type}>[{s.type}]</span>
+                    <span className="break-all text-[#555555]"
+                      style={{ fontFamily: 'var(--font-mono)' }}>{s.match}</span>
+                    <button onClick={() => handlePivot(s.type, s.match)} disabled={!pivotable}
+                      title={pivotable
+                        ? 'Find other pastes with this exact value'
+                        : 'Value is too long to pivot'}
+                      aria-label="Find other pastes with this value"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-[#555555] transition-colors hover:bg-[#00e5ff]/10 hover:text-[#00e5ff] disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7" />
+                        <path d="m21 21-4.3-4.3" />
+                      </svg>
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            {canExpandSecrets && (
+              <button onClick={() => setSecretsExpanded(v => !v)}
+                className="mt-2 w-full rounded-md border border-[#222222] px-2 py-1 text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] cursor-pointer">
+                {secretsExpanded ? 'Show fewer' : 'Show all'}
               </button>
-            </div>
-            <div className="space-y-0.5 max-h-40 overflow-y-auto">
-              {paste.secrets_detail.map((s, i) => (
-                <div key={i} className="text-xs text-[#777777] leading-relaxed">
-                  <span className="text-[#ff004d]">ln {s.line}</span>
-                  <span className="text-[#ffd700] ml-1">[{s.type}]</span>
-                  <span className="text-[#555555] ml-1" style={{ fontFamily: 'var(--font-mono)' }}>{s.match}</span>
-                </div>
-              ))}
-            </div>
+            )}
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto overflow-x-auto px-4 pt-4 pb-4" style={{ colorScheme: 'dark' }}>
+            {paste && (relatedCount > 0 || relatedLoading || relatedError || (related && related.total > 0)) && (
+              <div className="border-b border-[#222222] bg-[#0d0d0d] p-4">
+                <button type="button" onClick={() => setRelatedExpanded(v => !v)}
+                  disabled={!canExpandRelated}
+                  aria-expanded={relatedExpanded}
+                  aria-controls="related-copies-list"
+                  className={`flex w-full items-center justify-between gap-2 text-left ${
+                    canExpandRelated ? 'cursor-pointer' : 'cursor-default'
+                  }`}>
+                  <span className="text-[10px] tracking-[0.14em] text-[#666666]">
+                    RELATED COPIES {related
+                      ? `(${related.total})`
+                      : relatedTotal > 0
+                        ? `(${relatedTotal}${relatedTotal >= 100 ? '+' : ''})`
+                        : ''}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    {relatedExpanded && related && related.results.length < related.total && (
+                      <span className="text-[10px] text-[#555555]">
+                        Loaded {related.results.length} of {related.total}
+                      </span>
+                    )}
+                    {canExpandRelated && (
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                        className={`text-[#666666] transition-transform ${relatedExpanded ? 'rotate-180' : ''}`}>
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    )}
+                  </span>
+                </button>
+                <div id="related-copies-list" className="mt-2">
+                  {relatedLoading ? (
+                    <div className="text-[11px] text-[#555555]">Loading related copies...</div>
+                  ) : relatedError ? (
+                    <div className="text-[11px] text-[#ff004d]">{relatedError}</div>
+                  ) : !related ? (
+                    <div className="text-[11px] text-[#555555]">Related copies could not be loaded.</div>
+                  ) : (
+                    <>
+                      <div className="space-y-1">
+                        {relatedVisible.map(r => (
+                          <button key={r.id} onClick={() => openRelatedPaste(r.id)}
+                            className="w-full text-left rounded-md border border-[#1e1e1e] bg-[#0a0a0a] px-2.5 py-1.5 transition-colors hover:border-[#333333] cursor-pointer">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="text-[11px] text-[#e8e8e8]">{r.source}</span>
+                                <span className="truncate text-[10px] text-[#666666]"
+                                  style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                              </div>
+                              <span className="shrink-0 text-[10px] text-[#444444]">
+                                {r.first_seen ? r.first_seen.slice(0, 10) : ''}
+                              </span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                      {relatedExpanded && related.page < related.total_pages && (
+                        <button onClick={handleRelatedMore} disabled={relatedMoreLoading}
+                          className="mt-2 w-full rounded-md border border-[#222222] px-2 py-1 text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] disabled:opacity-30 cursor-pointer">
+                          {relatedMoreLoading ? 'Loading...' : 'Load more'}
+                        </button>
+                      )}
+                      {canExpandRelated && (
+                        <button onClick={() => setRelatedExpanded(v => !v)}
+                          className="mt-2 w-full rounded-md border border-[#222222] px-2 py-1 text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] cursor-pointer">
+                          {relatedExpanded ? 'Show fewer' : 'Show all'}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {pivot && (
+              <div ref={pivotRef} className="bg-[#0a0a0a] p-4 border-b border-[#222222]">
+                <div className="mb-2 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[10px] tracking-[0.14em] text-[#666666]">INDICATOR PIVOT</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-[#ffd700]">[{pivot.type}]</span>
+                      <code className="break-all text-[#00e5ff]"
+                        style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
+                    </div>
+                  </div>
+                  <button onClick={() => { setPivot(null); setPivotData(null); setPivotError(null) }}
+                    className="shrink-0 rounded border border-[#222222] px-2 py-0.5 text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] cursor-pointer">
+                    Close
+                  </button>
+                </div>
+                {!indicatorReady && (
+                  <div className="mb-2 rounded border border-[#ffd700]/25 bg-[#ffd700]/[0.06] px-2.5 py-1.5 text-[10px] text-[#ffd700]/90">
+                    The indicator index is still building. Results may be incomplete.
+                  </div>
+                )}
+                {pivotLoading && !pivotData ? (
+                  <div className="text-[11px] text-[#555555]">Searching...</div>
+                ) : pivotError || !pivotData ? (
+                  <div className="text-[11px] text-[#ff004d]">
+                    {pivotError || 'Failed to load indicator matches'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="mb-2 text-[11px] text-[#888888]">
+                      {(pivotData?.total ?? 0).toLocaleString()} paste{(pivotData?.total ?? 0) === 1 ? '' : 's'} contain this value
+                    </div>
+                    {(pivotData?.total ?? 0) === 0 ? (
+                      <div className="text-[11px] text-[#555555]">
+                        No matches yet{indicatorReady ? '.' : ' in the built portion of the index.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {pivotData?.results.map(r => (
+                          <button key={r.id} onClick={() => openRelatedPaste(r.id)}
+                            className="w-full text-left rounded-md border border-[#1e1e1e] bg-[#0d0d0d] px-2.5 py-1.5 transition-colors hover:border-[#333333] cursor-pointer">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="text-[11px] text-[#e8e8e8]">{r.source}</span>
+                                <span className="truncate text-[10px] text-[#666666]"
+                                  style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                              </div>
+                              <span className="shrink-0 text-[10px] text-[#444444]">
+                                {r.first_seen ? r.first_seen.slice(0, 10) : ''}
+                              </span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {pivotData && pivotData.page < pivotData.total_pages && (
+                      <button onClick={handlePivotMore} disabled={pivotLoading}
+                        className="mt-2 w-full rounded-md border border-[#222222] px-2 py-1 text-[10px] text-[#666666] transition-colors hover:text-[#bbbbbb] disabled:opacity-30 cursor-pointer">
+                        {pivotLoading ? 'Loading...' : 'Load more'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            </div>
+
+
+          </div>
+
+          <div className={`${mobileTab === 'content' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col xl:order-1 xl:flex`}>
+            <div className="flex shrink-0 items-center justify-between border-b border-[#222222] px-4 py-2">
+              <div className="text-[10px] tracking-[0.14em] text-[#666666]">CONTENT</div>
+              <div className="flex items-center gap-1.5">
+                <button onClick={handleCopy}
+                  title={copied ? 'Copied' : 'Copy paste content'}
+                  aria-label={copied ? 'Copied' : 'Copy paste content'}
+                  className={`flex h-7 w-7 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                    copied
+                      ? 'border-[#00e5ff]/50 text-[#00e5ff]'
+                      : 'border-[#222222] text-[#666666] hover:border-[#00e5ff] hover:text-[#00e5ff]'
+                  }`}>
+                  {copied ? (
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                  ) : (
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="12" height="12" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-4 pt-4 pb-4" style={{ colorScheme: 'dark' }}>
           {loading ? (
             <div className="flex items-center justify-center h-32 text-[#555555]">Loading...</div>
           ) : fetchError ? (
@@ -800,31 +1169,8 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
                 <div className="text-sm leading-relaxed" dangerouslySetInnerHTML={{ __html: llmResponseHtml }} />
               </div>
             )}
-            {paste && contentVisible && (
+            {paste && (
               <div className="flex-1 min-w-0">
-                <div className="sticky top-0 z-10 mb-1 flex justify-end">
-                  <button onClick={handleCopy}
-                    title={copied ? 'Copied' : 'Copy paste content'}
-                    aria-label={copied ? 'Copied' : 'Copy paste content'}
-                    className={`flex h-7 w-7 items-center justify-center rounded-md border bg-[#131313]/95 backdrop-blur-sm transition-colors cursor-pointer ${
-                      copied
-                        ? 'border-[#00e5ff]/50 text-[#00e5ff]'
-                        : 'border-[#222222] text-[#666666] hover:border-[#00e5ff] hover:text-[#00e5ff]'
-                    }`}>
-                    {copied ? (
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M20 6 9 17l-5-5" />
-                      </svg>
-                    ) : (
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="9" y="9" width="12" height="12" rx="2" />
-                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
                 {isTruncated && (
                   <div className="text-xs text-[#ffd700]/80 px-3 py-2 mb-2 bg-[#131313] rounded-md">
                     File is large - only first 2,000 lines or 200KB are shown.
@@ -857,6 +1203,9 @@ export default function PasteDetail({ id, onClose, onTriageSaved }: Props) {
             )}
             </>
           )}
+        </div>
+
+          </div>
         </div>
 
         {confirmSaveOpen && (
