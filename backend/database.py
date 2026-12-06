@@ -15,6 +15,11 @@ _local = threading.local()
 # priority sort falls back to reading first_seen from the pastes table.
 _meta_order_ready = False
 
+# Detail responses refuse to ship more detection JSON than this. Individual
+# rows above it are compacted in the background; the limit protects the API
+# if a legacy row is requested before that pass runs.
+SECRETS_DETAIL_MAX_BYTES = 2_000_000
+
 
 class QueryError(Exception):
     """Raised when a user-supplied FTS5 query is malformed."""
@@ -1800,7 +1805,16 @@ def get_paste_by_id(paste_id):
     conn = get_conn()
     row = conn.execute(
         """
-        SELECT p.*, m.content_hash, m.priority,
+        SELECT p.id, p.filename, p.source, p.content, p.content_type, p.size,
+               p.has_passwords, p.has_secrets,
+               CASE WHEN LENGTH(COALESCE(p.secrets_detail, '')) > ?
+                    THEN NULL ELSE p.secrets_detail END AS secrets_detail,
+               CASE WHEN LENGTH(COALESCE(p.secrets_detail, '')) > ?
+                    THEN 1 ELSE 0 END AS secrets_detail_truncated,
+               p.secret_types, p.snippet, p.first_seen, p.modified_at,
+               p.fully_scanned, p.triage_status, p.triage_note, p.triage_reviewer,
+               p.triage_updated_at, p.triage_auto, p.triage_source,
+               m.content_hash, m.priority,
                s.suggestion AS triage_suggestion,
                s.confidence AS triage_suggestion_confidence,
                s.reason AS triage_suggestion_reason,
@@ -1812,7 +1826,7 @@ def get_paste_by_id(paste_id):
         LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
         WHERE p.id = ?
         """,
-        (paste_id,),
+        (SECRETS_DETAIL_MAX_BYTES, SECRETS_DETAIL_MAX_BYTES, paste_id),
     ).fetchone()
     if row:
         d = dict(row)
@@ -1821,6 +1835,46 @@ def get_paste_by_id(paste_id):
         d["secret_types"] = [x for x in st.split(",") if x] if st else []
         return d
     return None
+
+
+def sanitize_oversized_secret_details(
+    max_bytes: int = SECRETS_DETAIL_MAX_BYTES, batch: int = 10
+) -> int:
+    """Rebuild detection JSON for rows bloated by uncapped `line_text` copies.
+
+    Rows written before the detector capped `line_text` can carry a copy of a
+    very long line for every finding. The largest one here is over 200 MB.
+    Parsing those payloads is slow and memory hungry, so this re-scans the
+    stored content instead (the same 200K window used at index time) and
+    rewrites the JSON. The finding types must match the existing
+    `secret_types`, otherwise the row is left alone and keeps being served as
+    a truncated detail rather than risking inconsistent counters.
+
+    Runs in the startup background thread. Returns the number of rows fixed.
+    """
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT id, content, secret_types FROM pastes "
+        "WHERE LENGTH(COALESCE(secrets_detail, '')) > ? LIMIT ?",
+        (max_bytes, batch),
+    ).fetchall()
+    if not rows:
+        return 0
+    from detector import scan_content
+
+    fixed = 0
+    for row in rows:
+        _has_passwords, _has_secrets, findings = scan_content(row["content"] or "")
+        types = ",".join(sorted({f["type"] for f in findings}))
+        if types != (row["secret_types"] or ""):
+            continue
+        conn.execute(
+            "UPDATE pastes SET secrets_detail = ? WHERE id = ?",
+            (json.dumps(findings) if findings else None, row["id"]),
+        )
+        conn.commit()
+        fixed += 1
+    return fixed
 
 
 def _page_payload(page, per_page, total, rows):

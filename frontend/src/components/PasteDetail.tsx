@@ -40,6 +40,7 @@ const TYPE_LANG_MAP: Record<string, string> = {
 const SCAN_LIMIT = 200000  // must match backend/detector.py scan_content() default
 const RENDER_LINE_LIMIT = 2000    // cap rendered lines to prevent browser freeze
 const RENDER_CHAR_LIMIT = 200000  // cap rendered chars to prevent browser freeze (matches backend scan limit)
+const MAX_HIGHLIGHT_HTML = 1500000  // above this the span markup costs more than it is worth
 const INDICATOR_VALUE_MAX = 512   // must match backend/database.py
 const PREVIEW_COUNT = 3
 
@@ -50,6 +51,7 @@ interface PasteDetailData {
   id: string; filename: string; source: string; content: string
   content_type: string; size: number; has_passwords: boolean
   has_secrets: boolean; secrets_detail: Secret[] | null; first_seen: string
+  secrets_detail_truncated?: number
   fully_scanned: boolean
   modified_at?: string | null
   triage_status?: string
@@ -623,14 +625,19 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
 
   const highlighted = useMemo(() => {
     if (!paste) return ''
-    const lang = TYPE_LANG_MAP[paste.content_type] || 'plaintext'
     const txt = paste.content || ''
-    const isLong = txt.length > RENDER_CHAR_LIMIT
-    const input = isLong ? txt.slice(0, RENDER_CHAR_LIMIT) : txt
+    const input = txt.length > RENDER_CHAR_LIMIT ? txt.slice(0, RENDER_CHAR_LIMIT) : txt
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const lang = TYPE_LANG_MAP[paste.content_type]
+    if (!lang) return esc(input)
     try {
-      return hljs.highlight(input, { language: lang }).value
+      const html = hljs.highlight(input, { language: lang }).value
+      // Minified JSON and similar inputs expand to megabytes of span markup.
+      // A single code node with that much HTML takes seconds to lay out, so
+      // keep the text readable and drop the colour for those pastes.
+      return html.length > MAX_HIGHLIGHT_HTML ? esc(input) : html
     } catch {
-      const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       return esc(input)
     }
   }, [paste])
@@ -638,6 +645,12 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   const highlightedLines = useMemo(
     () => (highlighted ? splitHighlighted(highlighted) : []),
     [highlighted],
+  )
+
+  // Enforce the line cap while rendering. `isTruncated` below explains it.
+  const visibleLines = useMemo(
+    () => highlightedLines.slice(0, RENDER_LINE_LIMIT),
+    [highlightedLines],
   )
 
   const isTruncated = useMemo(() => {
@@ -653,6 +666,34 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     if (paste?.secrets_detail) paste.secrets_detail.forEach(d => s.add(d.line))
     return s
   }, [paste])
+
+  // Build the rendered rows once per paste. Without this every keystroke in
+  // the triage note would rebuild thousands of line elements.
+  const contentLines = useMemo(
+    () => visibleLines.map((lineHtml, i) => (
+      <div key={i} className="flex items-start">
+        <code
+          className="hljs block shrink-0 select-none text-right"
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: 13,
+            lineHeight: 1.7,
+            color: 'var(--color-subtle)',
+            paddingRight: '0.75rem',
+            marginRight: '0.75rem',
+            borderRight: '1px solid var(--color-line)',
+            ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
+          }}
+        >{i + 1}</code>
+        <code
+          className="hljs block whitespace-pre flex-1 min-w-0"
+          style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.7 }}
+          dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
+        />
+      </div>
+    )),
+    [visibleLines, secretLines],
+  )
 
   const llmResponseHtml = useMemo(
     () => llmResponse ? renderMarkdown(llmResponse) : null,
@@ -934,6 +975,17 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
 
             </div>
             <div className={`${mobileTab === 'findings' ? 'block' : 'hidden'} xl:block`}>
+        {paste?.secrets_detail_truncated ? (
+          <div className="border-b border-line bg-surface p-4">
+            <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle">
+              Detections
+            </div>
+            <p className="mt-2 text-meta leading-relaxed text-muted">
+              Detection details for this paste are very large and are being
+              compacted in the background. Reload in a moment to see the findings.
+            </p>
+          </div>
+        ) : null}
         {secretsTotal > 0 && (
           <div className="border-b border-line bg-surface p-4">
             <button type="button" onClick={() => setSecretsExpanded(v => !v)}
@@ -1213,28 +1265,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                     Use the Download button to view the full content.
                   </div>
                 )}
-                {highlightedLines.map((lineHtml, i) => (
-                  <div key={i} className="flex items-start">
-                    <code
-                      className="hljs block shrink-0 select-none text-right"
-                      style={{
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 13,
-                        lineHeight: 1.7,
-                        color: 'var(--color-subtle)',
-                        paddingRight: '0.75rem',
-                        marginRight: '0.75rem',
-                        borderRight: '1px solid var(--color-line)',
-                        ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
-                      }}
-                    >{i + 1}</code>
-                    <code
-                      className="hljs block whitespace-pre flex-1 min-w-0"
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.7 }}
-                      dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
-                    />
-                  </div>
-                ))}
+                {contentLines}
               </div>
             )}
             </>

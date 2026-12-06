@@ -6,6 +6,26 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.28.1] - 2026-12-06
+
+### Fixed
+- Large pastes no longer freeze the detail view. Rendering stops at the 2,000
+  line cap the truncation notice already described, highlight markup over
+  1.5 MB such as minified JSON falls back to plain text, and line rows are
+  built once per paste instead of on every keystroke in the triage note.
+- Detection payloads are capped. Findings store at most 300 characters of
+  `line_text`; previously a single-line paste copied the whole line for every
+  finding, and the largest row here held 224 MB of duplicate text. The detail
+  endpoint returns `secrets_detail: null` with `secrets_detail_truncated: 1`
+  for anything over 2 MB until a background pass rebuilds the row from the
+  stored content.
+
+### API
+- The paste detail response adds `secrets_detail_truncated`. Existing fields
+  are unchanged. `/api/version` reports `1.28.1`.
+
+---
+
 ## [1.28.0] - 2026-12-06
 
 ### Added

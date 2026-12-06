@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.28.0**
+Current version: **1.28.1**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -13,7 +13,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/redoc` | ReDoc - clean scrollable API docs |
 | GET | `/api/pastes` | Paginated/searchable list. Params: `q`, `source` (repeatable), `content_type` (repeatable), `has_secrets`, `secret_type` (repeatable, OR), `triage_status` (repeatable, OR), `stale=true` (changed since triage), `sort=priority|duplicates` (default newest), `page`, `per_page`, `group_by` (source or content_type), `date_from` (YYYY-MM-DD), `date_to` (YYYY-MM-DD) |
 | GET | `/api/pastes/export` | Export search results as CSV or JSON. Params: same as `/api/pastes` (except `page`, `per_page`, `sort`) + `format=csv\|json` (default csv) + `include_content=true\|false` (default false) + `date_from`, `date_to`. Includes triage columns and honours the triage/stale filters |
-| GET | `/api/pastes/{id}` | Full paste content + detected secrets + triage state, `duplicate_count`, and auto-triage provenance |
+| GET | `/api/pastes/{id}` | Full paste content + detected secrets + triage state, `duplicate_count`, and auto-triage provenance. Detection JSON over 2 MB is returned as `secrets_detail: null` with `secrets_detail_truncated: 1` until the background compaction pass rebuilds the row |
 | GET | `/api/pastes/{id}/related` | Identical-content copies of a paste. Params: `page`, `per_page` (default 50, max 200). Returns `{ total, page, per_page, total_pages, results: [{ id, filename, source, first_seen }] }` and excludes the current paste |
 | GET | `/api/indicators/pastes` | Exact indicator pivot. Params: `type`, `value` (max 512 chars), `page`, `per_page` (default 50, max 200). Returns the same paginated metadata shape as `/api/pastes/{id}/related` |
 | GET | `/api/indicators/status` | Legacy indicator backfill status: `{ ready: bool, cursor: N }`. New and changed pastes are indexed immediately; `ready: false` means older rows are still being backfilled |
@@ -37,7 +37,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/indexer-info` | Update auto-index interval. Body: `{ "interval_seconds": N }` (minimum 3600) |
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex) |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.28.0" }` |
+| GET | `/api/version` | App version: `{ version: "1.28.1" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |

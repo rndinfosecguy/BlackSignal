@@ -433,7 +433,10 @@ def scan_content(content, scan_limit=None):
                     "type": name,
                     "line": i,
                     "match": group[:120],
-                    "line_text": line,
+                    # One copy per finding. Minified single-line pastes used to
+                    # duplicate the whole line thousands of times, producing
+                    # detail payloads measured in hundreds of megabytes.
+                    "line_text": line[:300],
                 })
 
     for pattern in SEARCH_TERM_PATTERNS:
@@ -445,7 +448,7 @@ def scan_content(content, scan_limit=None):
                     "type": "search_term",
                     "line": i,
                     "match": match.group()[:120],
-                    "line_text": line,
+                    "line_text": line[:300],
                 })
 
     has_passwords = any(f["type"] == "email:password" for f in findings)

@@ -24,7 +24,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     backfill_meta_first_seen, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
     backfill_paste_indicators, INDICATOR_MAX_VALUE, \
-    ensure_order_indexes, \
+    ensure_order_indexes, sanitize_oversized_secret_details, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
@@ -267,6 +267,22 @@ async def lifespan(app: FastAPI):
                     logger.info(
                         "Indicator backfill complete: %d pastes", indicator_total
                     )
+
+            # Compact legacy rows whose detection JSON duplicated a full line
+            # for every finding. These are served as truncated details until
+            # this finishes, so process them before the order index build.
+            compacted = 0
+            while True:
+                n = sanitize_oversized_secret_details()
+                if not n:
+                    break
+                compacted += n
+                time.sleep(0.05)
+            if compacted:
+                logger.info(
+                    "Compacted oversized detection payloads: %d pastes",
+                    compacted,
+                )
 
             # One-time order indexes for content-type/source paging. Built
             # here rather than in init_db so a large table scan never blocks
