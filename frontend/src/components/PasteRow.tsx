@@ -54,8 +54,8 @@ export default memo(function PasteRow({
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="max-w-[220px] truncate text-body text-ink" style={{ fontFamily: 'var(--font-mono)' }}>{filename}</span>
           {duplicate_count && duplicate_count > 0 ? (
-            <span className="shrink-0 text-label text-subtle" title={`${duplicate_count + 1}${duplicate_count >= 100 ? '+' : ''} identical pastes`}>
-              &times;{duplicate_count + 1}{duplicate_count >= 100 ? '+' : ''}
+            <span className="shrink-0 text-label text-subtle" title={`${(duplicate_count + 1).toLocaleString()} identical pastes`}>
+              &times;{(duplicate_count + 1).toLocaleString()}
             </span>
           ) : null}
         </span>

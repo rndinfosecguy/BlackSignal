@@ -34,6 +34,10 @@ Dates are based on commit timestamps (UTC+1).
   with a consistency check at startup and a full rebuild at most once a day.
 - Failed index or backfill phases roll back their open transaction, so a
   partial write cannot leave duplicate-group or other counters out of sync.
+- Duplicate counts shown on paste cards and rows are now exact, including
+  groups above 100. They come from the duplicate-group table used by the Most
+  duplicates sort, so the badge and the ordering always agree and no longer
+  stop at 101+.
 
 ### API
 - No contract changes. `/api/version` reports `1.28.2`.

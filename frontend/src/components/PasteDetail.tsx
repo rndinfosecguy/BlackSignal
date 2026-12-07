@@ -1285,12 +1285,8 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                 Apply to identical pastes?
               </div>
               <p className="mt-1.5 text-meta leading-relaxed text-muted">
-                This paste has {paste?.duplicate_count && paste.duplicate_count >= 100
-                  ? '100+'
-                  : paste?.duplicate_count || 0} identical {(paste?.duplicate_count || 0) === 1 ? 'copy' : 'copies'} in the index.
-                Apply this decision only here, or to all {paste?.duplicate_count && paste.duplicate_count >= 100
-                  ? 'of them'
-                  : `${(paste?.duplicate_count || 0) + 1} copies`}?
+                This paste has {(paste?.duplicate_count || 0).toLocaleString()} identical {(paste?.duplicate_count || 0) === 1 ? 'copy' : 'copies'} in the index.
+                Apply this decision only here, or to all {((paste?.duplicate_count || 0) + 1).toLocaleString()} copies?
               </p>
               <div className="mt-4 flex items-center justify-end gap-2">
                 <button onClick={() => setConfirmSaveOpen(false)}
@@ -1299,9 +1295,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                 </button>
                 <button onClick={() => performSave(false, true)} disabled={triageSaving}
                   className="rounded-control border border-accent/40 px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                  All {paste?.duplicate_count && paste.duplicate_count >= 100
-                    ? 'copies'
-                    : `${(paste?.duplicate_count || 0) + 1} copies`}
+                  All {((paste?.duplicate_count || 0) + 1).toLocaleString()} copies
                 </button>
                 <button onClick={() => performSave(false, false)} disabled={triageSaving}
                   className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">

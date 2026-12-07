@@ -922,9 +922,8 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
                p.triage_auto,
                s.suggestion AS triage_suggestion,
                s.confidence AS triage_suggestion_confidence,
-               (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
-                   WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
-                   LIMIT 100)) AS duplicate_count,
+               COALESCE((SELECT g.count - 1 FROM content_groups g
+                   WHERE g.content_hash = m.content_hash), 0) AS duplicate_count,
                CASE WHEN p.snippet = '' THEN substr(p.content, 1, 200) ELSE p.snippet END as snippet
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
@@ -997,9 +996,8 @@ def search_pastes(query=None, source=None, content_type=None,
                p.triage_auto,
                s.suggestion AS triage_suggestion,
                s.confidence AS triage_suggestion_confidence,
-               (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
-                   WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
-                   LIMIT 100)) AS duplicate_count,
+               COALESCE((SELECT g.count - 1 FROM content_groups g
+                   WHERE g.content_hash = m.content_hash), 0) AS duplicate_count,
                CASE WHEN p.snippet = '' THEN substr(p.content, 1, 200) ELSE p.snippet END as snippet
     """
 
@@ -1891,9 +1889,8 @@ def get_paste_by_id(paste_id):
                s.suggestion AS triage_suggestion,
                s.confidence AS triage_suggestion_confidence,
                s.reason AS triage_suggestion_reason,
-               (SELECT COUNT(*) FROM (SELECT 1 FROM paste_meta d
-                   WHERE d.content_hash = m.content_hash AND d.paste_id != p.id
-                   LIMIT 100)) AS duplicate_count
+               COALESCE((SELECT g.count - 1 FROM content_groups g
+                   WHERE g.content_hash = m.content_hash), 0) AS duplicate_count
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
         LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash

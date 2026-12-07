@@ -72,8 +72,8 @@ export default memo(function PasteCard(props: Props) {
             <span className="text-label text-info" title="Auto-applied from identical paste">auto</span>
           ) : null}
           {duplicate_count && duplicate_count > 0 ? (
-            <span className="text-label text-subtle" title={`${duplicate_count + 1}${duplicate_count >= 100 ? '+' : ''} pastes with identical content`}>
-              &times;{duplicate_count + 1}{duplicate_count >= 100 ? '+' : ''}
+            <span className="text-label text-subtle" title={`${(duplicate_count + 1).toLocaleString()} pastes with identical content`}>
+              &times;{(duplicate_count + 1).toLocaleString()}
             </span>
           ) : null}
           {triage_note && triage_note.length > 0 && (
