@@ -47,6 +47,15 @@ def get_index_progress():
     return dict(_index_progress)
 
 
+def is_index_running() -> bool:
+    """True while an index pass holds the write pipeline.
+
+    Checks the lock as well as the progress flag. Callers that wait for the
+    indexer must not miss the short window at startup before progress is set.
+    """
+    return _index_lock.locked() or bool(_index_progress.get("running"))
+
+
 def set_index_running(running: bool, phase: str = ""):
     """Set the running state and phase of the indexer.
     Used by purge to mark itself running before the long clear_all_data() call."""
@@ -237,7 +246,10 @@ def index_all_pastes(scan_limit=None, incremental=False):
                         commit=False,
                     )
                     indexed_count += 1
-                    if indexed_count % 500 == 0:
+                    # Small committed batches keep the write lock from being
+                    # held for more than a few rows. Background backfills and
+                    # triage writes use the same connection timeout.
+                    if indexed_count % 100 == 0:
                         get_conn().commit()
 
                 fill()
@@ -291,7 +303,10 @@ def index_all_pastes(scan_limit=None, incremental=False):
                         commit=False,
                     )
                     indexed_count += 1
-                    if indexed_count % 500 == 0:
+                    # Small committed batches keep the write lock from being
+                    # held for more than a few rows. Background backfills and
+                    # triage writes use the same connection timeout.
+                    if indexed_count % 100 == 0:
                         get_conn().commit()
                 except Exception as e:
                     logger.warning("Failed to process %s: %s", f["path"], e)

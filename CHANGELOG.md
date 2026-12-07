@@ -14,6 +14,12 @@ Dates are based on commit timestamps (UTC+1).
   79 KB hex paste that took about 60 seconds to scan now takes about 60
   milliseconds. Long lines also yield between patterns, and API requests now
   time out and retry instead of stalling the index-status poll forever.
+- Startup backfills wait for the initial index pass and retry when the database
+  is busy, instead of aborting with `database is locked`. Each backfill phase
+  now fails independently, so a lock error cannot skip the indicator backfill,
+  payload compaction or order index build. The indexer commits every 100 rows
+  instead of every 500, so it does not hold the write lock long enough to trip
+  the 10 second SQLite timeout.
 
 ### API
 - No contract changes. `/api/version` reports `1.28.2`.

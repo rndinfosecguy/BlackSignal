@@ -3,6 +3,7 @@ import csv
 import io
 import logging
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -19,7 +20,7 @@ import uvicorn
 
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
-    clear_all_data, DB_PATH, count_pastes, \
+    clear_all_data, DB_PATH, count_pastes, get_conn, \
     QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, \
     backfill_meta_first_seen, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
@@ -31,7 +32,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_triage_history, get_triage_activity, get_triage_activity_grouped, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events
-from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval
+from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval, is_index_running
 import llm
 import reports
 import auth
@@ -198,17 +199,54 @@ async def lifespan(app: FastAPI):
 
     init_db()
 
+    # Start the initial index pass before the background helpers below. The
+    # backfill used to start first and could read `running` before the index
+    # thread set it, then write while the indexer held the write lock and fail
+    # with "database is locked".
+    index_thread = threading.Thread(target=index_all_pastes, daemon=True)
+    index_thread.start()
+    while index_thread.is_alive() and not is_index_running():
+        time.sleep(0.05)
+
+    def _wait_for_index_idle():
+        # Covers scheduled runs that start after the initial pass as well.
+        while is_index_running():
+            time.sleep(2)
+
+    def _retry_locked(fn, *args, **kwargs):
+        """Run a backfill batch, waiting out a concurrent index write."""
+        for attempt in range(10):
+            try:
+                return fn(*args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == 9:
+                    raise
+                logger.warning(
+                    "Backfill write hit a busy database; waiting for the indexer"
+                )
+                try:
+                    get_conn().rollback()
+                except sqlite3.Error:
+                    pass
+                _wait_for_index_idle()
+                # The lock may belong to a short writer (triage, a commit)
+                # rather than an index run. Give it a moment before retrying.
+                time.sleep(1)
+        return 0
+
+    def _run_phase(label, fn):
+        try:
+            fn()
+        except Exception:
+            logger.exception("%s failed (non-fatal)", label)
+
     # Warm the stats cache in a background thread. Running this directly here
     # would block ASGI startup and delay the UI. The aggregate is index-backed
     # now, but keeping it off the startup path avoids competing with the initial
     # index run for I/O.
     def _warm_stats():
         try:
-            # Wait for the initial index run to finish: it starts immediately at
-            # boot and the UI blocks data calls while indexing anyway, so scanning
-            # now would only compete with it for CPU/IO.
-            while get_index_progress().get("running"):
-                time.sleep(2)
+            _wait_for_index_idle()
             _get_stats_cached(None, None, None, None, (), None, None)
         except Exception:
             logger.exception("Stats warm-up failed (non-fatal)")
@@ -217,14 +255,16 @@ async def lifespan(app: FastAPI):
 
     # Hash/priority metadata for rows indexed before paste_meta existed. Runs
     # after the initial index pass and in small batches so it never competes
-    # with indexing for the write lock.
+    # with indexing for the write lock. Each phase is independent: one failure
+    # must not skip the later phases (notably the order index build).
     def _backfill_meta():
-        try:
-            while get_index_progress().get("running"):
-                time.sleep(2)
+        _wait_for_index_idle()
+
+        def metadata():
             total = 0
             while True:
-                n = backfill_meta()
+                _wait_for_index_idle()
+                n = _retry_locked(backfill_meta)
                 if not n:
                     break
                 total += n
@@ -235,72 +275,79 @@ async def lifespan(app: FastAPI):
                 rebuild_content_groups()
                 logger.info("Metadata backfill complete: %d pastes", total)
 
+        def first_seen():
             # Copy first_seen into paste_meta for rows created before that
             # column existed. Batched so startup never waits for a full scan.
             seen_total = 0
             while True:
-                n = backfill_meta_first_seen()
+                _wait_for_index_idle()
+                n = _retry_locked(backfill_meta_first_seen)
                 if not n:
                     break
                 seen_total += n
                 if seen_total % 5000 < n:
-                    logger.info("first_seen backfill: %d pastes processed", seen_total)
+                    logger.info(
+                        "first_seen backfill: %d pastes processed", seen_total
+                    )
                 time.sleep(0.05)
             if seen_total:
                 logger.info("first_seen backfill complete: %d pastes", seen_total)
 
+        def indicators():
             # Build the indicator index for pastes indexed before it existed.
             # New and changed pastes are handled by upsert_paste.
-            if not get_indicator_status().get("ready"):
-                indicator_total = 0
-                while True:
-                    n = backfill_paste_indicators()
-                    if not n:
-                        break
-                    indicator_total += n
-                    if indicator_total % 5000 < n:
-                        logger.info(
-                            "Indicator backfill: %d pastes processed", indicator_total
-                        )
-                    time.sleep(0.05)
-                if indicator_total:
+            if get_indicator_status().get("ready"):
+                return
+            indicator_total = 0
+            while True:
+                _wait_for_index_idle()
+                n = _retry_locked(backfill_paste_indicators)
+                if not n:
+                    break
+                indicator_total += n
+                if indicator_total % 5000 < n:
                     logger.info(
-                        "Indicator backfill complete: %d pastes", indicator_total
+                        "Indicator backfill: %d pastes processed", indicator_total
                     )
+                time.sleep(0.05)
+            if indicator_total:
+                logger.info(
+                    "Indicator backfill complete: %d pastes", indicator_total
+                )
 
+        def compact():
             # Compact legacy rows whose detection JSON duplicated a full line
             # for every finding. These are served as truncated details until
             # this finishes, so process them before the order index build.
             compacted = 0
             while True:
-                n = sanitize_oversized_secret_details()
+                _wait_for_index_idle()
+                n = _retry_locked(sanitize_oversized_secret_details)
                 if not n:
                     break
                 compacted += n
                 time.sleep(0.05)
             if compacted:
                 logger.info(
-                    "Compacted oversized detection payloads: %d pastes",
-                    compacted,
+                    "Compacted oversized detection payloads: %d pastes", compacted
                 )
 
+        def order_indexes():
             # One-time order indexes for content-type/source paging. Built
             # here rather than in init_db so a large table scan never blocks
-            # ASGI startup, and after the index pass/backfills so it does not
-            # compete for the write lock. No-op on every later startup.
-            while get_index_progress().get("running"):
-                time.sleep(2)
+            # ASGI startup. No-op on every later startup.
+            _wait_for_index_idle()
             built = ensure_order_indexes()
             if built:
-                logger.info(
-                    "Built filter order indexes: %s", ", ".join(built)
-                )
-        except Exception:
-            logger.exception("Metadata backfill failed (non-fatal)")
+                logger.info("Built filter order indexes: %s", ", ".join(built))
+
+        _run_phase("Metadata backfill", metadata)
+        _run_phase("first_seen backfill", first_seen)
+        _run_phase("Indicator backfill", indicators)
+        _run_phase("Detection payload compaction", compact)
+        _run_phase("Order index build", order_indexes)
 
     threading.Thread(target=_backfill_meta, daemon=True).start()
-
-    threading.Thread(target=index_all_pastes, daemon=True).start()
     start_scheduler(settings.get_interval(REINDEX_INTERVAL))
     yield
 
