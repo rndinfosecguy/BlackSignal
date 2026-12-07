@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.28.2] - 2026-12-07
+
+### Fixed
+- Indexing a paste with a very long single line no longer blocks the API. The
+  email patterns skip lines without an `@` and use bounded quantifiers, so a
+  79 KB hex paste that took about 60 seconds to scan now takes about 60
+  milliseconds. Long lines also yield between patterns, and API requests now
+  time out and retry instead of stalling the index-status poll forever.
+
+### API
+- No contract changes. `/api/version` reports `1.28.2`.
+
+---
+
 ## [1.28.1] - 2026-12-06
 
 ### Fixed

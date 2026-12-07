@@ -11,7 +11,7 @@ if not os.path.exists(SEARCH_TERMS_FILE):
 # ── Email:password ───────────────────────────────────────────────────────────
 # Require 6+ chars on the password side with at least one non-alpha character.
 EMAIL_PASS_RE = re.compile(
-    r'[\w.+-]+@[\w-]+\.[\w.-]+[\s]*:[\s]*(?=[^\s]*[^a-zA-Z\s][^\s]*)[^\s]{6,}',
+    r'[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,255}[\s]*:[\s]*(?=[^\s]*[^a-zA-Z\s][^\s]*)[^\s]{6,}',
     re.IGNORECASE
 )
 
@@ -117,7 +117,7 @@ _BASE64_CHARS = set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 
 # Standalone email (not in email:password format)
 PERSONAL_EMAIL_RE = re.compile(
-    r'[\w.+-]{2,}@[\w-]{3,}\.[a-z]{2,}',
+    r'[\w.+-]{2,64}@[\w-]{3,63}\.[a-z]{2,24}',
     re.IGNORECASE
 )
 
@@ -256,7 +256,14 @@ def scan_content(content, scan_limit=None):
         # Fast pre-filter: skip lines that can't match any pattern
         if not _HAS_TRIGGER.search(line):
             continue
+        # An email needs an '@'. Without this guard the greedy local-part
+        # quantifiers backtrack over every start position of a long line. A
+        # single 79 KB hex line used to spend ~60 s here (30 s per email
+        # pattern) and held the GIL, stalling the API while indexing.
+        has_at = "@" in line
         for name, pattern in SCAN_PATTERNS:
+            if not has_at and (name == "email:password" or name == "personal_email"):
+                continue
             for match in pattern.finditer(line):
                 group = match.group()
 
@@ -438,6 +445,11 @@ def scan_content(content, scan_limit=None):
                     # detail payloads measured in hundreds of megabytes.
                     "line_text": line[:300],
                 })
+            # Long lines are common in scraped data (minified JSON, hex dumps).
+            # Yield between patterns so the ASGI event loop is not starved for
+            # the whole line.
+            if len(line) > 10000:
+                time.sleep(0)
 
     for pattern in SEARCH_TERM_PATTERNS:
         for i, line in enumerate(lines, 1):
@@ -450,6 +462,8 @@ def scan_content(content, scan_limit=None):
                     "match": match.group()[:120],
                     "line_text": line[:300],
                 })
+            if len(line) > 10000:
+                time.sleep(0)
 
     has_passwords = any(f["type"] == "email:password" for f in findings)
     has_secrets = len(findings) > 0

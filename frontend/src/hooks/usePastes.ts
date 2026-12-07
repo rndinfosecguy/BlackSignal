@@ -77,13 +77,19 @@ function queryString(state: FilterState): string {
   return qp.toString()
 }
 
-async function fetchJson<T>(path: string): Promise<T | null> {
+async function fetchJson<T>(path: string, timeoutMs = 20000): Promise<T | null> {
+  // A request that never settles would stall the index-status polling loop and
+  // leave the UI waiting forever. Abort it and let the caller retry.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const r = await fetch(path)
+    const r = await fetch(path, { signal: controller.signal })
     if (!r.ok) return null
     return await r.json() as T
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
