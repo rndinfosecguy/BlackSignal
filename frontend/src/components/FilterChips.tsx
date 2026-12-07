@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { sourceColor } from '../lib/utils'
+import { lockScroll } from '../lib/scrollLock'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import Button from '../ui/Button'
 
@@ -129,6 +130,12 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
   }
 
   useFocusTrap(drawerRef, showOverlay)
+
+  // Keep the page behind the drawer from scrolling.
+  useEffect(() => {
+    if (!showOverlay) return
+    return lockScroll()
+  }, [showOverlay])
 
   // Escape closes overlay
   useEffect(() => {

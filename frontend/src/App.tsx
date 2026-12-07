@@ -240,6 +240,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
     return lockScroll()
   }, [showLlmReport])
 
+  // Lock the page behind the triage dialogs. Reference counted, so it can
+  // stack with the report modal and the triage progress window.
+  useEffect(() => {
+    if (!(confirmTriage || showTriageModal || confirmTriageCancel || confirmLlmCancel)) return
+    return lockScroll()
+  }, [confirmTriage, showTriageModal, confirmTriageCancel, confirmLlmCancel])
+
   const applyAll = useCallback((overrides: Overrides) => {
     const nextQuery = overrides.q !== undefined ? overrides.q : query
     const nextSources = overrides.sources !== undefined ? overrides.sources : activeSources

@@ -20,6 +20,9 @@ Dates are based on commit timestamps (UTC+1).
   payload compaction or order index build. The indexer commits every 100 rows
   instead of every 500, so it does not hold the write lock long enough to trip
   the 10 second SQLite timeout.
+- The filter drawer and the LLM triage dialogs now lock background scrolling
+  while open, matching the paste detail, report viewer and reindex
+  confirmation.
 
 ### API
 - No contract changes. `/api/version` reports `1.28.2`.
