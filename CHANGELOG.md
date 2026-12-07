@@ -24,6 +24,16 @@ Dates are based on commit timestamps (UTC+1).
   while open, matching the paste detail, report viewer and reindex
   confirmation.
 
+### Performance
+- New pastes skip the FTS existence check, which scanned the entire FTS
+  content table. On the current database a new-paste upsert drops from about
+  11 ms to under 1 ms, and the cost no longer grows with the number of indexed
+  pastes.
+- Duplicate-group counts are no longer rebuilt at the end of every index run.
+  They are maintained in the same transaction as insert, update and delete,
+  with a rebuild only when the table is empty or after a legacy metadata
+  backfill.
+
 ### API
 - No contract changes. `/api/version` reports `1.28.2`.
 

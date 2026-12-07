@@ -11,7 +11,7 @@ from indexer import walk_pastes, detect_content_type
 from database import (upsert_paste, get_indexed_ids, get_indexed_mtimes,
                       delete_paste, get_conn, get_stats, get_sources,
                       get_content_types, get_secret_types, search_pastes,
-                      rebuild_content_groups, prune_triage_events)
+                      prune_triage_events)
 from detector import scan_content
 import settings
 
@@ -341,11 +341,9 @@ def index_all_pastes(scan_limit=None, incremental=False):
         _last_reindex_result.pop("last_error", None)
         _last_reindex_result.pop("last_error_at", None)
 
-        try:
-            rebuild_content_groups()
-        except Exception:
-            logger.exception("Content group rebuild failed (non-fatal)")
-
+        # Duplicate-group counts are maintained incrementally inside
+        # upsert_paste/delete_paste in the same transaction. Rebuilding the
+        # whole table here made every run O(N) even when nothing changed.
         _warm_os_cache()
 
         try:

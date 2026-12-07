@@ -744,13 +744,26 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
             )
 
     fts_content = content[:50000]
-    existing = conn.execute("SELECT id FROM pastes_fts WHERE id = ?", (paste_id,)).fetchone()
-    if existing:
-        conn.execute("UPDATE pastes_fts SET filename=?, source=?, content_type=?, content=? WHERE id=?",
-                     (filename, source, content_type, fts_content, paste_id))
+    if old_row is None and old_meta is None:
+        # Both the paste and its metadata are new, so no FTS row can exist:
+        # they are written in the same transaction and purged together.
+        # Skipping the existence check avoids a full scan of the FTS content
+        # table on every new file, which used to grow with the index size.
+        conn.execute(
+            "INSERT INTO pastes_fts (id, filename, source, content_type, content) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (paste_id, filename, source, content_type, fts_content),
+        )
     else:
-        conn.execute("INSERT INTO pastes_fts (id, filename, source, content_type, content) VALUES (?, ?, ?, ?, ?)",
-                     (paste_id, filename, source, content_type, fts_content))
+        existing = conn.execute(
+            "SELECT id FROM pastes_fts WHERE id = ?", (paste_id,)
+        ).fetchone()
+        if existing:
+            conn.execute("UPDATE pastes_fts SET filename=?, source=?, content_type=?, content=? WHERE id=?",
+                         (filename, source, content_type, fts_content, paste_id))
+        else:
+            conn.execute("INSERT INTO pastes_fts (id, filename, source, content_type, content) VALUES (?, ?, ?, ?, ?)",
+                         (paste_id, filename, source, content_type, fts_content))
 
     # Auto-copy the most recent triage decision from an identical paste. Only
     # applies while this row is still `new`; never overwrites a decision.
