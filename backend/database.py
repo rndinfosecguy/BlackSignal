@@ -166,6 +166,66 @@ def rebuild_content_groups() -> None:
     _rebuild_content_groups(get_conn())
 
 
+_CONTENT_GROUPS_STAMP = "content_groups_rebuilt_at"
+
+
+def _mark_content_groups_rebuilt(conn) -> None:
+    conn.execute(
+        "INSERT INTO migration_state (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (_CONTENT_GROUPS_STAMP, _now_iso()),
+    )
+    conn.commit()
+
+
+def _content_groups_due(conn, max_age_seconds: int) -> bool:
+    row = conn.execute(
+        "SELECT value FROM migration_state WHERE key = ?",
+        (_CONTENT_GROUPS_STAMP,),
+    ).fetchone()
+    if row is None:
+        return True
+    try:
+        last = datetime.fromisoformat(row["value"])
+    except (TypeError, ValueError):
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last).total_seconds() >= max_age_seconds
+
+
+def ensure_content_groups() -> bool:
+    """Rebuild duplicate-group counts when their totals disagree.
+
+    Counts are maintained transactionally on every write. This repairs a
+    restored, manually edited or partially aborted database. The rebuild reads
+    only paste_meta.content_hash, so it stays cheap relative to indexing.
+    """
+    conn = get_conn()
+    expected = conn.execute(
+        "SELECT COUNT(*) FROM paste_meta "
+        "WHERE content_hash IS NOT NULL AND content_hash != ''"
+    ).fetchone()[0]
+    actual = conn.execute(
+        "SELECT COALESCE(SUM(count), 0) FROM content_groups"
+    ).fetchone()[0]
+    if expected == actual:
+        return False
+    _rebuild_content_groups(conn)
+    _mark_content_groups_rebuilt(conn)
+    return True
+
+
+def refresh_content_groups(max_age_seconds: int = 86400) -> bool:
+    """Fully rebuild duplicate-group counts at most once per interval."""
+    conn = get_conn()
+    if not _content_groups_due(conn, max_age_seconds):
+        return False
+    _rebuild_content_groups(conn)
+    _mark_content_groups_rebuilt(conn)
+    return True
+
+
 def init_db():
     conn = get_conn()
     conn.execute("PRAGMA journal_mode=WAL")

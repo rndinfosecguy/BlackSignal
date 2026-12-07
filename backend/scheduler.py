@@ -11,7 +11,7 @@ from indexer import walk_pastes, detect_content_type
 from database import (upsert_paste, get_indexed_ids, get_indexed_mtimes,
                       delete_paste, get_conn, get_stats, get_sources,
                       get_content_types, get_secret_types, search_pastes,
-                      prune_triage_events)
+                      refresh_content_groups, prune_triage_events)
 from detector import scan_content
 import settings
 
@@ -342,8 +342,15 @@ def index_all_pastes(scan_limit=None, incremental=False):
         _last_reindex_result.pop("last_error_at", None)
 
         # Duplicate-group counts are maintained incrementally inside
-        # upsert_paste/delete_paste in the same transaction. Rebuilding the
-        # whole table here made every run O(N) even when nothing changed.
+        # upsert_paste/delete_paste in the same transaction. Rebuild the whole
+        # table only once a day as a safety net; the per-run rebuild made every
+        # pass O(N) even when nothing changed.
+        try:
+            if refresh_content_groups():
+                logger.info("Refreshed duplicate group counts")
+        except Exception:
+            logger.exception("Content group refresh failed (non-fatal)")
+
         _warm_os_cache()
 
         try:
@@ -355,6 +362,12 @@ def index_all_pastes(scan_limit=None, incremental=False):
 
         return result
     except Exception as e:
+        # Discard a partially written batch so the paste rows and the
+        # duplicate-group/secret-type counters cannot diverge.
+        try:
+            get_conn().rollback()
+        except Exception:
+            pass
         logger.exception("Indexing failed")
         _last_reindex_result["last_error"] = str(e) or e.__class__.__name__
         _last_reindex_result["last_error_at"] = _now_iso()

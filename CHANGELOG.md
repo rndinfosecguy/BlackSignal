@@ -31,8 +31,9 @@ Dates are based on commit timestamps (UTC+1).
   pastes.
 - Duplicate-group counts are no longer rebuilt at the end of every index run.
   They are maintained in the same transaction as insert, update and delete,
-  with a rebuild only when the table is empty or after a legacy metadata
-  backfill.
+  with a consistency check at startup and a full rebuild at most once a day.
+- Failed index or backfill phases roll back their open transaction, so a
+  partial write cannot leave duplicate-group or other counters out of sync.
 
 ### API
 - No contract changes. `/api/version` reports `1.28.2`.

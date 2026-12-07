@@ -28,7 +28,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     ensure_order_indexes, sanitize_oversized_secret_details, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
-    rebuild_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
+    ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
     get_triage_history, get_triage_activity, get_triage_activity_grouped, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events
@@ -238,6 +238,12 @@ async def lifespan(app: FastAPI):
         try:
             fn()
         except Exception:
+            # Discard a partially written batch so the paste rows and the
+            # counters they update cannot diverge.
+            try:
+                get_conn().rollback()
+            except sqlite3.Error:
+                pass
             logger.exception("%s failed (non-fatal)", label)
 
     # Warm the stats cache in a background thread. Running this directly here
@@ -272,7 +278,6 @@ async def lifespan(app: FastAPI):
                     logger.info("Metadata backfill: %d pastes processed", total)
                 time.sleep(0.05)
             if total:
-                rebuild_content_groups()
                 logger.info("Metadata backfill complete: %d pastes", total)
 
         def first_seen():
@@ -332,6 +337,14 @@ async def lifespan(app: FastAPI):
                     "Compacted oversized detection payloads: %d pastes", compacted
                 )
 
+        def content_groups():
+            # Counts are maintained transactionally on every write. This is a
+            # startup repair for restored, manually edited or aborted runs.
+            if ensure_content_groups():
+                logger.info(
+                    "Rebuilt duplicate group counts after a consistency check"
+                )
+
         def order_indexes():
             # One-time order indexes for content-type/source paging. Built
             # here rather than in init_db so a large table scan never blocks
@@ -343,6 +356,7 @@ async def lifespan(app: FastAPI):
 
         _run_phase("Metadata backfill", metadata)
         _run_phase("first_seen backfill", first_seen)
+        _run_phase("Duplicate group check", content_groups)
         _run_phase("Indicator backfill", indicators)
         _run_phase("Detection payload compaction", compact)
         _run_phase("Order index build", order_indexes)
