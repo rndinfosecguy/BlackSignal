@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.28.2**
+Current version: **1.29.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -33,11 +33,12 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/types` | Content-type distribution. Optional: `?source=` |
 | GET | `/api/secret-types` | Detected secret categories with counts. Optional: `?source=`, `?content_type=` |
 | GET | `/api/index-status` | Indexer progress: `{ running, current, total, phase }` |
-| GET | `/api/indexer-info` | Scheduler info: `{ interval_seconds, next_run, running }`. The interval is persisted in `data/settings.json` and survives restarts. |
+| GET | `/api/indexer-info` | Scheduler info: `{ interval_seconds, next_run, running, fast_purge }`. `fast_purge` is true when the instance runs in Docker or `FAST_PURGE=1` is set. The interval is persisted in `data/settings.json` and survives restarts. |
 | POST | `/api/indexer-info` | Update auto-index interval. Body: `{ "interval_seconds": N }` (minimum 3600) |
-| POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex) |
+| POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex). Returns 409 when an index run is active |
+| POST | `/api/purge/fast` | Fast purge for large databases. Deletes the database file and restarts the backend, then reindexes. Requires Docker (or `FAST_PURGE=1`). Returns `{ status, mode }`; 403 when unavailable and 409 while an index run is active |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.28.2" }` |
+| GET | `/api/version` | App version: `{ version: "1.29.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |

@@ -56,6 +56,22 @@ def is_index_running() -> bool:
     return _index_lock.locked() or bool(_index_progress.get("running"))
 
 
+def reserve_index_run() -> bool:
+    """Reserve the index pipeline for a maintenance operation.
+
+    Returns False when an index pass is already running. The caller either
+    exits the process (fast purge) or releases the lock on failure.
+    """
+    return _index_lock.acquire(blocking=False)
+
+
+def release_index_run() -> None:
+    try:
+        _index_lock.release()
+    except RuntimeError:
+        pass
+
+
 def set_index_running(running: bool, phase: str = ""):
     """Set the running state and phase of the indexer.
     Used by purge to mark itself running before the long clear_all_data() call."""

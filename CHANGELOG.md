@@ -6,6 +6,29 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.29.0] - 2026-12-08
+
+### Added
+- `purge.sh` performs an offline purge for large databases. It stops the stack,
+  removes `data/pastes.db` and its WAL files, and starts it again, which avoids
+  the table-drop traversal that takes minutes on a 10 GB database. Settings,
+  reports and credentials are kept.
+- Config → Maintenance exposes **Fast purge and restart** on Docker instances
+  (or with `FAST_PURGE=1`). It deletes the database file, restarts the backend
+  and reindexes from scratch. The action requires a typed `PURGE` confirmation,
+  shows a countdown, reloads the UI when the backend answers, refuses to run
+  while an index pass is active, and leaves settings, reports and credentials
+  untouched.
+- New `POST /api/purge/fast` endpoint for the fast purge. It returns 403 when
+  the feature is disabled and 409 while an index pass is active.
+- `/api/indexer-info` now reports `fast_purge`, which the UI uses to decide
+  whether to show the action.
+
+### API
+- No breaking changes. `/api/version` reports `1.29.0`.
+
+---
+
 ## [1.28.2] - 2026-12-07
 
 ### Fixed

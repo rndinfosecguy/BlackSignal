@@ -79,6 +79,7 @@ interface IndexerInfo {
   interval_seconds: number
   next_run: string | null
   running: boolean
+  fast_purge?: boolean
 }
 
 interface UsageGroup extends LlmUsageTotals {
@@ -188,9 +189,10 @@ function UsageTable({ title, rows, label }: {
 
 interface Props {
   onReindex: (mode: string) => void
+  onFastPurgeStarted?: () => void
 }
 
-export default function ConfigTab({ onReindex }: Props) {
+export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('maintenance')
   const reindexModalRef = useRef<HTMLDivElement | null>(null)
   const [dbStats, setDbStats] = useState<DbStats | null>(null)
@@ -204,6 +206,11 @@ export default function ConfigTab({ onReindex }: Props) {
   const [saveMsg, setSaveMsg] = useState<string | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [confirmReindex, setConfirmReindex] = useState<string | null>(null)
+  const [confirmFastPurge, setConfirmFastPurge] = useState(false)
+  const [fastPurgeInput, setFastPurgeInput] = useState('')
+  const [fastPurgeError, setFastPurgeError] = useState<string | null>(null)
+  const [fastPurging, setFastPurging] = useState(false)
+  const fastPurgeRef = useRef<HTMLDivElement | null>(null)
   const [editingInterval, setEditingInterval] = useState(false)
   const [intervalValue, setIntervalValue] = useState('')
   const [intervalError, setIntervalError] = useState<string | null>(null)
@@ -264,12 +271,39 @@ export default function ConfigTab({ onReindex }: Props) {
   }, [])
 
   useFocusTrap(reindexModalRef, !!confirmReindex)
+  useFocusTrap(fastPurgeRef, confirmFastPurge)
 
   // Lock background scrolling while the reindex confirmation is open.
   useEffect(() => {
     if (!confirmReindex) return
     return lockScroll()
   }, [confirmReindex])
+
+  useEffect(() => {
+    if (!confirmFastPurge) return
+    return lockScroll()
+  }, [confirmFastPurge])
+
+  const handleFastPurge = async () => {
+    if (fastPurgeInput !== 'PURGE' || fastPurging) return
+    setFastPurging(true)
+    setFastPurgeError(null)
+    try {
+      const res = await fetch('/api/purge/fast', { method: 'POST' })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setFastPurgeError(body.detail || `Request failed (HTTP ${res.status})`)
+        setFastPurging(false)
+        return
+      }
+      // The backend exits and restarts. Hand control to the app-level
+      // countdown, which reloads the page when the backend answers.
+      onFastPurgeStarted?.()
+    } catch {
+      setFastPurgeError('The backend did not accept the request')
+      setFastPurging(false)
+    }
+  }
 
   const handleEdit = () => {
     setEditValue('')
@@ -660,6 +694,28 @@ export default function ConfigTab({ onReindex }: Props) {
               Execute purge
             </button>
           </details>
+
+          {indexerInfo?.fast_purge && (
+            <details className="border border-line rounded-panel p-4">
+              <summary className="text-sm font-medium text-accent cursor-pointer">
+                Fast purge (large databases)
+              </summary>
+              <div className="mt-3 text-xs text-accent/80 leading-relaxed">
+                Deletes the database file and restarts the backend, then reindexes
+                from scratch. This avoids the table-drop traversal that can take
+                minutes on multi-gigabyte databases. The app is unavailable for a
+                few seconds. Settings, reports and credentials are kept.
+              </div>
+              <button onClick={() => {
+                  setFastPurgeInput('')
+                  setFastPurgeError(null)
+                  setConfirmFastPurge(true)
+                }}
+                className="w-full mt-3 text-sm px-4 py-2 rounded-control border border-accent text-accent hover:bg-accent/5 transition-all cursor-pointer">
+                Fast purge and restart
+              </button>
+            </details>
+          )}
         </div>
       </div>
 
@@ -1012,6 +1068,50 @@ export default function ConfigTab({ onReindex }: Props) {
                 </>
               )
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Fast purge confirmation modal */}
+      {confirmFastPurge && (
+        <div onClick={() => { if (!fastPurging) setConfirmFastPurge(false) }}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-bg/70 p-4">
+          <div ref={fastPurgeRef} tabIndex={-1} role="dialog" aria-modal="true"
+            aria-label="Fast purge confirmation"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-modal border border-line bg-surface p-6 focus:outline-none focus-visible:outline-none">
+            <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>
+              Fast purge and restart?
+            </div>
+            <div className="text-xs text-subtle mb-4 leading-relaxed">
+              This deletes the database file and restarts the backend. The app is
+              unavailable for a few seconds, then reindexes from scratch. Settings,
+              reports and credentials are kept. Type{' '}
+              <span className="font-medium text-ink">PURGE</span> to confirm.
+            </div>
+            <input
+              value={fastPurgeInput}
+              onChange={e => setFastPurgeInput(e.target.value)}
+              disabled={fastPurging}
+              autoFocus
+              placeholder="PURGE"
+              aria-label="Type PURGE to confirm"
+              className="w-full rounded-control border border-line bg-bg px-3 py-2 text-sm text-ink outline-none transition-colors focus:border-accent disabled:opacity-60"
+            />
+            {fastPurgeError && (
+              <div role="alert" className="mt-2 text-label text-accent">{fastPurgeError}</div>
+            )}
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button onClick={() => setConfirmFastPurge(false)} disabled={fastPurging}
+                className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink disabled:opacity-40 cursor-pointer">
+                Cancel
+              </button>
+              <button onClick={handleFastPurge}
+                disabled={fastPurgeInput !== 'PURGE' || fastPurging}
+                className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                {fastPurging ? 'Restarting...' : 'Delete and restart'}
+              </button>
+            </div>
           </div>
         </div>
       )}

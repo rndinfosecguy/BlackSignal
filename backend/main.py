@@ -3,6 +3,7 @@ import csv
 import io
 import logging
 import shutil
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -32,7 +33,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_triage_history, get_triage_activity, get_triage_activity_grouped, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events
-from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval, is_index_running
+from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval, is_index_running, reserve_index_run, release_index_run
 import llm
 import reports
 import auth
@@ -54,6 +55,10 @@ sys.setswitchinterval(0.001)
 STATIC_DIR = os.environ.get("STATIC_DIR", "/app/static")
 REINDEX_INTERVAL = int(os.environ.get("REINDEX_INTERVAL", "300"))
 AUTH_DISABLED = os.environ.get("AUTH_DISABLED", "").strip().lower() in ("1", "true", "yes")
+FAST_PURGE = (
+    os.environ.get("FAST_PURGE", "").strip().lower() in ("1", "true", "yes")
+    or os.path.exists("/.dockerenv")
+)
 
 try:
     # Check multiple locations: repo root (dev) and /app (Docker)
@@ -182,6 +187,34 @@ def clear_stats_cache():
     _get_triage_insights_cached.cache_clear()
 
 
+def _fast_purge_marker() -> str:
+    return DB_PATH + ".purge-pending"
+
+
+def _cleanup_fast_purge() -> None:
+    """Remove leftovers from a fast purge that restarted the process.
+
+    The purge deletes the database before exiting. A request in flight can
+    recreate an empty file or WAL between the delete and the exit, so the
+    marker tells the next startup to remove everything before init_db().
+    """
+    if DB_PATH == ":memory:":
+        return
+    marker = _fast_purge_marker()
+    if not os.path.exists(marker):
+        return
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.remove(DB_PATH + suffix)
+        except FileNotFoundError:
+            pass
+    try:
+        os.remove(marker)
+    except FileNotFoundError:
+        pass
+    logger.info("Fast purge: removed leftover database files")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if AUTH_DISABLED:
@@ -197,6 +230,7 @@ async def lifespan(app: FastAPI):
     settings.migrate_legacy_openrouter()
     settings.drop_obsolete_keys()
 
+    _cleanup_fast_purge()
     init_db()
 
     # Start the initial index pass before the background helpers below. The
@@ -876,7 +910,9 @@ def api_last_reindex():
 
 @app.get("/api/indexer-info")
 def api_indexer_info():
-    return get_scheduler_info()
+    info = get_scheduler_info()
+    info["fast_purge"] = FAST_PURGE and DB_PATH != ":memory:"
+    return info
 
 
 @app.post("/api/indexer-info")
@@ -896,6 +932,9 @@ def api_indexer_info_set(body: dict = Body(...)):
 def api_reindex(mode: str = Query("standard", description="'standard', 'comprehensive', or 'purge'")):
     clear_cache()
     if mode == "purge":
+        if is_index_running():
+            raise HTTPException(status_code=409, detail="An index run is already in progress")
+
         def _purge():
             set_index_running(True, phase="purging database")
             clear_all_data()
@@ -905,6 +944,54 @@ def api_reindex(mode: str = Query("standard", description="'standard', 'comprehe
         scan_limit = 0 if mode == "comprehensive" else None
         threading.Thread(target=index_all_pastes, daemon=True, kwargs={"scan_limit": scan_limit}).start()
     return {"status": "started", "mode": mode}
+
+
+def _fast_purge_exit():
+    # Let the HTTP response reach the browser, then exit. Docker's restart
+    # policy starts a fresh instance, which recreates the schema and reindexes.
+    time.sleep(1.5)
+    os.kill(os.getpid(), signal.SIGTERM)
+    # If the server does not shut down (for example when it is not the process
+    # manager's child), make sure the deleted database cannot be used in place.
+    time.sleep(5)
+    os._exit(0)
+
+
+@app.post("/api/purge/fast")
+def api_fast_purge():
+    """Delete the database file and restart the process.
+
+    Dropping the tables is proportional to database size. Removing the file is
+    constant time, which matters on multi-gigabyte databases.
+    """
+    if not FAST_PURGE or DB_PATH == ":memory:":
+        raise HTTPException(
+            status_code=403, detail="Fast purge is not enabled on this instance"
+        )
+    if not reserve_index_run():
+        raise HTTPException(status_code=409, detail="An index run is already in progress")
+
+    try:
+        set_index_running(True, phase="purging database")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                os.remove(DB_PATH + suffix)
+            except FileNotFoundError:
+                pass
+        marker = _fast_purge_marker()
+        with open(marker, "w") as fh:
+            fh.write("pending\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        logger.exception("Fast purge failed")
+        release_index_run()
+        set_index_running(False)
+        raise HTTPException(status_code=500, detail="Fast purge failed")
+
+    logger.info("Fast purge requested; restarting the process")
+    threading.Thread(target=_fast_purge_exit, daemon=True).start()
+    return {"status": "restarting", "mode": "fast-purge"}
 
 
 # --- LLM / OpenRouter -------------------------------------------------------

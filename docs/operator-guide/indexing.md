@@ -33,6 +33,20 @@ Drops the paste, FTS and triage tables and rebuilds from raw files.
 - LLM usage history is kept.
 - Use only when a full rebuild is intended.
 
+### Offline purge for large databases
+
+Dropping the paste and FTS tables is proportional to database size. On a multiple GB database the `purging database` phase can take minutes because SQLite walks every page to free it.
+
+Deleting the database file is constant time:
+
+```bash
+./purge.sh
+```
+
+The script stops the stack, removes `data/pastes.db` together with its WAL and shared-memory files, then starts it again. Settings, reports, credentials and `raw_pastes/` are kept. The app recreates the schema and runs a full reindex. Use `./purge.sh --yes` for unattended runs.
+
+The in-app Purge remains useful for smaller databases because it keeps the service running. On an instance that runs in Docker, Config → Maintenance also shows **Fast purge and restart**, which performs the same file deletion and restart from the web UI. It is guarded by a typed `PURGE` confirmation, shows a countdown, and reloads the page when the backend answers. It is only shown when `fast_purge` is available (`/.dockerenv` or `FAST_PURGE=1`).
+
 ## Automatic reindexing
 
 The scheduler runs a standard reindex at the configured interval. Incremental runs skip files whose modification time has not changed.

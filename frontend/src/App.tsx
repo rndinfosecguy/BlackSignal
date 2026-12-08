@@ -31,6 +31,10 @@ const AUTO_CATEGORIES = [
 
 type AuthState = 'checking' | 'authenticated' | 'unauthenticated'
 
+// Fast purge deletes the database and restarts the backend. Give Docker time
+// to bring it back before reloading the page.
+const FAST_PURGE_RELOAD_SECONDS = 15
+
 const Icons = {
   group: (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -159,6 +163,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
   // Computed filter state flags (used before the dashboard section)
   const [currentTab, setCurrentTab] = useState('dashboard')
   const [reindexToast, setReindexToast] = useState<string | null>(null)
+  const [restartCountdown, setRestartCountdown] = useState<number | null>(null)
   const [llmReportRunning, setLlmReportRunning] = useState(false)
   const [llmReportProgress, setLlmReportProgress] = useState<{ current: number; total: number; phase?: string; usage?: LlmUsageTotals | null } | null>(null)
   const [llmReportResult, setLlmReportResult] = useState<string | null>(null)
@@ -729,6 +734,42 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
   const indexing = indexStatus.running
 
+  // Fast purge countdown. When it reaches zero, wait for the backend to answer
+  // and then reload. The overlay is rendered before the indexing overlay so the
+  // countdown stays visible even after the new instance starts indexing.
+  useEffect(() => {
+    if (restartCountdown === null) return
+    if (restartCountdown > 0) {
+      const timer = setTimeout(
+        () => setRestartCountdown(n => (n === null ? null : n - 1)),
+        1000,
+      )
+      return () => clearTimeout(timer)
+    }
+    let cancelled = false
+    const waitForBackend = async () => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 5000)
+      try {
+        const res = await fetch('/api/version', {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (res.ok) {
+          if (!cancelled) window.location.reload()
+          return
+        }
+      } catch {
+        // Backend still restarting.
+      } finally {
+        clearTimeout(timer)
+      }
+      if (!cancelled) setTimeout(waitForBackend, 2000)
+    }
+    waitForBackend()
+    return () => { cancelled = true }
+  }, [restartCountdown])
+
   const progressPct = indexStatus.total > 0
     ? Math.round((indexStatus.current / indexStatus.total) * 100)
     : 0
@@ -790,7 +831,37 @@ function MainApp({ username, onLogout }: MainAppProps) {
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-control focus:bg-accent focus:px-3 focus:py-2 focus:text-bg">
         Skip to content
       </a>
-      {indexing ? (
+      {restartCountdown !== null ? (
+        /* Fast purge restart overlay. Rendered before the indexing overlay so
+           the countdown stays visible when the new instance starts indexing. */
+        <div className="min-h-screen flex flex-col items-center justify-center px-6">
+          <img src="/bs_logo.png" alt="BlackSignal" className="h-24 mb-8 opacity-60" />
+          <div className="w-full max-w-md">
+            <div className="flex justify-between text-body text-subtle mb-2">
+              <span>Purging and restarting...</span>
+              <span>
+                {restartCountdown > 0
+                  ? `Reloading in ${restartCountdown}s`
+                  : 'Waiting for the backend...'}
+              </span>
+            </div>
+            <div className="w-full h-2 bg-raised rounded-full overflow-hidden">
+              <div
+                className="h-full bg-accent rounded-full transition-all duration-1000 ease-linear"
+                style={{
+                  width: `${restartCountdown > 0
+                    ? Math.round(((FAST_PURGE_RELOAD_SECONDS - restartCountdown) / FAST_PURGE_RELOAD_SECONDS) * 100)
+                    : 100}%`,
+                }}
+              />
+            </div>
+            <p className="text-meta text-subtle text-center mt-3">
+              The database is being recreated. This page reloads automatically
+              when the backend is ready.
+            </p>
+          </div>
+        </div>
+      ) : indexing ? (
         /* Full-screen indexing overlay whenever the indexer is active */
         <div className="min-h-screen flex flex-col items-center justify-center px-6">
           <img src="/bs_logo.png" alt="BlackSignal" className="h-24 mb-8 opacity-60" />
@@ -1063,7 +1134,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
           {currentTab === 'reports' && <ReportArchive />}
           {currentTab === 'activity' && <TriageActivity onOpenPaste={setDetailId} />}
-          {currentTab === 'config' && <ConfigTab onReindex={triggerReindex} />}
+          {currentTab === 'config' && (
+            <ConfigTab
+              onReindex={triggerReindex}
+              onFastPurgeStarted={() => setRestartCountdown(FAST_PURGE_RELOAD_SECONDS)}
+            />
+          )}
           </main>
           <footer className="mx-auto max-w-7xl px-4 pb-6 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center gap-4 border-t border-line pt-5 text-meta text-subtle">
