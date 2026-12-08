@@ -127,6 +127,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   const [pivotData, setPivotData] = useState<RelatedResult | null>(null)
   const [pivotLoading, setPivotLoading] = useState(false)
   const [pivotError, setPivotError] = useState<string | null>(null)
+  const [pivotExpanded, setPivotExpanded] = useState(false)
   const pivotReqId = useRef(0)
   const pivotRef = useRef<HTMLDivElement | null>(null)
 
@@ -135,7 +136,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   const [triageNote, setTriageNote] = useState('')
   const [triageSaving, setTriageSaving] = useState(false)
   const [triageMsg, setTriageMsg] = useState<string | null>(null)
-  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+  const [applyToIdentical, setApplyToIdentical] = useState(true)
   const [undoBatchId, setUndoBatchId] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<TriageEvent[]>([])
@@ -184,6 +185,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   useEffect(() => {
     setMobileTab('content')
     setSecretsExpanded(false)
+    setApplyToIdentical(true)
   }, [id])
 
   useEffect(() => {
@@ -197,6 +199,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     setPivot(null)
     setPivotData(null)
     setPivotError(null)
+    setPivotExpanded(false)
     if (!relatedCount) return
     setRelatedLoading(true)
     fetchRelatedPastes(id)
@@ -287,18 +290,17 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`
   }, [triageNote, paste])
 
-  // Close the save-confirmation popup on Escape; otherwise close the modal.
+  // Close the modal on Escape.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (confirmSaveOpen) { setConfirmSaveOpen(false); return }
       if (confirmClose) { setConfirmClose(false); return }
       if (llmLoading) { setConfirmClose(true); return }
       onClose()
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [onClose, confirmSaveOpen, confirmClose, llmLoading])
+  }, [onClose, confirmClose, llmLoading])
 
   const handleCopy = () => {
     if (!paste) return
@@ -365,6 +367,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     setPivot({ type: indicatorType, value })
     setPivotData(null)
     setPivotError(null)
+    setPivotExpanded(false)
     setPivotLoading(true)
     fetchIndicatorPastes(indicatorType, value, 1)
       .then(d => {
@@ -495,7 +498,6 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     if (!paste || triageSaving) return
     const status = reset ? 'new' : triageStatus
     const note = reset ? '' : triageNote
-    setConfirmSaveOpen(false)
     setTriageSaving(true)
     setTriageMsg(null)
     setUndoBatchId(null)
@@ -537,11 +539,8 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
 
   const handleSaveClick = () => {
     if (!paste || triageSaving) return
-    if (paste.duplicate_count && paste.duplicate_count > 0) {
-      setConfirmSaveOpen(true)
-    } else {
-      performSave(false, false)
-    }
+    const applyAll = applyToIdentical && (paste.duplicate_count || 0) > 0
+    performSave(false, applyAll)
   }
 
   const handleAcceptSuggestion = async () => {
@@ -610,6 +609,11 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   const secretsTotal = secrets.length
   const canExpandSecrets = secretsTotal > PREVIEW_COUNT
   const secretsVisible = secretsExpanded ? secrets : secrets.slice(0, PREVIEW_COUNT)
+  const pivotTotal = pivotData?.total ?? 0
+  const canExpandPivot = pivotTotal > PREVIEW_COUNT
+  const pivotVisible = pivotData
+    ? (pivotExpanded ? pivotData.results : pivotData.results.slice(0, PREVIEW_COUNT))
+    : []
   const findingsCount = secretsTotal + relatedTotal
   const suggestion = paste?.triage_suggestion ? {
     label: paste.triage_suggestion === 'false_positive' ? 'False positive'
@@ -877,6 +881,22 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
               />
             </div>
 
+            {paste && (paste.duplicate_count || 0) > 0 && (
+              <label className="mt-2.5 flex items-start gap-2 text-label text-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={applyToIdentical}
+                  onChange={e => setApplyToIdentical(e.target.checked)}
+                  disabled={triageSaving}
+                  className="mt-0.5 accent-accent"
+                />
+                <span>
+                  Apply this decision to all{' '}
+                  {((paste.duplicate_count || 0) + 1).toLocaleString()} identical copies when saving
+                </span>
+              </label>
+            )}
+
             <div className="mt-2.5 flex items-center justify-between gap-3">
               <div className="min-h-[26px] flex items-center">
                 {triageMsg && <span role="status" aria-live="polite" className="text-label text-muted">{triageMsg}</span>}
@@ -1128,7 +1148,12 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                         style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
                     </div>
                   </div>
-                  <button onClick={() => { setPivot(null); setPivotData(null); setPivotError(null) }}
+                  <button onClick={() => {
+                      setPivot(null)
+                      setPivotData(null)
+                      setPivotError(null)
+                      setPivotExpanded(false)
+                    }}
                     className="shrink-0 rounded border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
                     Close
                   </button>
@@ -1155,7 +1180,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                       </div>
                     ) : (
                       <div className="space-y-1">
-                        {pivotData?.results.map(r => (
+                        {pivotVisible.map(r => (
                           <button key={r.id} onClick={() => openRelatedPaste(r.id)}
                             className="w-full text-left rounded-control border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
                             <div className="flex items-center justify-between gap-2">
@@ -1172,10 +1197,16 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                         ))}
                       </div>
                     )}
-                    {pivotData && pivotData.page < pivotData.total_pages && (
+                    {pivotExpanded && pivotData && pivotData.page < pivotData.total_pages && (
                       <button onClick={handlePivotMore} disabled={pivotLoading}
                         className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
                         {pivotLoading ? 'Loading...' : 'Load more'}
+                      </button>
+                    )}
+                    {canExpandPivot && (
+                      <button onClick={() => setPivotExpanded(v => !v)}
+                        className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
+                        {pivotExpanded ? 'Show fewer' : 'Show all'}
                       </button>
                     )}
                   </>
@@ -1275,36 +1306,6 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
           </div>
         </div>
 
-        {confirmSaveOpen && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center rounded-modal bg-bg/75 p-6"
-            onClick={() => setConfirmSaveOpen(false)}>
-            <div role="dialog" aria-modal="true" aria-labelledby="triage-confirm-title"
-              onClick={e => e.stopPropagation()}
-              className="w-full max-w-sm rounded-modal border border-line-strong bg-raised p-5 shadow-2xl">
-              <div id="triage-confirm-title" className="text-body-lg font-medium text-ink">
-                Apply to identical pastes?
-              </div>
-              <p className="mt-1.5 text-meta leading-relaxed text-muted">
-                This paste has {(paste?.duplicate_count || 0).toLocaleString()} identical {(paste?.duplicate_count || 0) === 1 ? 'copy' : 'copies'} in the index.
-                Apply this decision only here, or to all {((paste?.duplicate_count || 0) + 1).toLocaleString()} copies?
-              </p>
-              <div className="mt-4 flex items-center justify-end gap-2">
-                <button onClick={() => setConfirmSaveOpen(false)}
-                  className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink cursor-pointer">
-                  Cancel
-                </button>
-                <button onClick={() => performSave(false, true)} disabled={triageSaving}
-                  className="rounded-control border border-accent/40 px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                  All {((paste?.duplicate_count || 0) + 1).toLocaleString()} copies
-                </button>
-                <button onClick={() => performSave(false, false)} disabled={triageSaving}
-                  className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                  Just this paste
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
         {confirmClose && (
           <div className="absolute inset-0 z-30 flex items-center justify-center rounded-modal bg-bg/75 p-6"
             onClick={() => setConfirmClose(false)}>

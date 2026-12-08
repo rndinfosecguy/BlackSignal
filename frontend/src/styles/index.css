@@ -124,6 +124,25 @@ body {
   }
 }
 
+/* Indeterminate bar shown while a search or filter request is in flight. */
+@keyframes search-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
+.search-progress-bar {
+  animation: search-progress 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-progress-bar {
+    animation: none !important;
+    transform: none !important;
+    width: 100% !important;
+    opacity: 0.5;
+  }
+}
+
 .hljs {
   background: transparent !important;
   padding: 0 !important;

@@ -15,6 +15,8 @@ A note and the signed-in reviewer are saved with the decision.
 
 BlackSignal groups pastes by content hash. A decision can be applied to every identical paste instead of only the current row.
 
+When the paste has identical copies, the triage panel shows an **Apply this decision to all N identical copies when saving** checkbox. It is enabled by default; clear it to save only the current paste. **Reset** always applies to the current paste only.
+
 - Existing decisions are never overwritten by auto-apply.
 - Manual bulk apply updates every paste in the content group.
 - New duplicates can inherit the most recent decision during indexing.

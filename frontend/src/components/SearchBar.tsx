@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import IconButton from '../ui/IconButton'
+import Spinner from '../ui/Spinner'
 
 interface Props {
   /** Active search term from the parent (persists across tab switches). */
@@ -81,9 +82,7 @@ export default function SearchBar({ value, onSearch, loading }: Props) {
           aria-label="Search pastes"
           className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-ink text-body-lg placeholder:text-subtle"
         />
-        {loading && (
-          <span className="text-subtle text-meta ml-2">searching...</span>
-        )}
+        {loading && <Spinner size={14} className="ml-2" />}
         {text ? (
           <IconButton label="Clear search" onClick={handleClear} className="ml-2">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"

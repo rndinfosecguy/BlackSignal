@@ -18,6 +18,8 @@ import MenuButton from './components/MenuButton'
 import AppHeader from './components/AppHeader'
 import Button from './ui/Button'
 import EmptyState from './ui/EmptyState'
+import Spinner from './ui/Spinner'
+import { useDelayedLoading } from './lib/useDelayedLoading'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
@@ -139,6 +141,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
     applyFilters, refreshPastes, fetchDashboardData, fetchStats,
     triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   } = usePastes()
+
+  const showSearchLoading = useDelayedLoading(loading)
 
   const [query, setQuery] = useState('')
   const [activeSources, setActiveSources] = useState<string[]>([])
@@ -937,6 +941,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
             </div>
 
             <div className="space-y-3">
+              {showSearchLoading && (
+                <div className="h-0.5 overflow-hidden rounded-full bg-line"
+                  role="progressbar" aria-label="Updating results">
+                  <div className="search-progress-bar h-full w-1/3 rounded-full bg-accent" />
+                </div>
+              )}
               {/* View + action toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-modal border border-line bg-surface px-3 py-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -987,9 +997,17 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="hidden text-meta text-subtle tabular-nums sm:inline">
-                    {total.toLocaleString()} results
-                  </span>
+                  {showSearchLoading ? (
+                    <span role="status" aria-live="polite"
+                      className="inline-flex items-center gap-1.5 text-meta text-accent">
+                      <Spinner size={12} />
+                      {query ? 'Searching...' : 'Updating results...'}
+                    </span>
+                  ) : (
+                    <span className="hidden text-meta text-subtle tabular-nums sm:inline">
+                      {total.toLocaleString()} results
+                    </span>
+                  )}
                   <MenuButton
                     label="AI"
                     value={llmReportRunning
@@ -1032,6 +1050,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 </div>
               </div>
 
+              <div
+                aria-busy={showSearchLoading}
+                className={`transition-opacity duration-150 ${showSearchLoading ? 'opacity-70' : 'opacity-100'}`}
+              >
               {loading && pastes.length === 0 && groupedData === null ? (
                 <div className="flex items-center justify-center h-32 text-subtle">Loading pastes...</div>
               ) : error ? (
@@ -1107,6 +1129,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   {pastes.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={setDetailId} />)}
                 </div>
               )}
+              </div>
             </div>
 
             {!groupedData && <Pagination page={page} totalPages={totalPages} total={total} onChange={handlePageChange} />}

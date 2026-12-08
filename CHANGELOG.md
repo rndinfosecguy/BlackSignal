@@ -6,6 +6,26 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.29.1] - 2026-12-08
+
+### Changed
+- Indicator pivot results show the first three matches with **Show all** /
+  **Show fewer**, matching the related copies and detected secrets sections.
+  **Load more** appears only when the list is expanded.
+- Triage saves use an **Apply this decision to all N identical copies when
+  saving** checkbox instead of a confirmation popup. The checkbox is enabled by
+  default; Reset still applies to the current paste only.
+- Search and filter requests now show an indeterminate progress bar above the
+  results toolbar, a visible **Searching...** or **Updating results...** status,
+  and a slight dim on the results while the request is in flight. The indicator
+  is delayed by 150 ms and held for at least 300 ms so fast queries do not
+  flash.
+
+### API
+- No contract changes. `/api/version` reports `1.29.1`.
+
+---
+
 ## [1.29.0] - 2026-12-08
 
 ### Added
