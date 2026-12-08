@@ -12,6 +12,7 @@ const SOURCE_LABELS: Record<string, string> = {
   llm_accept: 'LLM accepted',
   auto_llm: 'Auto from LLM',
   undo: 'Undo',
+  bulk: 'Bulk triage',
 }
 
 const FILTER_GROUPS = [
@@ -21,6 +22,7 @@ const FILTER_GROUPS = [
       { id: 'manual', label: 'Manual save', description: 'A single paste was triaged manually.' },
       { id: 'reset', label: 'Reset to New', description: 'A paste was set back to New.' },
       { id: 'identical', label: 'Applied to all identical', description: 'One decision was applied to every identical paste.' },
+      { id: 'bulk', label: 'Bulk triage', description: 'A filtered result set was triaged in one batch.' },
       { id: 'llm_accept', label: 'LLM suggestion accepted', description: 'A stored LLM suggestion was accepted for one paste.' },
       { id: 'undo', label: 'Undo', description: 'A previous triage change was restored.' },
     ],

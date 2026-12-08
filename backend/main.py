@@ -22,7 +22,7 @@ import uvicorn
 from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
     clear_all_data, DB_PATH, count_pastes, get_conn, \
-    QueryError, validate_fts, update_triage, apply_triage_to_identical, backfill_meta, \
+    QueryError, validate_fts, update_triage, bulk_triage_batch, apply_triage_to_identical, backfill_meta, \
     backfill_meta_first_seen, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
     backfill_paste_indicators, INDICATOR_MAX_VALUE, \
@@ -185,6 +185,79 @@ def clear_stats_cache():
     kept."""
     _get_stats_cached.cache_clear()
     _get_triage_insights_cached.cache_clear()
+
+
+_bulk_triage_lock = threading.Lock()
+_bulk_cancel = threading.Event()
+_bulk_triage = {
+    "running": False,
+    "current": 0,
+    "total": 0,
+    "updated": 0,
+    "batch_id": "",
+    "status": "",
+    "note": "",
+    "error": None,
+    "cancelled": False,
+    "started_at": None,
+    "finished_at": None,
+}
+
+
+def _run_bulk_triage(conditions, params, status, note, reviewer, batch_id,
+                     total, max_rowid):
+    cursor = 0
+    processed = 0
+    updated = 0
+    error = None
+    cancelled = False
+    try:
+        while True:
+            if _bulk_cancel.is_set():
+                cancelled = True
+                break
+            # The endpoint refuses to start while indexing. If a scheduled pass
+            # begins mid-run, pause rather than compete for the write lock.
+            while is_index_running():
+                time.sleep(2)
+                if _bulk_cancel.is_set():
+                    cancelled = True
+                    break
+            if cancelled:
+                break
+            try:
+                n, u, cursor, done = bulk_triage_batch(
+                    conditions, params, status, note, reviewer, batch_id,
+                    cursor=cursor, max_rowid=max_rowid,
+                )
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower():
+                    raise
+                try:
+                    get_conn().rollback()
+                except sqlite3.Error:
+                    pass
+                logger.warning("Bulk triage is waiting for the database lock")
+                while is_index_running():
+                    time.sleep(2)
+                time.sleep(1)
+                continue
+            processed += n
+            updated += u
+            with _bulk_triage_lock:
+                _bulk_triage.update(current=processed, updated=updated)
+            if done:
+                break
+    except Exception as exc:
+        logger.exception("Bulk triage failed")
+        error = str(exc) or exc.__class__.__name__
+    finally:
+        clear_stats_cache()
+        with _bulk_triage_lock:
+            _bulk_triage.update(
+                running=False, current=processed, updated=updated,
+                error=error, cancelled=cancelled, finished_at=time.time(),
+            )
 
 
 def _fast_purge_marker() -> str:
@@ -825,6 +898,83 @@ def api_paste_triage_identical(paste_id: str, request: Request, body: dict = Bod
         raise HTTPException(status_code=404, detail="Paste or content hash not found")
     clear_stats_cache()
     return {"updated": updated, "batch_id": batch_id}
+
+
+@app.post("/api/triage/bulk")
+def api_triage_bulk(request: Request, body: dict = Body(...)):
+    """Triage every paste matching the supplied filters in one batch."""
+    status = body.get("status")
+    note = body.get("note") or ""
+    filters = body.get("filters") or {}
+    if status not in TRIAGE_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid triage status")
+    note = str(note)
+    if len(note) > 2000:
+        raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
+    if status == "new":
+        note = ""
+    if is_index_running():
+        raise HTTPException(status_code=409, detail="Bulk triage is not available while indexing")
+    with _bulk_triage_lock:
+        if _bulk_triage["running"]:
+            raise HTTPException(status_code=409, detail="A bulk triage run is already in progress")
+
+    try:
+        conditions, params = build_filter_conditions(
+            query=normalize_fts_query(filters.get("q") or ""),
+            source=filters.get("source") or None,
+            content_type=filters.get("content_type") or None,
+            has_secrets=filters.get("has_secrets"),
+            secret_types=filters.get("secret_type") or None,
+            date_from=filters.get("date_from"),
+            date_to=filters.get("date_to"),
+            triage_status=filters.get("triage_status") or None,
+            stale=bool(filters.get("stale")),
+        )
+    except QueryError:
+        raise HTTPException(status_code=400, detail="Invalid search query")
+
+    conn = get_conn()
+    max_rowid = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM pastes").fetchone()[0]
+    where = " AND ".join(conditions) if conditions else "1=1"
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM pastes p WHERE {where} AND p.rowid <= ?",
+        list(params) + [max_rowid],
+    ).fetchone()[0]
+    if total == 0:
+        raise HTTPException(status_code=400, detail="No pastes match the current filters")
+
+    reviewer = getattr(request.state, "user", None) or "system"
+    batch_id = uuid.uuid4().hex
+    _bulk_cancel.clear()
+    with _bulk_triage_lock:
+        _bulk_triage.update(
+            running=True, current=0, total=total, updated=0,
+            batch_id=batch_id, status=status, note=note, error=None,
+            cancelled=False, started_at=time.time(), finished_at=None,
+        )
+    threading.Thread(
+        target=_run_bulk_triage,
+        args=(conditions, params, status, note, reviewer, batch_id, total, max_rowid),
+        daemon=True,
+    ).start()
+    return {"status": "started", "batch_id": batch_id, "total": total}
+
+
+@app.get("/api/triage/bulk/status")
+def api_triage_bulk_status():
+    with _bulk_triage_lock:
+        return dict(_bulk_triage)
+
+
+@app.post("/api/triage/bulk/cancel")
+def api_triage_bulk_cancel():
+    with _bulk_triage_lock:
+        running = _bulk_triage["running"]
+    if not running:
+        return {"status": "idle"}
+    _bulk_cancel.set()
+    return {"status": "cancelling"}
 
 
 @app.get("/api/pastes/{paste_id}/triage/history")

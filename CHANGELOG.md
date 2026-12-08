@@ -6,6 +6,34 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.30.0] - 2026-12-08
+
+### Added
+- Bulk triage for filtered results. The Pastes toolbar action applies one
+  status and optional note to every paste matching the current filters, not
+  just the visible page. It runs in the background with progress and a
+  stop-after-batch control, requires a typed `TRIAGE` confirmation for 1,000
+  or more matching pastes, and is unavailable while indexing. Every changed
+  paste is written under one audit batch, so the run can be undone.
+- `POST /api/triage/bulk`, `GET /api/triage/bulk/status` and
+  `POST /api/triage/bulk/cancel`.
+- The `bulk` triage event source, shown in Triage Activity.
+
+### Fixed
+- The Bulk triage panel no longer shows a fake `Updated 0 pastes / Matched 0
+  pastes` summary before any run has started. Completion text now names the
+  target status and distinguishes a real run with no changes from an empty
+  status payload.
+- The completion summary is only shown for a run the user started, or one that
+  was already running when the panel was opened. Reopening the panel later
+  shows the form again; the previous result stays in Triage Activity and the
+  completion toast.
+
+### API
+- Additive endpoints and a new event source. `/api/version` reports `1.30.0`.
+
+---
+
 ## [1.29.1] - 2026-12-08
 
 ### Changed

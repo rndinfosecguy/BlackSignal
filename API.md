@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.29.1**
+Current version: **1.30.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -19,10 +19,13 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | GET | `/api/indicators/status` | Legacy indicator backfill status: `{ ready: bool, cursor: N }`. New and changed pastes are indexed immediately; `ready: false` means older rows are still being backfilled |
 | PATCH | `/api/pastes/{id}/triage` | Update triage for one paste. Body: `{ "status"?: "new"\|"reviewed"\|"false_positive"\|"escalated", "note"?: "..." }`. Reviewer is taken from the session. Returns `{ triage_status, triage_note, triage_reviewer, triage_updated_at, triage_auto, triage_source }` |
 | POST | `/api/pastes/{id}/triage/identical` | Apply one decision to every paste with the same content hash. Body: `{ "status": "...", "note"?: "..." }`. Returns `{ updated: N, batch_id }` |
+| POST | `/api/triage/bulk` | Start a bulk triage of every paste matching the supplied filters. Body: `{ "status": "...", "note"?: "...", "filters": { "q", "source", "content_type", "has_secrets", "secret_type", "triage_status", "stale", "date_from", "date_to" } }`. Returns `{ status: "started", batch_id, total }`. Returns 409 while indexing or when another bulk run is active |
+| GET | `/api/triage/bulk/status` | Bulk triage progress: `{ running, current, total, updated, batch_id, status, note, error, cancelled, started_at, finished_at }` |
+| POST | `/api/triage/bulk/cancel` | Stop the current bulk run after the batch in progress. Applied changes remain undoable |
 | GET | `/api/pastes/{id}/triage/history` | Triage audit events for one paste, newest first. Optional `?limit=` (default 100, max 1000). Returns `{ events: [...] }` with old/new state, actor, source, `undoable`, `historical` and `content_changed` |
-| GET | `/api/triage/activity` | Recent triage activity. Optional `?limit=` (default 100, max 1000), `?source=` (`manual`, `reset`, `identical`, `auto_identical`, `llm_accept`, `auto_llm`, `undo`), `?group_by=paste\|event` (default `paste`) and `?since_days=` (default 90, `0` = all time). In `paste` mode returns the latest event per paste plus `event_count`, `first_at`, `last_at`; in `event` mode returns one row per event. Events that predate the current paste row (for example after a purge) or whose paste no longer exists have `historical: true` and are not undoable |
+| GET | `/api/triage/activity` | Recent triage activity. Optional `?limit=` (default 100, max 1000), `?source=` (`manual`, `reset`, `identical`, `auto_identical`, `llm_accept`, `auto_llm`, `undo`, `bulk`), `?group_by=paste\|event` (default `paste`) and `?since_days=` (default 90, `0` = all time). In `paste` mode returns the latest event per paste plus `event_count`, `first_at`, `last_at`; in `event` mode returns one row per event. Events that predate the current paste row (for example after a purge) or whose paste no longer exists have `historical: true` and are not undoable |
 | POST | `/api/triage/events/{id}/undo` | Undo one event when it is still the latest decision for its paste. Returns `{ event_id, paste_id, restored, content_changed }` |
-| POST | `/api/triage/batches/{batch_id}/undo` | Undo every still-applicable event in an identical-paste batch. Returns `{ batch_id, undone, skipped, content_changed }` |
+| POST | `/api/triage/batches/{batch_id}/undo` | Undo every still-applicable event in a batch. Returns `{ batch_id, undone, skipped, content_changed }` |
 | GET | `/api/triage/audit` | Audit trail info: `{ events, oldest, newest, retention_days }`. `retention_days: 0` means keep forever |
 | POST | `/api/triage/audit/retention` | Set the audit retention window. Body: `{ "retention_days": 365 }`; `0` keeps forever. Prunes older events immediately and returns `{ events, oldest, newest, retention_days, pruned }` |
 | POST | `/api/pastes/{id}/triage/suggestion/accept` | Apply the stored LLM suggestion through the normal triage path. Returns the updated triage state |
@@ -38,7 +41,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex). Returns 409 when an index run is active |
 | POST | `/api/purge/fast` | Fast purge for large databases. Deletes the database file and restarts the backend, then reindexes. Requires Docker (or `FAST_PURGE=1`). Returns `{ status, mode }`; 403 when unavailable and 409 while an index run is active |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.29.1" }` |
+| GET | `/api/version` | App version: `{ version: "1.30.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |

@@ -21,6 +21,20 @@ When the paste has identical copies, the triage panel shows an **Apply this deci
 - Manual bulk apply updates every paste in the content group.
 - New duplicates can inherit the most recent decision during indexing.
 
+## Bulk triage filtered results
+
+The Pastes toolbar has a **Bulk triage** action. It applies one decision to
+every paste matching the current filters, not just the visible page.
+
+- Choose Reviewed, False positive, Needs action or Reset to new.
+- Optionally add a note. Reset to new clears the note.
+- For 1,000 or more matching pastes, type `TRIAGE` to confirm. Smaller batches
+  apply directly from the panel.
+- The run continues if you close the panel. A toast shows the result with Undo.
+- Bulk triage is unavailable while indexing.
+- Every changed paste gets one audit event under the same batch, so the whole
+  run can be undone from the completion panel or Triage Activity.
+
 ## Content groups versus pastes
 
 - A **paste** is one indexed file row.

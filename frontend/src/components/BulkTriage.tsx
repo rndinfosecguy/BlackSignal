@@ -1,0 +1,476 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { lockScroll } from '../lib/scrollLock'
+import { useFocusTrap } from '../lib/useFocusTrap'
+import Button from '../ui/Button'
+
+export interface BulkTriageFilters {
+  q: string
+  source: string[]
+  content_type: string[]
+  has_secrets: boolean | null
+  secret_type: string[]
+  triage_status: string[]
+  stale: boolean
+  date_from: string | null
+  date_to: string | null
+}
+
+interface BulkJob {
+  running: boolean
+  current: number
+  total: number
+  updated: number
+  batch_id: string
+  status: string
+  note: string
+  error: string | null
+  cancelled: boolean
+  started_at?: number | null
+  finished_at?: number | null
+}
+
+interface Props {
+  open: boolean
+  onClose: () => void
+  filters: BulkTriageFilters
+  matched: number
+  indexing: boolean
+  onApplied: () => void
+}
+
+const STATUS_OPTIONS = [
+  { id: 'reviewed', label: 'Reviewed', color: '#3ecf7a' },
+  { id: 'false_positive', label: 'False positive', color: '#d9a441' },
+  { id: 'escalated', label: 'Needs action', color: '#ff004d' },
+  { id: 'new', label: 'Reset to new', color: '#8a8a8a' },
+]
+
+const STATUS_LABELS: Record<string, string> = {
+  reviewed: 'Reviewed',
+  false_positive: 'False positive',
+  escalated: 'Needs action',
+  new: 'New',
+}
+
+const CONFIRM_WORD = 'TRIAGE'
+const CONFIRM_THRESHOLD = 1000
+
+function summarizeJob(job: BulkJob) {
+  const noun = job.total === 1 ? 'paste' : 'pastes'
+  const updatedNoun = job.updated === 1 ? 'paste' : 'pastes'
+  const statusLabel = STATUS_LABELS[job.status] || job.status
+  const marked = job.status === 'new'
+    ? `Reset ${job.updated.toLocaleString()} ${updatedNoun} to New`
+    : `Marked ${job.updated.toLocaleString()} ${updatedNoun} as ${statusLabel}`
+
+  if (job.error) {
+    return {
+      headline: 'Bulk triage failed',
+      detail: job.error,
+      toast: `Bulk triage failed: ${job.error}`,
+    }
+  }
+  if (job.total === 0) {
+    return {
+      headline: 'No pastes matched',
+      detail: 'No pastes matched the filters.',
+      toast: 'Bulk triage: no pastes matched.',
+    }
+  }
+  if (job.updated === 0) {
+    return {
+      headline: job.cancelled ? 'Stopped' : 'No changes were needed',
+      detail: job.cancelled
+        ? `Stopped after ${job.current.toLocaleString()} of ${job.total.toLocaleString()} matching ${noun}. No changes were applied.`
+        : `All ${job.total.toLocaleString()} matching ${noun} already ${job.status === 'new' ? 'were New' : 'had this decision'}.`,
+      toast: job.cancelled
+        ? 'Bulk triage stopped. No changes were applied.'
+        : 'Bulk triage: no changes were needed.',
+    }
+  }
+  return {
+    headline: marked,
+    detail: job.cancelled
+      ? `Stopped after ${job.current.toLocaleString()} of ${job.total.toLocaleString()} matching ${noun}. Applied changes are kept.`
+      : `${job.updated.toLocaleString()} of ${job.total.toLocaleString()} matching ${noun} updated.`,
+    toast: `${marked}${job.cancelled ? ' (stopped)' : ''}.`,
+  }
+}
+
+export default function BulkTriage({
+  open,
+  onClose,
+  filters,
+  matched,
+  indexing,
+  onApplied,
+}: Props) {
+  const modalRef = useRef<HTMLDivElement | null>(null)
+  const appliedRef = useRef('')
+  const watchedRef = useRef<string | null>(null)
+  const openRef = useRef(open)
+  openRef.current = open
+  const onAppliedRef = useRef(onApplied)
+  onAppliedRef.current = onApplied
+
+  const [status, setStatus] = useState('reviewed')
+  const [note, setNote] = useState('')
+  const [confirmText, setConfirmText] = useState('')
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [job, setJob] = useState<BulkJob | null>(null)
+  const [undoing, setUndoing] = useState(false)
+  const [toastDismissed, setToastDismissed] = useState(false)
+
+  useFocusTrap(modalRef, open)
+
+  useEffect(() => {
+    if (!open) return
+    return lockScroll()
+  }, [open])
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/triage/bulk/status', { cache: 'no-store' })
+      if (!res.ok) return
+      const data: BulkJob = await res.json()
+      // The default status payload has no batch id and is not running. Treat it
+      // as "no job" instead of rendering a fake completed run.
+      if (!data.running && !data.batch_id) {
+        setJob(null)
+        return
+      }
+      const finishedRecently = !data.finished_at
+        || (Date.now() / 1000 - data.finished_at) < 600
+      if (!data.running && !finishedRecently) {
+        setJob(null)
+        return
+      }
+      if (data.running && openRef.current) {
+        // The user is watching this run; show its summary when it finishes.
+        watchedRef.current = data.batch_id
+      }
+      setJob(data)
+      if (!data.running && appliedRef.current !== data.batch_id) {
+        appliedRef.current = data.batch_id
+        if (data.updated > 0) onAppliedRef.current()
+        setToastDismissed(false)
+      }
+    } catch {
+      // Keep the last known state while the backend is unavailable.
+    }
+  }, [])
+
+  useEffect(() => { void loadStatus() }, [loadStatus])
+
+  useEffect(() => {
+    if (!open) return
+    // Opening the panel starts a fresh view. Only a run started here, or one
+    // already running when opened, should show its completion summary.
+    watchedRef.current = null
+    void loadStatus()
+  }, [open, loadStatus])
+
+  useEffect(() => {
+    if (!job?.running) return
+    const timer = setInterval(() => { void loadStatus() }, 1000)
+    return () => clearInterval(timer)
+  }, [job?.running, loadStatus])
+
+  const start = async () => {
+    if (starting || indexing || matched === 0) return
+    if (matched >= CONFIRM_THRESHOLD
+        && confirmText.trim().toUpperCase() !== CONFIRM_WORD) return
+    setStarting(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/triage/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, note, filters }),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setError(body.detail || `Request failed (HTTP ${res.status})`)
+        return
+      }
+      const data = await res.json()
+      setJob({
+        running: true,
+        current: 0,
+        total: data.total ?? matched,
+        updated: 0,
+        batch_id: data.batch_id,
+        status,
+        note,
+        error: null,
+        cancelled: false,
+      })
+      watchedRef.current = data.batch_id
+      setConfirmText('')
+    } catch {
+      setError('The backend did not accept the request')
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const cancel = async () => {
+    try {
+      await fetch('/api/triage/bulk/cancel', { method: 'POST' })
+    } catch {
+      // The progress poll will show the final state.
+    }
+  }
+
+  const undo = async () => {
+    if (!job?.batch_id || undoing) return
+    setUndoing(true)
+    setError(null)
+    try {
+      const res = await fetch(
+        `/api/triage/batches/${encodeURIComponent(job.batch_id)}/undo`,
+        { method: 'POST' },
+      )
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        setError(body.detail || `Undo failed (HTTP ${res.status})`)
+        return
+      }
+      setJob(null)
+      setToastDismissed(true)
+      appliedRef.current = ''
+      onAppliedRef.current()
+    } catch {
+      setError('The backend did not accept the undo request')
+    } finally {
+      setUndoing(false)
+    }
+  }
+
+  const resetForm = () => {
+    setJob(null)
+    setNote('')
+    setConfirmText('')
+    setError(null)
+    setStatus('reviewed')
+  }
+
+  const chooseStatus = (id: string) => {
+    setStatus(id)
+    if (id === 'new') setNote('')
+  }
+
+  const progressPct = job && job.total > 0
+    ? Math.min(100, Math.round((job.current / job.total) * 100))
+    : 0
+  const requiresTypedConfirm = matched >= CONFIRM_THRESHOLD
+  const canStart = !starting && !indexing && matched > 0 &&
+    (!requiresTypedConfirm || confirmText.trim().toUpperCase() === CONFIRM_WORD)
+  const summary = job ? summarizeJob(job) : null
+
+  return (
+    <>
+      {open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4"
+          onClick={() => { if (!job?.running) onClose() }}
+        >
+          <div
+            ref={modalRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Bulk triage"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-lg rounded-modal border border-line bg-surface p-5 focus:outline-none focus-visible:outline-none"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-body-lg font-medium text-ink">Bulk triage</div>
+                <div className="mt-1 text-meta text-subtle">
+                  Applies to every paste matching the current filters, not just this page.
+                </div>
+              </div>
+              <button
+                onClick={onClose}
+                aria-label="Close bulk triage"
+                className="text-lg leading-none text-subtle transition-colors hover:text-ink cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            {job?.running ? (
+              <div className="mt-5">
+                <div className="flex items-center justify-between text-meta text-muted">
+                  <span>Triaging filtered results...</span>
+                  <span className="tabular-nums">
+                    {job.current.toLocaleString()} / {job.total.toLocaleString()}
+                  </span>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-raised">
+                  <div
+                    className="h-full rounded-full bg-accent transition-all duration-500"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between text-label text-subtle">
+                  <span>{job.updated.toLocaleString()} updated</span>
+                  <span>{progressPct}%</span>
+                </div>
+                <p className="mt-3 text-label leading-relaxed text-subtle">
+                  You can close this panel; the run continues in the background.
+                </p>
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  <Button variant="ghost" size="sm" onClick={onClose}>
+                    Close
+                  </Button>
+                  <Button variant="danger" size="sm" onClick={cancel}>
+                    Stop after current batch
+                  </Button>
+                </div>
+              </div>
+            ) : job && job.batch_id && watchedRef.current === job.batch_id ? (
+              <div className="mt-5">
+                <div className={`text-body ${job.error ? 'text-accent' : 'text-ink'}`}>
+                  {summary?.headline}
+                </div>
+                <p className={`mt-1 text-meta leading-relaxed ${job.error ? 'text-accent' : 'text-subtle'}`}>
+                  {summary?.detail}
+                </p>
+                {error && (
+                  <p role="alert" className="mt-2 text-label text-accent">{error}</p>
+                )}
+                <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                  {!job.error && job.updated > 0 && (
+                    <Button variant="secondary" size="sm" onClick={undo} disabled={undoing}>
+                      {undoing ? 'Undoing...' : 'Undo this batch'}
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" onClick={resetForm}>
+                    New bulk triage
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={onClose}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5">
+                <div className="rounded-control border border-line bg-bg px-3 py-2 text-meta text-muted">
+                  <span className="font-medium text-ink">{matched.toLocaleString()}</span>{' '}
+                  paste{matched === 1 ? '' : 's'} match the current filters.
+                </div>
+
+                <div className="mt-4">
+                  <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">
+                    Decision
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {STATUS_OPTIONS.map(option => {
+                      const active = status === option.id
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => chooseStatus(option.id)}
+                          className={`rounded-panel border px-3 py-2 text-label font-medium transition-all cursor-pointer ${
+                            active ? '' : 'border-transparent text-subtle hover:bg-raised hover:text-muted'
+                          }`}
+                          style={active ? {
+                            color: option.color,
+                            borderColor: `${option.color}55`,
+                            backgroundColor: `${option.color}14`,
+                          } : undefined}
+                        >
+                          {option.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <div className="mb-1 text-label uppercase tracking-[0.08em] text-subtle">
+                    Note
+                  </div>
+                  <textarea
+                    value={note}
+                    onChange={e => setNote(e.target.value)}
+                    maxLength={2000}
+                    rows={2}
+                    disabled={status === 'new'}
+                    placeholder={status === 'new' ? 'Reset clears the note' : 'Optional note applied to every selected paste'}
+                    style={{ colorScheme: 'dark' }}
+                    className="w-full resize-y rounded-panel border border-line bg-bg px-3 py-2 text-meta leading-relaxed text-ink outline-none transition-colors placeholder:text-subtle focus:border-accent disabled:opacity-50"
+                  />
+                </div>
+
+                <p className="mt-3 text-label leading-relaxed text-subtle">
+                  Existing decisions in the matching set will be replaced. Each changed paste
+                  is recorded in Triage Activity under one batch, so the run can be undone.
+                </p>
+
+                {indexing && (
+                  <p className="mt-2 text-label text-warning">
+                    Bulk triage is unavailable while indexing.
+                  </p>
+                )}
+
+                {requiresTypedConfirm && (
+                  <div className="mt-4">
+                    <label className="mb-1 block text-label text-subtle">
+                      Type <span className="font-medium text-ink">{CONFIRM_WORD}</span> to confirm
+                    </label>
+                    <input
+                      value={confirmText}
+                      onChange={e => setConfirmText(e.target.value)}
+                      placeholder={CONFIRM_WORD}
+                      aria-label={`Type ${CONFIRM_WORD} to confirm`}
+                      className="w-full rounded-control border border-line bg-bg px-3 py-2 text-meta text-ink outline-none transition-colors focus:border-accent"
+                    />
+                  </div>
+                )}
+
+                {error && (
+                  <p role="alert" className="mt-2 text-label text-accent">{error}</p>
+                )}
+
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  <Button variant="ghost" size="sm" onClick={onClose}>
+                    Cancel
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={start} disabled={!canStart}>
+                    {starting ? 'Starting...' : `Apply to ${matched.toLocaleString()} pastes`}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!open && job && !job.running && job.batch_id && !toastDismissed && (
+        <div className="fixed bottom-4 right-4 z-50 w-80 rounded-panel border border-line bg-surface p-3 shadow-2xl">
+          <div className="text-meta text-ink">
+            {summary?.toast}
+          </div>
+          {error && (
+            <div role="alert" className="mt-1 text-label text-accent">{error}</div>
+          )}
+          <div className="mt-2 flex items-center justify-end gap-2">
+            {!job.error && job.updated > 0 && (
+              <Button variant="secondary" size="sm" onClick={undo} disabled={undoing}>
+                {undoing ? 'Undoing...' : 'Undo'}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => setToastDismissed(true)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

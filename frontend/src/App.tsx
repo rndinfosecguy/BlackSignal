@@ -13,6 +13,7 @@ import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
 import TriageActivity from './components/TriageActivity'
+import BulkTriage from './components/BulkTriage'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
 import AppHeader from './components/AppHeader'
@@ -168,6 +169,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [currentTab, setCurrentTab] = useState('dashboard')
   const [reindexToast, setReindexToast] = useState<string | null>(null)
   const [restartCountdown, setRestartCountdown] = useState<number | null>(null)
+  const [bulkTriageOpen, setBulkTriageOpen] = useState(false)
   const [llmReportRunning, setLlmReportRunning] = useState(false)
   const [llmReportProgress, setLlmReportProgress] = useState<{ current: number; total: number; phase?: string; usage?: LlmUsageTotals | null } | null>(null)
   const [llmReportResult, setLlmReportResult] = useState<string | null>(null)
@@ -982,6 +984,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     {Icons.bolt}
                     Needs triage
                   </button>
+                  <button onClick={() => setBulkTriageOpen(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-panel border border-line bg-raised px-2.5 text-xs text-muted transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                    Bulk triage
+                  </button>
                   {!groupBy && (
                     <div className="inline-flex h-8 items-center rounded-control border border-line bg-surface p-0.5">
                       {(['cards', 'list'] as const).map(mode => (
@@ -1176,6 +1182,25 @@ function MainApp({ username, onLogout }: MainAppProps) {
       )}
 
       {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} onOpenPaste={setDetailId} />}
+
+      <BulkTriage
+        open={bulkTriageOpen}
+        onClose={() => setBulkTriageOpen(false)}
+        filters={{
+          q: query,
+          source: activeSources,
+          content_type: activeTypes,
+          has_secrets: hasSecrets ? true : null,
+          secret_type: activeSecretTypes,
+          triage_status: activeTriageStatuses,
+          stale: staleOnly,
+          date_from: dateFrom || null,
+          date_to: dateTo || null,
+        }}
+        matched={stats?.total ?? 0}
+        indexing={indexing}
+        onApplied={() => applyAll({})}
+      />
 
       {confirmTriage && (
         <div onClick={() => setConfirmTriage(false)}

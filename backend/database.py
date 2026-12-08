@@ -1203,7 +1203,7 @@ def export_pastes(query=None, source=None, content_type=None,
 
 TRIAGE_EVENT_SOURCES = (
     "manual", "reset", "identical", "auto_identical",
-    "llm_accept", "auto_llm", "undo",
+    "llm_accept", "auto_llm", "undo", "bulk",
 )
 
 _TRIAGE_FIELDS = (
@@ -1306,6 +1306,86 @@ def update_triage(paste_id: str, status: Optional[str] = None,
     )
     conn.commit()
     return dict(new_row)
+
+
+def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
+                      cursor=0, max_rowid=None, batch=500):
+    """Apply one batch of bulk triage to the pastes matching the filters.
+
+    Rows are visited in rowid order. Pastes already in the target state are
+    skipped. Every changed row gets one audit event with the shared batch_id.
+    Returns (processed, updated, next_cursor, done).
+    """
+    if status not in TRIAGE_STATUSES:
+        raise ValueError("Invalid triage status")
+    note = "" if status == "new" else (note or "")
+    conn = get_conn()
+
+    where = " AND ".join(conditions) if conditions else "1=1"
+    row_conditions = ["p.rowid > ?"]
+    row_params = [cursor]
+    if max_rowid is not None:
+        row_conditions.append("p.rowid <= ?")
+        row_params.append(max_rowid)
+    where = f"{where} AND " + " AND ".join(row_conditions)
+
+    rows = conn.execute(
+        f"""
+        SELECT p.rowid AS rid, p.id, p.filename, p.source,
+               p.triage_status, p.triage_note, p.triage_reviewer,
+               p.triage_updated_at, p.triage_auto, p.triage_source,
+               m.content_hash
+        FROM pastes p
+        LEFT JOIN paste_meta m ON m.paste_id = p.id
+        WHERE {where}
+        ORDER BY p.rowid
+        LIMIT ?
+        """,
+        list(params) + row_params + [batch],
+    ).fetchall()
+
+    if not rows:
+        return 0, 0, cursor, True
+
+    updated = 0
+    for row in rows:
+        cursor = row["rid"]
+        if row["triage_status"] == status and (row["triage_note"] or "") == note:
+            continue
+
+        old = _triage_snapshot(row)
+        updated_at = _now_iso()
+        conn.execute(
+            "UPDATE pastes SET triage_status = ?, triage_note = ?, "
+            "triage_reviewer = ?, triage_updated_at = ?, triage_auto = 0, "
+            "triage_source = '' WHERE id = ?",
+            (status, note, reviewer or "", updated_at, row["id"]),
+        )
+        conn.execute(
+            "UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?",
+            (row["id"],),
+        )
+        conn.execute(
+            "DELETE FROM triage_suggestions WHERE paste_id = ?", (row["id"],)
+        )
+        new = {
+            "triage_status": status,
+            "triage_note": note,
+            "triage_reviewer": reviewer or "",
+            "triage_updated_at": updated_at,
+            "triage_auto": 0,
+            "triage_source": "",
+        }
+        _insert_triage_event(
+            conn, paste_id=row["id"], paste_source=row["source"],
+            paste_filename=row["filename"], content_hash=row["content_hash"],
+            batch_id=batch_id, source="bulk", old=old, new=new,
+            actor=reviewer or "system",
+        )
+        updated += 1
+
+    conn.commit()
+    return len(rows), updated, cursor, len(rows) < batch
 
 
 TRIAGE_SUGGESTIONS = ("reviewed", "false_positive", "escalated")
