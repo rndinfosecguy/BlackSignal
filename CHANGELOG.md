@@ -6,6 +6,31 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.1] - 2026-12-09
+
+### Fixed
+- Removed the **New bulk triage** action from the bulk triage completion
+  summary. It reopened the same filtered set, which was often empty after a
+  status filter. Close the panel and reopen it after adjusting filters to
+  start another run.
+- The bulk triage completion toast now shows a 10-second countdown bar and
+  dismisses itself when the bar reaches zero. The result remains available in
+  Triage Activity.
+- Closing the bulk triage completion summary no longer shows the completion
+  toast. The toast is reserved for runs that finish after the panel was closed.
+
+### Performance
+- The Most duplicates sort no longer forces the group-count index when filters
+  are active. A source plus triage filter could make SQLite scan every content
+  group for each matching paste. On the development database the combination
+  fell from about 2.3 s to about 11 ms; on a synthetic 150k-paste database it
+  runs in about 70-90 ms. The no-filter sort keeps the group-first fast path.
+
+### API
+- No contract changes. `/api/version` reports `1.31.1`.
+
+---
+
 ## [1.31.0] - 2026-12-08
 
 ### Added

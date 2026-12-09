@@ -1003,11 +1003,18 @@ def search_pastes(query=None, source=None, content_type=None,
 
     if sort == "duplicates":
         # Page the ids from the precomputed group sizes first. This keeps the
-        # expensive row fetch and duplicate counts limited to one page, and lets
-        # SQLite walk idx_groups_count instead of sorting the whole table.
+        # expensive row fetch and duplicate counts limited to one page.
+        #
+        # With no filters, force the count index so SQLite walks groups in
+        # duplicate order without sorting. With filters, the planner may put
+        # `pastes` first; forcing idx_groups_count then scans every group for
+        # each matching paste, which is catastrophic for combinations like
+        # source + triage_status. Let the planner use content_groups' primary
+        # key in that case.
+        group_hint = "" if conditions else " INDEXED BY idx_groups_count"
         id_sql = f"""
             SELECT p.id
-            FROM content_groups g INDEXED BY idx_groups_count
+            FROM content_groups g{group_hint}
             JOIN paste_meta m ON m.content_hash = g.content_hash
             JOIN pastes p ON p.id = m.paste_id
             WHERE {where}

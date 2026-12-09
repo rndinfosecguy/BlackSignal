@@ -54,6 +54,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const CONFIRM_WORD = 'TRIAGE'
 const CONFIRM_THRESHOLD = 1000
+const TOAST_SECONDS = 10
 
 function summarizeJob(job: BulkJob) {
   const noun = job.total === 1 ? 'paste' : 'pastes'
@@ -121,6 +122,7 @@ export default function BulkTriage({
   const [job, setJob] = useState<BulkJob | null>(null)
   const [undoing, setUndoing] = useState(false)
   const [toastDismissed, setToastDismissed] = useState(false)
+  const [toastCountdown, setToastCountdown] = useState(TOAST_SECONDS)
 
   useFocusTrap(modalRef, open)
 
@@ -176,6 +178,38 @@ export default function BulkTriage({
     const timer = setInterval(() => { void loadStatus() }, 1000)
     return () => clearInterval(timer)
   }, [job?.running, loadStatus])
+
+  // The completion toast is temporary. Show a countdown and dismiss it when
+  // the countdown reaches zero. The result remains in Triage Activity.
+  const toastVisible = !open && !!job && !job.running && !!job.batch_id
+    && !toastDismissed
+
+  const closePanel = () => {
+    // Closing after reading the summary should not raise the completion toast.
+    // The toast is for runs that finish after the panel was closed.
+    if (job && !job.running && job.batch_id) {
+      setToastDismissed(true)
+    }
+    onClose()
+  }
+
+  useEffect(() => {
+    if (!toastVisible || !job?.batch_id) return
+    const started = Date.now()
+    setToastCountdown(TOAST_SECONDS)
+    const timer = setInterval(() => {
+      const remaining = Math.max(
+        0,
+        TOAST_SECONDS - Math.floor((Date.now() - started) / 1000),
+      )
+      setToastCountdown(remaining)
+      if (remaining === 0) {
+        clearInterval(timer)
+        setToastDismissed(true)
+      }
+    }, 250)
+    return () => clearInterval(timer)
+  }, [toastVisible, job?.batch_id])
 
   const start = async () => {
     if (starting || indexing || matched === 0) return
@@ -248,14 +282,6 @@ export default function BulkTriage({
     }
   }
 
-  const resetForm = () => {
-    setJob(null)
-    setNote('')
-    setConfirmText('')
-    setError(null)
-    setStatus('reviewed')
-  }
-
   const chooseStatus = (id: string) => {
     setStatus(id)
     if (id === 'new') setNote('')
@@ -274,7 +300,7 @@ export default function BulkTriage({
       {open && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4"
-          onClick={() => { if (!job?.running) onClose() }}
+          onClick={() => { if (!job?.running) closePanel() }}
         >
           <div
             ref={modalRef}
@@ -293,7 +319,7 @@ export default function BulkTriage({
                 </div>
               </div>
               <button
-                onClick={onClose}
+                onClick={closePanel}
                 aria-label="Close bulk triage"
                 className="text-lg leading-none text-subtle transition-colors hover:text-ink cursor-pointer"
               >
@@ -323,7 +349,7 @@ export default function BulkTriage({
                   You can close this panel; the run continues in the background.
                 </p>
                 <div className="mt-4 flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="sm" onClick={onClose}>
+                  <Button variant="ghost" size="sm" onClick={closePanel}>
                     Close
                   </Button>
                   <Button variant="danger" size="sm" onClick={cancel}>
@@ -348,10 +374,7 @@ export default function BulkTriage({
                       {undoing ? 'Undoing...' : 'Undo this batch'}
                     </Button>
                   )}
-                  <Button variant="ghost" size="sm" onClick={resetForm}>
-                    New bulk triage
-                  </Button>
-                  <Button variant="primary" size="sm" onClick={onClose}>
+                  <Button variant="primary" size="sm" onClick={closePanel}>
                     Close
                   </Button>
                 </div>
@@ -438,7 +461,7 @@ export default function BulkTriage({
                 )}
 
                 <div className="mt-4 flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="sm" onClick={onClose}>
+                  <Button variant="ghost" size="sm" onClick={closePanel}>
                     Cancel
                   </Button>
                   <Button variant="primary" size="sm" onClick={start} disabled={!canStart}>
@@ -451,7 +474,7 @@ export default function BulkTriage({
         </div>
       )}
 
-      {!open && job && !job.running && job.batch_id && !toastDismissed && (
+      {toastVisible && (
         <div className="fixed bottom-4 right-4 z-50 w-80 rounded-panel border border-line bg-surface p-3 shadow-2xl">
           <div className="text-meta text-ink">
             {summary?.toast}
@@ -459,6 +482,18 @@ export default function BulkTriage({
           {error && (
             <div role="alert" className="mt-1 text-label text-accent">{error}</div>
           )}
+          <div className="mt-2 h-1 overflow-hidden rounded-full bg-line"
+            role="progressbar" aria-label="Auto-dismiss countdown"
+            aria-valuemin={0} aria-valuemax={TOAST_SECONDS} aria-valuenow={toastCountdown}>
+            <div
+              className="h-full rounded-full bg-subtle transition-[width] duration-200 ease-linear"
+              style={{ width: `${(toastCountdown / TOAST_SECONDS) * 100}%` }}
+            />
+          </div>
+          <div className="mt-1 flex items-center justify-between text-label text-subtle">
+            <span>Undo available</span>
+            <span className="tabular-nums">Dismissing in {toastCountdown}s</span>
+          </div>
           <div className="mt-2 flex items-center justify-end gap-2">
             {!job.error && job.updated > 0 && (
               <Button variant="secondary" size="sm" onClick={undo} disabled={undoing}>
