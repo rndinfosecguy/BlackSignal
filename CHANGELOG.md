@@ -27,9 +27,21 @@ Dates are based on commit timestamps (UTC+1).
   150k-paste database it now matches priority ordering at about 4 ms. Narrow
   filters keep the filter-first plan, because walking groups would scan most of
   content_groups. The no-filter sort keeps its group-first fast path.
+- Search now counts FTS matches without joining every id back to the wide paste
+  rows, and broad terms page by walking each row's stored FTS rowid in
+  first_seen order. On a synthetic 150k-paste database, a term matching the
+  whole index fell from about 500 ms to about 5 ms; a term matching 10% fell
+  from about 75 ms to about 15 ms. Narrow searches keep the FTS-driven plan.
+  Existing databases get a one-time background backfill of the rowid mapping at
+  startup.
+- The Pastes view no longer requests the filtered stats aggregate on every
+  search or filter change. It uses the result total from the paste query, which
+  removes a second full match scan from each keystroke.
 
 ### API
-- No contract changes. `/api/version` reports `1.31.1`.
+- Grouped `/api/pastes` responses add `matched_total`, the full filtered count
+  across all groups. `total` keeps its existing top-group meaning.
+- No breaking contract changes. `/api/version` reports `1.31.1`.
 
 ---
 

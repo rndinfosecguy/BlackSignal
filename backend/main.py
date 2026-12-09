@@ -23,7 +23,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
     clear_all_data, DB_PATH, count_pastes, get_conn, \
     QueryError, validate_fts, update_triage, bulk_triage_batch, apply_triage_to_identical, backfill_meta, \
-    backfill_meta_first_seen, TRIAGE_STATUSES, \
+    backfill_meta_first_seen, backfill_fts_rowid, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
     backfill_paste_indicators, INDICATOR_MAX_VALUE, \
     ensure_order_indexes, sanitize_oversized_secret_details, \
@@ -405,6 +405,22 @@ async def lifespan(app: FastAPI):
             if seen_total:
                 logger.info("first_seen backfill complete: %d pastes", seen_total)
 
+        def fts_rowid():
+            # Map each FTS rowid into paste_meta so broad searches can walk
+            # first_seen order without materialising the whole match set.
+            mapped = 0
+            while True:
+                _wait_for_index_idle()
+                n = _retry_locked(backfill_fts_rowid)
+                if not n:
+                    break
+                mapped += n
+                if mapped % 10000 < n:
+                    logger.info("FTS rowid backfill: %d rows processed", mapped)
+                time.sleep(0.05)
+            if mapped:
+                logger.info("FTS rowid backfill complete: %d rows", mapped)
+
         def indicators():
             # Build the indicator index for pastes indexed before it existed.
             # New and changed pastes are handled by upsert_paste.
@@ -463,6 +479,7 @@ async def lifespan(app: FastAPI):
 
         _run_phase("Metadata backfill", metadata)
         _run_phase("first_seen backfill", first_seen)
+        _run_phase("FTS rowid backfill", fts_rowid)
         _run_phase("Duplicate group check", content_groups)
         _run_phase("Indicator backfill", indicators)
         _run_phase("Detection payload compaction", compact)

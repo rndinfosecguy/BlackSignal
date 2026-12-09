@@ -136,10 +136,10 @@ interface MainAppProps {
 function MainApp({ username, onLogout }: MainAppProps) {
   const {
     pastes, total, page, totalPages, loading, error,
-    sources, types, secretTypes, stats, indexStatus, version,
+    sources, types, secretTypes, indexStatus, version,
     lastReindexResult, groupedData,
     dashboardSources, dashboardTypes, dashboardSecretTypes, dashboardStats,
-    applyFilters, refreshPastes, fetchDashboardData, fetchStats,
+    applyFilters, refreshPastes, fetchDashboardData,
     triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   } = usePastes()
 
@@ -785,20 +785,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const dashSources = dashboardSources ?? []
   const dashTypes = dashboardTypes ?? []
   const dashSecretTypes = dashboardSecretTypes ?? []
+  const matchedCount = groupedData?.matched_total ?? total
 
   const handleTabChange = (tab: string) => {
     if (tab === 'pastes') {
-      fetchStats({
-        q: query,
-        sources: activeSources,
-        types: activeTypes,
-        secretTypes: activeSecretTypes.length > 0 ? activeSecretTypes : undefined,
-        triageStatuses: activeTriageStatuses.length > 0 ? activeTriageStatuses : undefined,
-        stale: staleOnly || undefined,
-        hasSecrets,
-        dateFrom,
-        dateTo,
-      })
       fetch('/api/llm/config')
         .then(r => r.json())
         .then(d => setLlmConfigured(d.configured))
@@ -1197,7 +1187,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           date_from: dateFrom || null,
           date_to: dateTo || null,
         }}
-        matched={stats?.total ?? 0}
+        matched={matchedCount}
         indexing={indexing}
         onApplied={() => applyAll({})}
       />
@@ -1210,7 +1200,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
             <div className="text-sm font-medium mb-3" style={{ color: '#ff004d' }}>Run LLM triage?</div>
             <div className="text-xs text-subtle mb-5 leading-relaxed">
               The LLM will suggest a triage decision for up to{' '}
-              {Math.min(stats?.total ?? 100, 100).toLocaleString()} pastes matching the current filters.
+              {Math.min(matchedCount, 100).toLocaleString()} pastes matching the current filters.
               Suggestions are not applied automatically. This uses OpenRouter credits.
             </div>
             {llmBudget?.warn && (

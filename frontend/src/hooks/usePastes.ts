@@ -48,6 +48,7 @@ export interface PasteResult {
 interface SearchResult { total: number; page: number; per_page: number; total_pages: number; results: PasteResult[] }
 interface GroupedResult {
   total: number
+  matched_total?: number
   group_by: string
   groups: { key: string; total: number; results: PasteResult[] }[]
 }
@@ -102,7 +103,6 @@ export function usePastes() {
   const [sources, setSources] = useState<SourceCount[]>([])
   const [types, setTypes] = useState<TypeCount[]>([])
   const [secretTypes, setSecretTypes] = useState<SecretTypeCount[]>([])
-  const [stats, setStats] = useState<Stats | null>(null)
   const [dashboardSources, setDashboardSources] = useState<SourceCount[] | null>(null)
   const [dashboardTypes, setDashboardTypes] = useState<TypeCount[] | null>(null)
   const [dashboardSecretTypes, setDashboardSecretTypes] = useState<SecretTypeCount[] | null>(null)
@@ -114,7 +114,6 @@ export function usePastes() {
   const [groupedData, setGroupedData] = useState<GroupedResult | null>(null)
 
   const pastesReqId = useRef(0)
-  const statsReqId = useRef(0)
   const sourcesReqId = useRef(0)
   const typesReqId = useRef(0)
   const secretTypesReqId = useRef(0)
@@ -146,13 +145,6 @@ export function usePastes() {
     } finally {
       if (pastesReqId.current === reqId) setLoading(false)
     }
-  }, [])
-
-  const fetchStats = useCallback(async (state?: FilterState) => {
-    const reqId = ++statsReqId.current
-    const qs = state ? queryString(state) : ''
-    const data = await fetchJson<Stats>(`${API_BASE}/stats${qs ? `?${qs}` : ''}`)
-    if (data && statsReqId.current === reqId) setStats(data)
   }, [])
 
   const fetchDashboardData = useCallback(async () => {
@@ -198,8 +190,7 @@ export function usePastes() {
     } else {
       fetchPastes(state)
     }
-    fetchStats(state)
-  }, [fetchPastes, fetchGroupedPastes, fetchStats])
+  }, [fetchPastes, fetchGroupedPastes])
 
   // Refresh the current view even if the index-status poll has not caught up.
   // Used after triage/auto-apply so suggestion badges disappear immediately.
@@ -210,8 +201,7 @@ export function usePastes() {
     } else {
       fetchPastes(state)
     }
-    fetchStats(state)
-  }, [fetchPastes, fetchGroupedPastes, fetchStats])
+  }, [fetchPastes, fetchGroupedPastes])
 
   const fetchSources = useCallback(async (typeFilter?: string[]) => {
     const reqId = ++sourcesReqId.current
@@ -273,14 +263,12 @@ export function usePastes() {
           if (!cancelled) {
             if (v) setVersion(v.version)
             fetchPastes({ ...current, page: 1 })
-            fetchStats(current)
           }
         }
         // Index just completed — refresh data and show result
         if (justFinished && dataLoaded) {
           const current = lastFilterRef.current
           fetchPastes({ ...current, page: 1 })
-          fetchStats(current)
           Promise.all([
             fetchSources(current.types),
             fetchTypes(current.sources),
@@ -309,7 +297,7 @@ export function usePastes() {
       cancelled = true
       if (timeout) clearTimeout(timeout)
     }
-  }, [fetchPastes, fetchStats, fetchSources, fetchTypes, fetchSecretTypes])
+  }, [fetchPastes, fetchSources, fetchTypes, fetchSecretTypes])
 
   const triggerReindex = useCallback(async (mode: string = 'standard') => {
     reindexTriggeredRef.current = true
@@ -326,10 +314,10 @@ export function usePastes() {
 
   return {
     pastes, total, page, totalPages, loading, error,
-    sources, types, secretTypes, stats, indexStatus, version,
+    sources, types, secretTypes, indexStatus, version,
     lastReindexResult, groupedData,
     dashboardSources, dashboardTypes, dashboardSecretTypes, dashboardStats,
-    applyFilters, refreshPastes, fetchDashboardData, fetchStats,
+    applyFilters, refreshPastes, fetchDashboardData,
     triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
   }
 }

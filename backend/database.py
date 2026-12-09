@@ -15,6 +15,11 @@ _local = threading.local()
 # priority sort falls back to reading first_seen from the pastes table.
 _meta_order_ready = False
 
+# True once every FTS row has its rowid stored in paste_meta. Search uses the
+# mapping to walk first_seen order for broad FTS terms without materialising
+# the whole match set.
+_fts_rowid_ready = False
+
 # Detail responses refuse to ship more detection JSON than this. Individual
 # rows above it are compacted in the background; the limit protects the API
 # if a legacy row is requested before that pass runs.
@@ -167,6 +172,11 @@ def rebuild_content_groups() -> None:
 
 
 _CONTENT_GROUPS_STAMP = "content_groups_rebuilt_at"
+
+# FTS rowid mapping migration keys. `fts_rowid_done` marks a completed
+# backfill; `fts_rowid_cursor` tracks the last FTS rowid copied.
+_FTS_ROWID_DONE = "fts_rowid_done"
+_FTS_ROWID_CURSOR = "fts_rowid_cursor"
 
 
 def _mark_content_groups_rebuilt(conn) -> None:
@@ -483,6 +493,18 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # The FTS rowid is stored with the metadata so broad searches can test
+    # first_seen order against FTS without materialising the match set.
+    # Existing databases get column and index here; one background backfill
+    # fills the values. New rows set it in upsert_paste.
+    try:
+        conn.execute(
+            "ALTER TABLE paste_meta ADD COLUMN fts_rowid INTEGER NOT NULL DEFAULT 0"
+        )
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_meta_first_seen "
@@ -492,6 +514,10 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_meta_priority_first "
             "ON paste_meta(priority DESC, first_seen DESC, paste_id)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_meta_first_seen_fts "
+            "ON paste_meta(first_seen DESC, fts_rowid, paste_id)"
+        )
         conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -499,11 +525,20 @@ def init_db():
     # The first_seen backfill runs in the background after startup, so a large
     # database does not block the ASGI lifespan on a full pastes scan. Until it
     # finishes, priority queries keep the filter-first fallback.
-    global _meta_order_ready
+    global _meta_order_ready, _fts_rowid_ready
     try:
         _meta_order_ready = _meta_first_seen_complete(conn)
     except sqlite3.OperationalError:
         _meta_order_ready = False
+
+    try:
+        row = conn.execute(
+            "SELECT value FROM migration_state WHERE key = ?",
+            (_FTS_ROWID_DONE,),
+        ).fetchone()
+        _fts_rowid_ready = bool(row and row["value"] == "1")
+    except sqlite3.OperationalError:
+        _fts_rowid_ready = False
 
     # An empty database (fresh install or purge) will get indicators from
     # upsert_paste as rows are indexed, so there is nothing to backfill.
@@ -514,7 +549,14 @@ def init_db():
                 "VALUES ('paste_indicators_done', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
             )
+            conn.execute(
+                "INSERT INTO migration_state (key, value) "
+                "VALUES (?, '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_FTS_ROWID_DONE,),
+            )
             conn.commit()
+            _fts_rowid_ready = True
     except sqlite3.OperationalError:
         pass
 
@@ -809,21 +851,32 @@ def upsert_paste(paste_id, filename, source, content, content_type, size,
         # they are written in the same transaction and purged together.
         # Skipping the existence check avoids a full scan of the FTS content
         # table on every new file, which used to grow with the index size.
-        conn.execute(
+        fts_cursor = conn.execute(
             "INSERT INTO pastes_fts (id, filename, source, content_type, content) "
             "VALUES (?, ?, ?, ?, ?)",
             (paste_id, filename, source, content_type, fts_content),
         )
+        fts_rowid = fts_cursor.lastrowid
     else:
         existing = conn.execute(
-            "SELECT id FROM pastes_fts WHERE id = ?", (paste_id,)
+            "SELECT rowid FROM pastes_fts WHERE id = ?", (paste_id,)
         ).fetchone()
         if existing:
             conn.execute("UPDATE pastes_fts SET filename=?, source=?, content_type=?, content=? WHERE id=?",
                          (filename, source, content_type, fts_content, paste_id))
+            # FTS5 updates keep the rowid, so the mapping stays valid.
+            fts_rowid = existing["rowid"]
         else:
-            conn.execute("INSERT INTO pastes_fts (id, filename, source, content_type, content) VALUES (?, ?, ?, ?, ?)",
+            fts_cursor = conn.execute("INSERT INTO pastes_fts (id, filename, source, content_type, content) VALUES (?, ?, ?, ?, ?)",
                          (paste_id, filename, source, content_type, fts_content))
+            fts_rowid = fts_cursor.lastrowid
+
+    # Keep the rowid beside the metadata so broad searches can test FTS
+    # membership while walking first_seen order.
+    conn.execute(
+        "UPDATE paste_meta SET fts_rowid = ? WHERE paste_id = ?",
+        (fts_rowid, paste_id),
+    )
 
     # Auto-copy the most recent triage decision from an identical paste. Only
     # applies while this row is still `new`; never overwrites a decision.
@@ -907,11 +960,23 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
     if not col_expr:
         return None  # fallback to flat search
 
-    # Get top 10 groups by count
-    group_sql = f"SELECT {col_expr} AS key, COUNT(*) AS cnt FROM pastes p WHERE {where} GROUP BY key ORDER BY cnt DESC LIMIT 10"
+    # Get top 10 groups by count. The window sum carries the full filtered
+    # total so callers can show a match count without a second scan.
+    group_sql = f"""
+        SELECT key, cnt, SUM(cnt) OVER () AS matched_total
+        FROM (
+            SELECT {col_expr} AS key, COUNT(*) AS cnt
+            FROM pastes p
+            WHERE {where}
+            GROUP BY key
+        )
+        ORDER BY cnt DESC
+        LIMIT 10
+    """
     groups = _execute(conn, group_sql, params).fetchall()
 
     total = sum(g["cnt"] for g in groups)
+    matched_total = groups[0]["matched_total"] if groups else 0
     result_groups = []
 
     data_sql = f"""
@@ -950,6 +1015,7 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
 
     return {
         "total": total,
+        "matched_total": matched_total,
         "group_by": group_by,
         "groups": result_groups,
     }
@@ -985,7 +1051,15 @@ def search_pastes(query=None, source=None, content_type=None,
     where = " AND ".join(conditions) if conditions else "1=1"
     offset = (page - 1) * per_page
 
-    count_sql = f"SELECT COUNT(*) FROM pastes p WHERE {where}"
+    # A search that is only an FTS match has a much cheaper count: FTS5 can
+    # count the doclist without materialising every id and joining it back to
+    # the wide pastes table. That matters for broad terms, where the plain
+    # `COUNT(*) ... WHERE id IN (...)` walks every match.
+    query_only = bool(query) and len(conditions) == 1
+    if query_only:
+        count_sql = "SELECT COUNT(*) FROM pastes_fts WHERE pastes_fts MATCH ?"
+    else:
+        count_sql = f"SELECT COUNT(*) FROM pastes p WHERE {where}"
     total = _execute(conn, count_sql, params).fetchone()[0]
 
     select_columns = """
@@ -1117,6 +1191,30 @@ def search_pastes(query=None, source=None, content_type=None,
                         LIMIT ? OFFSET ?
                     """
         else:
+            # A very broad FTS term matches most of the table. Materialising
+            # every matching id just to sort by first_seen costs hundreds of
+            # milliseconds on a large database. Walk the metadata first_seen
+            # index instead and test each row's stored FTS rowid, stopping as
+            # soon as the page is full. `fts_rowid` is maintained on every FTS
+            # write and backfilled once at startup.
+            #
+            # Keep the FTS-driven plan for narrow terms and deeper pages: the
+            # walk then has to test many non-matching rows, while sorting a
+            # small match set is cheap.
+            walk_query = False
+            if query_only:
+                paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+                meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
+                walk_query = (
+                    total > 0 and paste_count > 0
+                    and total * 13 >= paste_count
+                    and (offset + per_page) * 10 <= total
+                    and _fts_rowid_ready
+                    and _meta_order_ready
+                    and meta_count == paste_count
+                    and _has_index(conn, "idx_meta_first_seen_fts")
+                )
+
             # The dedicated source/content-type order indexes are optional and
             # are not built at startup. When they are missing (fresh install or
             # after a purge), walk the existing first_seen index for broad
@@ -1138,7 +1236,19 @@ def search_pastes(query=None, source=None, content_type=None,
                         total > 0 and paste_count > 0
                         and total * 100 >= paste_count
                     )
-            if use_first_seen:
+            if walk_query:
+                id_sql = """
+                    SELECT m.paste_id AS id
+                    FROM paste_meta m INDEXED BY idx_meta_first_seen_fts
+                    WHERE EXISTS (
+                        SELECT 1 FROM pastes_fts f
+                        WHERE f.rowid = m.fts_rowid
+                          AND f.pastes_fts MATCH ?
+                    )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif use_first_seen:
                 id_sql = f"""
                     SELECT p.id
                     FROM pastes p INDEXED BY idx_pastes_first_seen
@@ -2706,6 +2816,54 @@ def backfill_meta_first_seen(batch: int = 500) -> int:
         "UPDATE paste_meta SET first_seen = ? "
         "WHERE paste_id = ? AND first_seen = ''",
         [(r["first_seen"] or "", r["id"]) for r in rows],
+    )
+    conn.commit()
+    return len(rows)
+
+
+def backfill_fts_rowid(batch: int = 1000) -> int:
+    """Copy FTS rowids into paste_meta for rows indexed before the mapping.
+
+    Scans the FTS table by rowid in batches, so an existing database only pays
+    one sequential pass. New writes set the mapping in upsert_paste. Returns
+    the number of FTS rows processed (0 means the backfill is complete).
+    """
+    global _fts_rowid_ready
+    if _fts_rowid_ready:
+        return 0
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT value FROM migration_state WHERE key = ?",
+        (_FTS_ROWID_CURSOR,),
+    ).fetchone()
+    try:
+        last = int(row["value"]) if row else 0
+    except (TypeError, ValueError):
+        last = 0
+
+    rows = conn.execute(
+        "SELECT rowid, id FROM pastes_fts "
+        "WHERE rowid > ? ORDER BY rowid LIMIT ?",
+        (last, batch),
+    ).fetchall()
+    if not rows:
+        conn.execute(
+            "INSERT INTO migration_state (key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_FTS_ROWID_DONE,),
+        )
+        conn.commit()
+        _fts_rowid_ready = True
+        return 0
+
+    conn.executemany(
+        "UPDATE paste_meta SET fts_rowid = ? WHERE paste_id = ?",
+        [(r["rowid"], r["id"]) for r in rows],
+    )
+    conn.execute(
+        "INSERT INTO migration_state (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (_FTS_ROWID_CURSOR, str(rows[-1]["rowid"])),
     )
     conn.commit()
     return len(rows)
