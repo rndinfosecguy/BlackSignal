@@ -1006,21 +1006,59 @@ def search_pastes(query=None, source=None, content_type=None,
         # expensive row fetch and duplicate counts limited to one page.
         #
         # With no filters, force the count index so SQLite walks groups in
-        # duplicate order without sorting. With filters, the planner may put
-        # `pastes` first; forcing idx_groups_count then scans every group for
-        # each matching paste, which is catastrophic for combinations like
-        # source + triage_status. Let the planner use content_groups' primary
-        # key in that case.
-        group_hint = "" if conditions else " INDEXED BY idx_groups_count"
-        id_sql = f"""
-            SELECT p.id
-            FROM content_groups g{group_hint}
-            JOIN paste_meta m ON m.content_hash = g.content_hash
-            JOIN pastes p ON p.id = m.paste_id
-            WHERE {where}
-            ORDER BY g.count DESC
-            LIMIT ? OFFSET ?
-        """
+        # duplicate order without sorting.
+        #
+        # With a broad filter, walk the same count index and use CROSS JOIN to
+        # keep SQLite from reordering the join. A plain join can start from the
+        # filtered pastes and then sort every match, which is slower than
+        # filling one page from the largest groups. The explicit join order
+        # yields the same group-first plan that makes the unfiltered sort fast.
+        #
+        # The filter is treated as broad when it matches at least a twentieth
+        # of the content groups. Narrow filters stay on the planner's path.
+        # Walking groups for a few matching pastes would scan most of
+        # content_groups, while sorting a small filtered set is cheap.
+        use_group_first = False
+        if conditions:
+            group_count = _execute(
+                conn, "SELECT COUNT(*) FROM content_groups", []
+            ).fetchone()[0]
+            use_group_first = (
+                total > 0 and group_count > 0 and total * 20 >= group_count
+            )
+
+        if not conditions:
+            id_sql = f"""
+                SELECT p.id
+                FROM content_groups g INDEXED BY idx_groups_count
+                JOIN paste_meta m ON m.content_hash = g.content_hash
+                JOIN pastes p ON p.id = m.paste_id
+                WHERE {where}
+                ORDER BY g.count DESC
+                LIMIT ? OFFSET ?
+            """
+        elif use_group_first:
+            id_sql = f"""
+                SELECT p.id
+                FROM content_groups g INDEXED BY idx_groups_count
+                CROSS JOIN paste_meta m
+                CROSS JOIN pastes p
+                WHERE m.content_hash = g.content_hash
+                  AND p.id = m.paste_id
+                  AND {where}
+                ORDER BY g.count DESC
+                LIMIT ? OFFSET ?
+            """
+        else:
+            id_sql = f"""
+                SELECT p.id
+                FROM content_groups g
+                JOIN paste_meta m ON m.content_hash = g.content_hash
+                JOIN pastes p ON p.id = m.paste_id
+                WHERE {where}
+                ORDER BY g.count DESC
+                LIMIT ? OFFSET ?
+            """
         ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
         rows = _fetch_page_rows(conn, ids, select_columns)
     else:

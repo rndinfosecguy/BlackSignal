@@ -20,11 +20,13 @@ Dates are based on commit timestamps (UTC+1).
   toast. The toast is reserved for runs that finish after the panel was closed.
 
 ### Performance
-- The Most duplicates sort no longer forces the group-count index when filters
-  are active. A source plus triage filter could make SQLite scan every content
-  group for each matching paste. On the development database the combination
-  fell from about 2.3 s to about 11 ms; on a synthetic 150k-paste database it
-  runs in about 70-90 ms. The no-filter sort keeps the group-first fast path.
+- The Most duplicates sort now walks the content group count index for broad
+  filters, using an explicit join order so SQLite fills the first page from the
+  largest groups instead of sorting every match. A source plus triage filter on
+  the development database fell from about 2.3 s to under 1 ms; on a synthetic
+  150k-paste database it now matches priority ordering at about 4 ms. Narrow
+  filters keep the filter-first plan, because walking groups would scan most of
+  content_groups. The no-filter sort keeps its group-first fast path.
 
 ### API
 - No contract changes. `/api/version` reports `1.31.1`.
