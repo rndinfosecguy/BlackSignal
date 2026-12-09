@@ -6,6 +6,35 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.0] - 2026-12-08
+
+### Added
+- Report and triage models are configurable in Config → LLM → Models. Both
+  default to `deepseek/deepseek-v4.1-flash-1017`; the fields accept any
+  OpenRouter model ID and suggest DeepSeek V4.1 Flash, GLM 5.3 Flash, Claude
+  Haiku 5.5 and GPT-5 Nano.
+- `POST /api/llm/models`, and `report_model` / `triage_model` in
+  `/api/llm/config`.
+
+### Changed
+- Default models switched from Llama 3.1 8B for reports and Llama 3.3 70B for
+  triage to DeepSeek V4.1 Flash. Reports run with low reasoning; triage
+  disables reasoning so the short JSON output is not truncated.
+- Triage output cap raised from 300 to 500 tokens for models that cannot fully
+  disable reasoning.
+- If a model rejects the reasoning parameter, the request retries once without
+  it.
+
+### Fixed
+- The model fields in Config → LLM → Models use a suggestion list anchored to
+  the input instead of the native datalist popup, which rendered in the wrong
+  place in the settings panel.
+
+### API
+- Additive model fields and endpoint. `/api/version` reports `1.31.0`.
+
+---
+
 ## [1.30.0] - 2026-12-08
 
 ### Added

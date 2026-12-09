@@ -100,5 +100,9 @@ Every request records token usage and the cost reported by OpenRouter.
 
 ## Models
 
-- `llama-3.1-8b` for reports
-- `llama-3.3-70b` for triage
+- Reports and single-paste analysis use `deepseek/deepseek-v4.1-flash-1017` by default.
+- Triage suggestions use `deepseek/deepseek-v4.1-flash-1017` by default.
+- Both are configurable in **Config → LLM → Models**. Any OpenRouter model ID works.
+- Reports run with low reasoning. Triage disables reasoning so the short JSON output is not truncated; the triage output cap is 500 tokens.
+- Suggested alternatives: `z-ai/glm-5.3-flash`, `anthropic/claude-haiku-5.5` and `openai/gpt-5-nano`.
+- If a model rejects the reasoning parameter, the request retries once without it.

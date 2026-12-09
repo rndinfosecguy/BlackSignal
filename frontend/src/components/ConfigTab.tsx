@@ -3,6 +3,15 @@ import { lockScroll } from '../lib/scrollLock'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { usageCostLabel, formatUsd, formatTokens } from '../lib/utils'
 import type { LlmUsageTotals } from '../lib/utils'
+import ModelInput from './ModelInput'
+
+const MODEL_OPTIONS = [
+  { id: 'deepseek/deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash' },
+  { id: 'z-ai/glm-5.3-flash', label: 'GLM 5.3 Flash' },
+  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5' },
+  { id: 'openai/gpt-5-nano', label: 'GPT-5 Nano' },
+  { id: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B' },
+]
 
 interface DbStats {
   db_size_bytes: number
@@ -199,6 +208,10 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
   const [indexerInfo, setIndexerInfo] = useState<IndexerInfo | null>(null)
   const [lastReindex, setLastReindex] = useState<LastReindex | null>(null)
   const [keyPreview, setKeyPreview] = useState('')
+  const [reportModel, setReportModel] = useState('')
+  const [triageModel, setTriageModel] = useState('')
+  const [modelsMsg, setModelsMsg] = useState<string | null>(null)
+  const [savingModels, setSavingModels] = useState(false)
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState('')
   const [showKey, setShowKey] = useState(false)
@@ -234,6 +247,13 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
     fetch('/api/llm/key')
       .then(r => r.json())
       .then(d => setKeyPreview(d.key_preview || ''))
+      .catch(() => {})
+    fetch('/api/llm/config')
+      .then(r => r.json())
+      .then(d => {
+        setReportModel(d.report_model || '')
+        setTriageModel(d.triage_model || '')
+      })
       .catch(() => {})
   }, [])
 
@@ -340,6 +360,32 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
       setSaveMsg(e instanceof Error ? e.message : 'Failed to save key')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleSaveModels = async () => {
+    if (savingModels) return
+    setSavingModels(true)
+    setModelsMsg(null)
+    try {
+      const res = await fetch('/api/llm/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          report_model: reportModel.trim(),
+          triage_model: triageModel.trim(),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.detail || 'Save failed')
+      setReportModel(data.report_model || '')
+      setTriageModel(data.triage_model || '')
+      setModelsMsg('Saved')
+      setTimeout(() => setModelsMsg(null), 3000)
+    } catch (e: unknown) {
+      setModelsMsg(e instanceof Error ? e.message : 'Failed to save models')
+    } finally {
+      setSavingModels(false)
     }
   }
 
@@ -908,6 +954,55 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
             )}
           </div>
         )}
+      </div>
+
+      {/* Models section */}
+      <div className="p-4 lg:p-5">
+        <div className="text-label font-medium mb-4 uppercase tracking-[0.08em] text-subtle">
+          Models
+        </div>
+        <div className="space-y-3">
+          <div>
+            <label htmlFor="report-model" className="text-xs text-subtle block mb-1">
+              Report and single-paste analysis
+            </label>
+            <ModelInput
+              id="report-model"
+              value={reportModel}
+              onChange={setReportModel}
+              options={MODEL_OPTIONS}
+              placeholder="deepseek/deepseek-v4.1-flash-1017"
+            />
+          </div>
+          <div>
+            <label htmlFor="triage-model" className="text-xs text-subtle block mb-1">
+              Triage suggestions
+            </label>
+            <ModelInput
+              id="triage-model"
+              value={triageModel}
+              onChange={setTriageModel}
+              options={MODEL_OPTIONS}
+              placeholder="deepseek/deepseek-v4.1-flash-1017"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={handleSaveModels}
+              disabled={savingModels || !reportModel.trim() || !triageModel.trim()}
+              className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info transition-all hover:border-info hover:bg-info/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+              {savingModels ? 'Saving...' : 'Save models'}
+            </button>
+            <span className="text-label text-subtle">
+              Triage uses reasoning off; reports use low reasoning.
+            </span>
+          </div>
+          {modelsMsg && (
+            <div className={`text-xs ${modelsMsg === 'Saved' ? 'text-success' : 'text-accent'}`}>
+              {modelsMsg}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* LLM usage section */}

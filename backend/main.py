@@ -1149,7 +1149,11 @@ def api_fast_purge():
 
 @lru_cache(maxsize=1)
 def _get_llm_config_cached():
-    return {"configured": llm.is_configured()}
+    return {
+        "configured": llm.is_configured(),
+        "report_model": settings.get_report_model(),
+        "triage_model": settings.get_triage_model(),
+    }
 
 
 @app.get("/api/llm/config")
@@ -1172,9 +1176,11 @@ def api_llm_summarize(paste_id: str):
         "run_id": run_id,
         "paste_id": paste_id,
     }
+    report_model = llm.get_report_model()
     try:
         result = llm.summarize_paste(paste_id, content, title=title,
-                                     usage_ctx=usage_ctx)
+                                     usage_ctx=usage_ctx,
+                                     model=report_model)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -1194,7 +1200,7 @@ def api_llm_summarize(paste_id: str):
                 "filename": paste.get("filename"),
             },
             markdown,
-            model=llm.MODEL,
+            model=report_model,
             analysis=result.get("analysis"),
             usage=usage,
         )
@@ -1259,6 +1265,26 @@ def api_llm_key_delete():
     llm.remove_key()
     _get_llm_config_cached.cache_clear()
     return {"configured": False}
+
+
+@app.post("/api/llm/models")
+def api_llm_models(body: dict = Body(...)):
+    """Update the OpenRouter models used for reports and triage."""
+    report_model = body.get("report_model")
+    triage_model = body.get("triage_model")
+    if report_model is None and triage_model is None:
+        raise HTTPException(status_code=400, detail="Provide report_model or triage_model")
+    try:
+        if report_model is not None and triage_model is not None:
+            settings.set_llm_models(report_model, triage_model)
+        elif report_model is not None:
+            settings.set_report_model(report_model)
+        else:
+            settings.set_triage_model(triage_model)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _get_llm_config_cached.cache_clear()
+    return _get_llm_config_cached()
 
 
 # --- LLM Report ----------------------------------------------------------------
@@ -1377,6 +1403,7 @@ def api_llm_report(
 
     run_id = uuid.uuid4().hex
     report_ctx = {"feature": "report", "run_id": run_id}
+    report_model = llm.get_report_model()
 
     def _generate():
         llm._set_report_running(total)
@@ -1449,6 +1476,7 @@ def api_llm_report(
                 result = llm.summarize_paste(
                     pid, content, title=title,
                     usage_ctx={**report_ctx, "paste_id": pid},
+                    model=report_model,
                 )
                 structured = result.get("analysis") if result.get("structured") else None
                 if structured:
@@ -1520,7 +1548,9 @@ def api_llm_report(
         }, separators=(",", ":"))
 
         try:
-            narrative = llm.summarize_batch(compact, usage_ctx=report_ctx)
+            narrative = llm.summarize_batch(
+                compact, usage_ctx=report_ctx, model=report_model
+            )
         except (ValueError, RuntimeError) as e:
             llm._set_report_error(str(e), get_llm_usage_run(run_id))
             return
@@ -1545,7 +1575,7 @@ def api_llm_report(
                 {"filters": filters},
                 report_text,
                 per_paste_files,
-                model=llm.MODEL,
+                model=report_model,
                 pastes=pastes_meta,
                 analysis={
                     "narrative": narrative,
@@ -1576,10 +1606,11 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
     """Background worker: generate triage suggestions for a list of paste ids."""
     cached = 0
     suggested = 0
+    triage_model = llm.get_triage_model()
 
     def _record_cached(pid: str) -> None:
         record_llm_usage(
-            "triage", llm.TRIAGE_MODEL, run_id=run_id, paste_id=pid,
+            "triage", triage_model, run_id=run_id, paste_id=pid,
             cost_usd=0.0, cost_status="cached",
         )
 
@@ -1598,7 +1629,7 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
             existing = get_triage_suggestion(pid)
             if (existing
                     and existing.get("prompt_version") == llm.TRIAGE_PROMPT_VERSION
-                    and existing.get("model") == llm.TRIAGE_MODEL):
+                    and existing.get("model") == triage_model):
                 set_triage_suggestion_run(pid, run_id)
                 _record_cached(pid)
                 cached += 1
@@ -1606,12 +1637,12 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                 continue
 
             copy = find_suggestion_by_hash(
-                content_hash, llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION
+                content_hash, triage_model, llm.TRIAGE_PROMPT_VERSION
             )
             if copy:
                 save_triage_suggestion(
                     pid, content_hash, copy["suggestion"], copy["confidence"],
-                    copy["reason"], llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION,
+                    copy["reason"], triage_model, llm.TRIAGE_PROMPT_VERSION,
                     run_id=run_id,
                 )
                 _record_cached(pid)
@@ -1622,6 +1653,7 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                         paste,
                         usage_ctx={"feature": "triage", "run_id": run_id,
                                    "paste_id": pid},
+                        model=triage_model,
                     )
                 except Exception as exc:
                     logger.warning("Triage suggestion failed for %s: %s", pid, exc)
@@ -1629,7 +1661,7 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                 if res:
                     save_triage_suggestion(
                         pid, content_hash, res["suggestion"], res["confidence"],
-                        res["reason"], llm.TRIAGE_MODEL, llm.TRIAGE_PROMPT_VERSION,
+                        res["reason"], triage_model, llm.TRIAGE_PROMPT_VERSION,
                         run_id=run_id,
                     )
                     suggested += 1

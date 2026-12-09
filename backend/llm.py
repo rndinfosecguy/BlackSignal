@@ -7,7 +7,6 @@ rendered deterministically (see ``render.py``) so reports keep a stable shape.
 
 import json
 import logging
-import os
 import re
 import threading
 from urllib.request import Request, urlopen
@@ -21,10 +20,16 @@ import structure
 logger = logging.getLogger("blacksignal")
 
 OPENROUTER_API = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = "meta-llama/llama-3.1-8b-instruct"
-# Triage needs more judgement than summarisation; allow a stronger model without
-# changing the report pipeline. Override with TRIAGE_MODEL if needed.
-TRIAGE_MODEL = os.environ.get("TRIAGE_MODEL", "meta-llama/llama-3.3-70b-instruct")
+DEFAULT_REPORT_MODEL = settings.DEFAULT_REPORT_MODEL
+DEFAULT_TRIAGE_MODEL = settings.DEFAULT_TRIAGE_MODEL
+
+
+def get_report_model() -> str:
+    return settings.get_report_model()
+
+
+def get_triage_model() -> str:
+    return settings.get_triage_model()
 
 
 # Report progress state (used by /api/llm/report-status polling)
@@ -197,8 +202,12 @@ def _record_usage(usage_ctx: dict | None, model: str, usage: dict | None = None,
 def _call_llm(messages: list, temperature: float = 0.3,
               max_tokens: int = 2000, json_mode: bool = False,
               model: str | None = None,
+              reasoning: str | None = None,
               usage_ctx: dict | None = None) -> str:
     """Send a chat request to OpenRouter and return the response text.
+
+    ``reasoning`` is ``"off"`` or one of ``"low"``, ``"medium"``, ``"high"``.
+    Triage runs with reasoning off so the short JSON output is not truncated.
 
     When ``usage_ctx`` is supplied the request's token usage and reported cost
     are recorded against its feature/run/paste context.
@@ -211,7 +220,7 @@ def _call_llm(messages: list, temperature: float = 0.3,
     if not key:
         raise ValueError("OpenRouter not configured - add a key in the Config tab")
 
-    resolved_model = model or MODEL
+    resolved_model = model or get_report_model()
     payload = {
         "model": resolved_model,
         "messages": messages,
@@ -220,44 +229,53 @@ def _call_llm(messages: list, temperature: float = 0.3,
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if reasoning == "off":
+        payload["reasoning"] = {"enabled": False}
+    elif reasoning:
+        payload["reasoning"] = {"effort": reasoning}
 
-    body = json.dumps(payload).encode("utf-8")
-
-    req = Request(
-        OPENROUTER_API,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:9090",
-            "X-Title": "BlackSignal",
-        },
-    )
-
-    try:
-        resp = urlopen(req, timeout=60)
-        data = json.loads(resp.read().decode("utf-8"))
-    except HTTPError as e:
-        detail = ""
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "http://localhost:9090",
+        "X-Title": "BlackSignal",
+    }
+    attempts = 0
+    while True:
+        body = json.dumps(payload).encode("utf-8")
+        req = Request(OPENROUTER_API, data=body, headers=headers)
         try:
-            detail = e.read().decode("utf-8")[:200]
-        except Exception:
-            pass
-        message = f"OpenRouter API error (HTTP {e.code}): {detail or e.reason}"
-        _record_usage(usage_ctx, resolved_model, success=False, error=message)
-        raise RuntimeError(message) from e
-    except URLError as e:
-        message = f"OpenRouter connection failed: {e.reason}"
-        _record_usage(usage_ctx, resolved_model, success=False, error=message)
-        raise RuntimeError(message) from e
-    except OSError as e:
-        message = f"OpenRouter request failed: {e}"
-        _record_usage(usage_ctx, resolved_model, success=False, error=message)
-        raise RuntimeError(message) from e
-    except ValueError as e:
-        message = f"OpenRouter returned invalid JSON: {e}"
-        _record_usage(usage_ctx, resolved_model, success=False, error=message)
-        raise RuntimeError(message) from e
+            resp = urlopen(req, timeout=60)
+            data = json.loads(resp.read().decode("utf-8"))
+            break
+        except HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8")[:200]
+            except Exception:
+                pass
+            if (payload.get("reasoning") and e.code == 400
+                    and "reasoning" in detail.lower() and attempts == 0):
+                # Some models do not accept the reasoning parameter. Retry once
+                # without it so a custom model remains usable.
+                payload.pop("reasoning", None)
+                attempts += 1
+                continue
+            message = f"OpenRouter API error (HTTP {e.code}): {detail or e.reason}"
+            _record_usage(usage_ctx, resolved_model, success=False, error=message)
+            raise RuntimeError(message) from e
+        except URLError as e:
+            message = f"OpenRouter connection failed: {e.reason}"
+            _record_usage(usage_ctx, resolved_model, success=False, error=message)
+            raise RuntimeError(message) from e
+        except OSError as e:
+            message = f"OpenRouter request failed: {e}"
+            _record_usage(usage_ctx, resolved_model, success=False, error=message)
+            raise RuntimeError(message) from e
+        except ValueError as e:
+            message = f"OpenRouter returned invalid JSON: {e}"
+            _record_usage(usage_ctx, resolved_model, success=False, error=message)
+            raise RuntimeError(message) from e
 
     # Record usage before parsing the choice: the request was paid for even if
     # the response shape is unexpected.
@@ -298,7 +316,8 @@ def _fallback_markdown(raw: str, title: str | None = None) -> str:
 
 
 def summarize_paste(paste_id: str, content: str, title: str | None = None,
-                    usage_ctx: dict | None = None) -> dict:
+                    usage_ctx: dict | None = None,
+                    model: str | None = None) -> dict:
     """Analyse one paste and return ``{structured, analysis, markdown}``.
 
     ``usage_ctx`` (feature/run_id/paste_id/report_id) is forwarded so every
@@ -313,7 +332,7 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None,
     messages = analysis.build_single_messages(truncated, hints)
 
     raw = _call_llm(messages, temperature=0.1, max_tokens=3000, json_mode=True,
-                    usage_ctx=usage_ctx)
+                    model=model, reasoning="low", usage_ctx=usage_ctx)
     obj = analysis.extract_json(raw)
 
     if obj is None:
@@ -324,7 +343,7 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None,
                 {"role": "user", "content": analysis.REPAIR_PROMPT},
             ],
             temperature=0.1, max_tokens=3000, json_mode=True,
-            usage_ctx=usage_ctx,
+            model=model, reasoning="low", usage_ctx=usage_ctx,
         )
         obj = analysis.extract_json(repaired)
         if obj is None:
@@ -344,11 +363,12 @@ def summarize_paste(paste_id: str, content: str, title: str | None = None,
     }
 
 
-def summarize_batch(compact: str, usage_ctx: dict | None = None) -> dict:
+def summarize_batch(compact: str, usage_ctx: dict | None = None,
+                    model: str | None = None) -> dict:
     """Generate the batch narrative (summary/risk/highlights) from aggregated JSON."""
     messages = analysis.build_batch_messages(compact)
     raw = _call_llm(messages, temperature=0.1, max_tokens=1500, json_mode=True,
-                    usage_ctx=usage_ctx)
+                    model=model, reasoning="low", usage_ctx=usage_ctx)
     obj = analysis.extract_json(raw)
 
     if obj is None:
@@ -358,7 +378,7 @@ def summarize_batch(compact: str, usage_ctx: dict | None = None) -> dict:
                 {"role": "user", "content": analysis.BATCH_REPAIR_PROMPT},
             ],
             temperature=0.1, max_tokens=1500, json_mode=True,
-            usage_ctx=usage_ctx,
+            model=model, reasoning="low", usage_ctx=usage_ctx,
         )
         obj = analysis.extract_json(repaired)
         if obj is None:
@@ -709,12 +729,14 @@ def _finalize_triage_suggestion(parsed: dict | None, findings: list,
     return parsed
 
 
-def suggest_triage(paste: dict, usage_ctx: dict | None = None) -> dict | None:
+def suggest_triage(paste: dict, usage_ctx: dict | None = None,
+                   model: str | None = None) -> dict | None:
     """Ask the model for a triage suggestion. Returns None on unusable output."""
     messages = build_triage_messages(paste)
     findings = paste.get("secrets_detail") or []
-    raw = _call_llm(messages, temperature=0.1, max_tokens=300, json_mode=True,
-                    model=TRIAGE_MODEL, usage_ctx=usage_ctx)
+    triage_model = model or get_triage_model()
+    raw = _call_llm(messages, temperature=0.1, max_tokens=500, json_mode=True,
+                    model=triage_model, reasoning="off", usage_ctx=usage_ctx)
     parsed = _finalize_triage_suggestion(
         normalize_triage_suggestion(analysis.extract_json(raw)), findings, paste
     )
@@ -725,8 +747,8 @@ def suggest_triage(paste: dict, usage_ctx: dict | None = None) -> dict | None:
             {"role": "assistant", "content": raw},
             {"role": "user", "content": TRIAGE_REPAIR_PROMPT},
         ],
-        temperature=0.1, max_tokens=300, json_mode=True, model=TRIAGE_MODEL,
-        usage_ctx=usage_ctx,
+        temperature=0.1, max_tokens=500, json_mode=True, model=triage_model,
+        reasoning="off", usage_ctx=usage_ctx,
     )
     return _finalize_triage_suggestion(
         normalize_triage_suggestion(analysis.extract_json(repaired)), findings, paste

@@ -110,6 +110,64 @@ def get_key_preview() -> str:
     return f"{key[:8]}...{key[-4:]}"
 
 
+# ── OpenRouter models ────────────────────────────────────────────────────────
+
+DEFAULT_REPORT_MODEL = os.environ.get(
+    "REPORT_MODEL", "deepseek/deepseek-v4.1-flash-1017"
+)
+DEFAULT_TRIAGE_MODEL = os.environ.get(
+    "TRIAGE_MODEL", "deepseek/deepseek-v4.1-flash-1017"
+)
+
+
+def _clean_model(value: str, label: str) -> str:
+    model = str(value or "").strip()
+    if not model:
+        raise ValueError(f"{label} is required")
+    if len(model) > 200 or any(ch.isspace() for ch in model):
+        raise ValueError(f"{label} must be an OpenRouter model ID")
+    return model
+
+
+def get_report_model() -> str:
+    value = str(load().get("report_model") or "").strip()
+    return value or DEFAULT_REPORT_MODEL
+
+
+def set_report_model(model: str) -> None:
+    value = _clean_model(model, "Report model")
+
+    def _apply(data: dict) -> None:
+        data["report_model"] = value
+
+    _update(_apply)
+
+
+def get_triage_model() -> str:
+    value = str(load().get("triage_model") or "").strip()
+    return value or DEFAULT_TRIAGE_MODEL
+
+
+def set_triage_model(model: str) -> None:
+    value = _clean_model(model, "Triage model")
+
+    def _apply(data: dict) -> None:
+        data["triage_model"] = value
+
+    _update(_apply)
+
+
+def set_llm_models(report_model: str, triage_model: str) -> None:
+    report = _clean_model(report_model, "Report model")
+    triage = _clean_model(triage_model, "Triage model")
+
+    def _apply(data: dict) -> None:
+        data["report_model"] = report
+        data["triage_model"] = triage
+
+    _update(_apply)
+
+
 # ── LLM monthly budget warning ───────────────────────────────────────────────
 
 def get_llm_monthly_budget() -> float | None:
