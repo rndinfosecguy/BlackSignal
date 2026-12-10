@@ -1257,10 +1257,12 @@ def search_pastes(query=None, source=None, content_type=None,
                     LIMIT ? OFFSET ?
                 """
             elif meta_order_ready:
+                # paste_meta already has one row per paste (meta_order_ready
+                # checks the counts), so this never needs to touch the wide
+                # pastes table for ordering or existence.
                 id_sql = """
                     SELECT m.paste_id AS id
                     FROM paste_meta m
-                    JOIN pastes p ON p.id = m.paste_id
                     WHERE m.paste_id IN (
                         SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
                     )

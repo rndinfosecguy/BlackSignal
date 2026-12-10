@@ -6,6 +6,19 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.3] - 2026-12-10
+
+### Performance
+- Query-only search paging now uses `paste_meta` alone and no longer joins the
+  wide `pastes` table just to confirm each match exists. This reduces cold-start
+  reads for terms that match thousands of pastes on a large database. The
+  metadata row count is already checked before this path is used.
+
+### API
+- No contract changes. `/api/version` reports `1.31.3`.
+
+---
+
 ## [1.31.2] - 2026-12-10
 
 ### Performance
