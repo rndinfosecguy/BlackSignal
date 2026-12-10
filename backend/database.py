@@ -1199,19 +1199,27 @@ def search_pastes(query=None, source=None, content_type=None,
             # write and backfilled once at startup.
             #
             # Keep the FTS-driven plan for narrow terms and deeper pages: the
-            # walk then has to test many non-matching rows, while sorting a
-            # small match set is cheap.
+            # walk then has to test many non-matching rows. For those, order
+            # the page from paste_meta's first_seen copy instead. paste_meta is
+            # a narrow table that stays cacheable even when the paste rows are
+            # gigabytes, so this avoids thousands of random reads into
+            # `pastes` just to read first_seen.
             walk_query = False
+            meta_order_ready = False
             if query_only:
                 paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
                 meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
+                meta_order_ready = (
+                    _meta_order_ready
+                    and paste_count > 0
+                    and meta_count == paste_count
+                )
                 walk_query = (
                     total > 0 and paste_count > 0
                     and total * 13 >= paste_count
                     and (offset + per_page) * 10 <= total
                     and _fts_rowid_ready
-                    and _meta_order_ready
-                    and meta_count == paste_count
+                    and meta_order_ready
                     and _has_index(conn, "idx_meta_first_seen_fts")
                 )
 
@@ -1244,6 +1252,17 @@ def search_pastes(query=None, source=None, content_type=None,
                         SELECT 1 FROM pastes_fts f
                         WHERE f.rowid = m.fts_rowid
                           AND f.pastes_fts MATCH ?
+                    )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif meta_order_ready:
+                id_sql = """
+                    SELECT m.paste_id AS id
+                    FROM paste_meta m
+                    JOIN pastes p ON p.id = m.paste_id
+                    WHERE m.paste_id IN (
+                        SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
                     )
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?

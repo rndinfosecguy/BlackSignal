@@ -6,6 +6,21 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.2] - 2026-12-10
+
+### Performance
+- Query-only searches below the rowid-walk cutoff now order the page from the
+  narrow `paste_meta` first_seen copy instead of reading the wide `pastes` rows
+  just to sort matches. This fixes multi-second searches on large databases for
+  terms that still match thousands of pastes. Broad searches keep the rowid
+  walk; filtered, grouped, priority-sorted and duplicate-sorted searches are
+  unchanged.
+
+### API
+- No contract changes. `/api/version` reports `1.31.2`.
+
+---
+
 ## [1.31.1] - 2026-12-09
 
 ### Fixed
