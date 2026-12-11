@@ -6,6 +6,18 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.4] - 2026-12-10
+
+### Performance
+- Lowered the FTS rowid walk cutoff from about 7.7% to about 3.3% of pastes.
+  Moderately common terms that still match thousands of rows now avoid the
+  full metadata scan on cold storage.
+
+### API
+- No contract changes. `/api/version` reports `1.31.4`.
+
+---
+
 ## [1.31.3] - 2026-12-10
 
 ### Performance

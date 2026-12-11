@@ -1216,7 +1216,7 @@ def search_pastes(query=None, source=None, content_type=None,
                 )
                 walk_query = (
                     total > 0 and paste_count > 0
-                    and total * 13 >= paste_count
+                    and total * 30 >= paste_count
                     and (offset + per_page) * 10 <= total
                     and _fts_rowid_ready
                     and meta_order_ready
