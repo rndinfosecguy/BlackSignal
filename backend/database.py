@@ -1079,8 +1079,50 @@ def search_pastes(query=None, source=None, content_type=None,
         and not query_only
         and bool(query or secret_types)
     )
+
+    meta_order_ready = False
+    paste_count = 0
+    if query_only or secret_types:
+        paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+        meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
+        meta_order_ready = (
+            _meta_order_ready
+            and paste_count > 0
+            and meta_count == paste_count
+        )
+
+    # A search term plus a secret-type filter is common. Drive both the count
+    # and the page from the secret-type index, then check FTS membership by
+    # the stored rowid. This avoids materialising the full FTS match list for
+    # broad terms and avoids reading wide paste rows.
+    secret_query_order = (
+        bool(query) and bool(secret_types)
+        and source is None
+        and content_type is None
+        and has_secrets is None
+        and not triage_status
+        and not stale
+        and not date_from
+        and not date_to
+        and _fts_rowid_ready
+        and meta_order_ready
+    )
+    secret_placeholders = ",".join("?" for _ in secret_types) if secret_types else ""
+
     if query_only:
         count_sql = "SELECT COUNT(*) FROM pastes_fts WHERE pastes_fts MATCH ?"
+    elif secret_query_order:
+        count_sql = f"""
+            SELECT COUNT(DISTINCT pst.paste_id)
+            FROM paste_secret_types pst
+            JOIN paste_meta m ON m.paste_id = pst.paste_id
+            WHERE EXISTS (
+                SELECT 1 FROM pastes_fts f
+                WHERE f.rowid = m.fts_rowid
+                  AND f.pastes_fts MATCH ?
+            )
+              AND pst.type IN ({secret_placeholders})
+        """
     elif cover_filter:
         count_sql = (
             f"SELECT COUNT(*) FROM pastes p INDEXED BY {_FILTER_COVER_INDEX} "
@@ -1235,15 +1277,6 @@ def search_pastes(query=None, source=None, content_type=None,
             walk_query = False
             query_meta_order = False
             secret_type_order = False
-            meta_order_ready = False
-            if query_only or secret_types:
-                paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
-                meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
-                meta_order_ready = (
-                    _meta_order_ready
-                    and paste_count > 0
-                    and meta_count == paste_count
-                )
             if query_only:
                 walk_query = (
                     total > 0 and paste_count > 0
@@ -1254,7 +1287,7 @@ def search_pastes(query=None, source=None, content_type=None,
                     and _has_index(conn, "idx_meta_first_seen_fts")
                 )
                 query_meta_order = meta_order_ready and not walk_query
-            elif secret_types:
+            elif secret_types and not query:
                 # A frequent secret type can match thousands of pastes. Use the
                 # narrow metadata order and test the secret-type index while
                 # walking, instead of reading wide paste rows just to sort.
@@ -1314,6 +1347,21 @@ def search_pastes(query=None, source=None, content_type=None,
                     WHERE m.paste_id IN (
                         SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
                     )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif secret_query_order:
+                id_sql = f"""
+                    SELECT m.paste_id AS id
+                    FROM paste_secret_types pst
+                    JOIN paste_meta m ON m.paste_id = pst.paste_id
+                    WHERE EXISTS (
+                        SELECT 1 FROM pastes_fts f
+                        WHERE f.rowid = m.fts_rowid
+                          AND f.pastes_fts MATCH ?
+                    )
+                      AND pst.type IN ({secret_placeholders})
+                    GROUP BY m.paste_id
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """

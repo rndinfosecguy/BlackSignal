@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.7] - 2026-12-11
+
+### Performance
+- A search term combined with a secret-type filter now counts and pages from
+  the secret-type index, checking FTS membership by stored rowid. This avoids
+  materialising the full FTS match list for common terms and avoids reading
+  wide paste rows. The previous plan remains the fallback when the rowid
+  mapping or metadata is not ready.
+
+### API
+- No contract changes. `/api/version` reports `1.31.7`.
+
+---
+
 ## [1.31.6] - 2026-12-11
 
 ### Performance
