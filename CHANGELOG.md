@@ -6,6 +6,18 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.5] - 2026-12-11
+
+### Performance
+- Secret-type filters that match many pastes now order the page from
+  `paste_meta` and test the secret-type index while walking, instead of reading
+  wide paste rows to sort the full match set.
+
+### API
+- No contract changes. `/api/version` reports `1.31.5`.
+
+---
+
 ## [1.31.4] - 2026-12-10
 
 ### Performance

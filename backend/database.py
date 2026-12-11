@@ -1205,8 +1205,10 @@ def search_pastes(query=None, source=None, content_type=None,
             # gigabytes, so this avoids thousands of random reads into
             # `pastes` just to read first_seen.
             walk_query = False
+            query_meta_order = False
+            secret_type_order = False
             meta_order_ready = False
-            if query_only:
+            if query_only or secret_types:
                 paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
                 meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
                 meta_order_ready = (
@@ -1214,6 +1216,7 @@ def search_pastes(query=None, source=None, content_type=None,
                     and paste_count > 0
                     and meta_count == paste_count
                 )
+            if query_only:
                 walk_query = (
                     total > 0 and paste_count > 0
                     and total * 30 >= paste_count
@@ -1221,6 +1224,23 @@ def search_pastes(query=None, source=None, content_type=None,
                     and _fts_rowid_ready
                     and meta_order_ready
                     and _has_index(conn, "idx_meta_first_seen_fts")
+                )
+                query_meta_order = meta_order_ready and not walk_query
+            elif secret_types:
+                # A frequent secret type can match thousands of pastes. Use the
+                # narrow metadata order and test the secret-type index while
+                # walking, instead of reading wide paste rows just to sort.
+                secret_type_order = (
+                    total > 0
+                    and meta_order_ready
+                    and total * 100 >= paste_count
+                    and source is None
+                    and content_type is None
+                    and has_secrets is None
+                    and not triage_status
+                    and not stale
+                    and not date_from
+                    and not date_to
                 )
 
             # The dedicated source/content-type order indexes are optional and
@@ -1256,7 +1276,7 @@ def search_pastes(query=None, source=None, content_type=None,
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
-            elif meta_order_ready:
+            elif query_meta_order:
                 # paste_meta already has one row per paste (meta_order_ready
                 # checks the counts), so this never needs to touch the wide
                 # pastes table for ordering or existence.
@@ -1266,6 +1286,15 @@ def search_pastes(query=None, source=None, content_type=None,
                     WHERE m.paste_id IN (
                         SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
                     )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif secret_type_order:
+                id_sql = f"""
+                    SELECT m.paste_id AS id
+                    FROM paste_meta m INDEXED BY idx_meta_first_seen
+                    CROSS JOIN pastes p
+                    WHERE p.id = m.paste_id AND {where}
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
