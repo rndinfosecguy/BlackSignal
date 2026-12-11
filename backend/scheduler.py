@@ -164,7 +164,15 @@ def index_all_pastes(scan_limit=None, incremental=False):
         deleted_count = 0
 
         # In incremental mode, also look up stored mtimes to skip unchanged files
-        indexed_mtimes = get_indexed_mtimes() if incremental else {}
+        if incremental:
+            mtime_started = time.monotonic()
+            indexed_mtimes = get_indexed_mtimes()
+            logger.info(
+                "Loaded %d stored mtimes in %.2fs",
+                len(indexed_mtimes), time.monotonic() - mtime_started,
+            )
+        else:
+            indexed_mtimes = {}
 
         total_files = len(files)
 

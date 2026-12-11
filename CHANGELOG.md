@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.8] - 2026-12-11
+
+### Performance
+- Added a covering `modified_at` index for the incremental reindex mtime
+  lookup. Scheduled reindex runs no longer scan the wide paste rows just to
+  build the file mtime map before processing files. The index is built once in
+  the background; until it exists, the previous query is used. The scheduler
+  now logs how long the mtime map takes to load.
+
+### API
+- No contract changes. `/api/version` reports `1.31.8`.
+
+---
+
 ## [1.31.7] - 2026-12-11
 
 ### Performance

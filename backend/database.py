@@ -733,6 +733,10 @@ _ORDER_INDEXES = (
 # fetching wide paste rows to check a filter or read first_seen.
 _FILTER_COVER_INDEX = "idx_pastes_id_filter"
 
+# Covers the incremental reindex mtime lookup. Without it, every scheduled run
+# scans the wide paste rows just to build the file mtime map.
+_MODIFIED_INDEX = "idx_pastes_modified_id"
+
 
 def ensure_order_indexes() -> list[str]:
     """Create the order indexes used by content-type/source paging and the
@@ -764,6 +768,13 @@ def ensure_order_indexes() -> list[str]:
         )
         conn.commit()
         created.append(_FILTER_COVER_INDEX)
+    if not _has_index(conn, _MODIFIED_INDEX):
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {_MODIFIED_INDEX} "
+            "ON pastes(modified_at, id)"
+        )
+        conn.commit()
+        created.append(_MODIFIED_INDEX)
     return created
 
 
@@ -2890,7 +2901,16 @@ def get_indexed_mtimes():
     """Return {id: modified_at} for all indexed pastes.
     Used by incremental reindex to skip unchanged files."""
     conn = get_conn()
-    rows = conn.execute("SELECT id, modified_at FROM pastes WHERE modified_at IS NOT NULL AND modified_at != ''").fetchall()
+    if _has_index(conn, _MODIFIED_INDEX):
+        rows = conn.execute(
+            f"SELECT id, modified_at FROM pastes INDEXED BY {_MODIFIED_INDEX} "
+            "WHERE modified_at IS NOT NULL AND modified_at != ''"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, modified_at FROM pastes "
+            "WHERE modified_at IS NOT NULL AND modified_at != ''"
+        ).fetchall()
     return {r["id"]: r["modified_at"] for r in rows}
 
 
