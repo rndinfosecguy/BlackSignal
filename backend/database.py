@@ -728,9 +728,15 @@ _ORDER_INDEXES = (
     ("idx_pastes_source_first", "source"),
 )
 
+# Covers id plus the filter columns and first_seen in one index. Query plus
+# filter searches can then resolve the FTS or secret-type id list without
+# fetching wide paste rows to check a filter or read first_seen.
+_FILTER_COVER_INDEX = "idx_pastes_id_filter"
+
 
 def ensure_order_indexes() -> list[str]:
-    """Create the order indexes used by content-type and source paging.
+    """Create the order indexes used by content-type/source paging and the
+    covering filter index.
 
     The build scans the whole `pastes` table once, so it must not run on the
     startup path and should not overlap an index pass. The background thread
@@ -750,6 +756,14 @@ def ensure_order_indexes() -> list[str]:
         )
         conn.commit()
         created.append(name)
+    if not _has_index(conn, _FILTER_COVER_INDEX):
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {_FILTER_COVER_INDEX} "
+            "ON pastes(id, source, content_type, triage_status, "
+            "has_secrets, first_seen DESC)"
+        )
+        conn.commit()
+        created.append(_FILTER_COVER_INDEX)
     return created
 
 
@@ -1056,8 +1070,22 @@ def search_pastes(query=None, source=None, content_type=None,
     # the wide pastes table. That matters for broad terms, where the plain
     # `COUNT(*) ... WHERE id IN (...)` walks every match.
     query_only = bool(query) and len(conditions) == 1
+    # Query or secret-type filters supply an id list. When another filter is
+    # also active, the covering filter index resolves that id, the filter
+    # columns and first_seen without reading the wide paste rows.
+    cover_filter = (
+        _has_index(conn, _FILTER_COVER_INDEX)
+        and bool(conditions)
+        and not query_only
+        and bool(query or secret_types)
+    )
     if query_only:
         count_sql = "SELECT COUNT(*) FROM pastes_fts WHERE pastes_fts MATCH ?"
+    elif cover_filter:
+        count_sql = (
+            f"SELECT COUNT(*) FROM pastes p INDEXED BY {_FILTER_COVER_INDEX} "
+            f"WHERE {where}"
+        )
     else:
         count_sql = f"SELECT COUNT(*) FROM pastes p WHERE {where}"
     total = _execute(conn, count_sql, params).fetchone()[0]
@@ -1296,6 +1324,14 @@ def search_pastes(query=None, source=None, content_type=None,
                     CROSS JOIN pastes p
                     WHERE p.id = m.paste_id AND {where}
                     ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif cover_filter:
+                id_sql = f"""
+                    SELECT p.id
+                    FROM pastes p INDEXED BY {_FILTER_COVER_INDEX}
+                    WHERE {where}
+                    ORDER BY p.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
             elif use_first_seen:

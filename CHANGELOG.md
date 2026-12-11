@@ -6,6 +6,19 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.31.6] - 2026-12-11
+
+### Performance
+- Added a covering filter index for searches that combine a search term or
+  secret type with filters. It resolves the id list, filter columns and
+  first_seen without reading wide paste rows. The index is built once in the
+  background after indexing; until it is ready, the previous plan is used.
+
+### API
+- No contract changes. `/api/version` reports `1.31.6`.
+
+---
+
 ## [1.31.5] - 2026-12-11
 
 ### Performance
