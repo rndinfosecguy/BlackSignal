@@ -23,6 +23,17 @@ Dates are based on commit timestamps (UTC+1).
   in the hover title, and an **Apply** action that restores the filters in the
   Pastes view for inspection, triage or export.
 
+### Fixed
+- Saved-search writes return 503 with a retry hint when SQLite is busy instead of
+  a generic 500 error. The UI retries a busy save automatically.
+
+### Performance
+- Exact indicator filters use the indicator value index directly for medium
+  values and the metadata first-seen walk for common values.
+- Search text combined with one exact indicator uses the metadata first-seen walk
+  and checks FTS membership by rowid, avoiding a full FTS match list on cold
+  storage.
+
 ### API
 - Additive `GET`, `POST`, `PATCH` and `DELETE` endpoints under
   `/api/saved-searches`. `/api/version` reports `1.33.0`.

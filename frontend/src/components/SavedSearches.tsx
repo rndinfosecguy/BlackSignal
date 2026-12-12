@@ -136,7 +136,24 @@ export default function SavedSearches({
     setSaving(true)
     setError(null)
     try {
-      await createSavedSearch(trimmed, currentFilters)
+      let lastError: Error | null = null
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          await createSavedSearch(trimmed, currentFilters)
+          lastError = null
+          break
+        } catch (e: unknown) {
+          const err = e instanceof Error ? e : new Error('Failed to save search')
+          lastError = err
+          if (attempt < 2 && /busy|locked/i.test(err.message)) {
+            setError('Database is busy. Retrying...')
+            await new Promise(resolve => setTimeout(resolve, 2000))
+            continue
+          }
+          break
+        }
+      }
+      if (lastError) throw lastError
       setName('')
       await load()
     } catch (e: unknown) {

@@ -1146,6 +1146,19 @@ def search_pastes(query=None, source=None, content_type=None,
         and _fts_rowid_ready
         and meta_order_ready
     )
+    indicator_query_order = (
+        bool(query) and len(indicators or []) == 1
+        and not secret_types
+        and source is None
+        and content_type is None
+        and has_secrets is None
+        and not triage_status
+        and not stale
+        and not date_from
+        and not date_to
+        and _fts_rowid_ready
+        and meta_order_ready
+    )
     secret_placeholders = ",".join("?" for _ in secret_types) if secret_types else ""
 
     if query_only:
@@ -1161,6 +1174,19 @@ def search_pastes(query=None, source=None, content_type=None,
                   AND f.pastes_fts MATCH ?
             )
               AND pst.type IN ({secret_placeholders})
+        """
+    elif indicator_query_order:
+        count_sql = """
+            SELECT COUNT(*)
+            FROM paste_indicators i
+            JOIN paste_meta m ON m.paste_id = i.paste_id
+            WHERE EXISTS (
+                SELECT 1 FROM pastes_fts f
+                WHERE f.rowid = m.fts_rowid
+                  AND f.pastes_fts MATCH ?
+            )
+              AND i.type = ?
+              AND i.value_hash = ?
         """
     elif indicator_only_single:
         count_sql = (
@@ -1182,6 +1208,12 @@ def search_pastes(query=None, source=None, content_type=None,
         and paste_count > 0
         and total * 10 >= paste_count
         and _has_index(conn, "idx_meta_first_seen")
+    )
+    indicator_query_walk = (
+        indicator_query_order
+        and total > 0
+        and paste_count > 0
+        and total * 1000 >= paste_count
     )
 
     select_columns = """
@@ -1426,6 +1458,24 @@ def search_pastes(query=None, source=None, content_type=None,
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
+            elif indicator_query_walk:
+                id_sql = """
+                    SELECT m.paste_id AS id
+                    FROM paste_meta m INDEXED BY idx_meta_first_seen
+                    WHERE EXISTS (
+                        SELECT 1 FROM pastes_fts f
+                        WHERE f.rowid = m.fts_rowid
+                          AND f.pastes_fts MATCH ?
+                    )
+                      AND EXISTS (
+                        SELECT 1 FROM paste_indicators i
+                        WHERE i.paste_id = m.paste_id
+                          AND i.type = ?
+                          AND i.value_hash = ?
+                    )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
             elif indicator_common:
                 id_sql = """
                     SELECT m.paste_id AS id
@@ -1436,6 +1486,15 @@ def search_pastes(query=None, source=None, content_type=None,
                           AND i.type = ?
                           AND i.value_hash = ?
                     )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif indicator_only_single:
+                id_sql = """
+                    SELECT i.paste_id AS id
+                    FROM paste_indicators i INDEXED BY idx_indicator_value
+                    JOIN paste_meta m ON m.paste_id = i.paste_id
+                    WHERE i.type = ? AND i.value_hash = ?
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """

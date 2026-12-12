@@ -100,6 +100,24 @@ def _indicator_filters(types, values):
     return pairs[:MAX_INDICATOR_FILTERS] or None
 
 
+def _saved_search_write(fn, *args, **kwargs):
+    """Run a small saved-search write with a clear busy response."""
+    try:
+        return fn(*args, **kwargs)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            try:
+                get_conn().rollback()
+            except sqlite3.Error:
+                pass
+            raise HTTPException(
+                status_code=503,
+                detail="Database is busy. Try again in a few seconds.",
+                headers={"Retry-After": "5"},
+            )
+        raise
+
+
 def normalize_fts_query(q: str) -> str | None:
     """Strip whitespace; wrap in FTS5 phrase quotes unless the query already
     uses FTS5 operators (*, ", (, )). Returns None for empty input."""
@@ -729,7 +747,9 @@ def api_saved_search_create(request: Request, body: dict = Body(...)):
     if not isinstance(filters, dict):
         raise HTTPException(status_code=400, detail="filters must be an object")
     user = getattr(request.state, "user", None) or "system"
-    return create_saved_search(name, filters, created_by=user)
+    return _saved_search_write(
+        create_saved_search, name, filters, created_by=user,
+    )
 
 
 @app.patch("/api/saved-searches/{saved_id}")
@@ -746,7 +766,9 @@ def api_saved_search_update(saved_id: str, body: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Name is too long")
     if filters is not None and not isinstance(filters, dict):
         raise HTTPException(status_code=400, detail="filters must be an object")
-    updated = update_saved_search(saved_id, name=name, filters=filters)
+    updated = _saved_search_write(
+        update_saved_search, saved_id, name=name, filters=filters,
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Saved search not found")
     return updated
@@ -754,7 +776,7 @@ def api_saved_search_update(saved_id: str, body: dict = Body(...)):
 
 @app.delete("/api/saved-searches/{saved_id}")
 def api_saved_search_delete(saved_id: str):
-    if not delete_saved_search(saved_id):
+    if not _saved_search_write(delete_saved_search, saved_id):
         raise HTTPException(status_code=404, detail="Saved search not found")
     return {"ok": True}
 

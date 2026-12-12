@@ -132,6 +132,8 @@ Saved-search behavior:
 - `last_run_at`, `last_match_count`, `last_new_count` and `last_error` are
   read-only result fields.
 - Changing filters through `PATCH` resets the cached counts.
+- If SQLite is busy, saved-search writes return `503` with a `Retry-After`
+  header instead of a generic server error.
 
 ## Selected triage and export limits
 
