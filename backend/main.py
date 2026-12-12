@@ -32,7 +32,9 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
     get_triage_history, get_triage_activity, get_triage_activity_grouped, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
-    get_triage_audit_info, prune_triage_events
+    get_triage_audit_info, prune_triage_events, \
+    list_saved_searches, create_saved_search, update_saved_search, \
+    delete_saved_search, evaluate_next_saved_search
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval, is_index_running, reserve_index_run, release_index_run
 import llm
 import reports
@@ -83,6 +85,21 @@ def _parse_bool(v: str | None) -> bool | None:
     return v.lower() in ('1', 'true', 'yes')
 
 
+MAX_INDICATOR_FILTERS = 20
+
+
+def _indicator_filters(types, values):
+    """Pair repeated indicator_type/indicator_value params in order."""
+    if not types or not values:
+        return None
+    pairs = [
+        (str(t).strip(), str(v))
+        for t, v in zip(types, values)
+        if str(t).strip() and str(v)
+    ]
+    return pairs[:MAX_INDICATOR_FILTERS] or None
+
+
 def normalize_fts_query(q: str) -> str | None:
     """Strip whitespace; wrap in FTS5 phrase quotes unless the query already
     uses FTS5 operators (*, ", (, )). Returns None for empty input."""
@@ -122,7 +139,7 @@ def _static_path(root: str, full_path: str) -> str | None:
 # lru_cache bounded by the number of distinct filter combinations is safe.
 
 @lru_cache(maxsize=256)
-def _get_stats_cached(query, source, content_type, has_secrets, secret_types, date_from, date_to, triage_status=(), stale=False):
+def _get_stats_cached(query, source, content_type, has_secrets, secret_types, date_from, date_to, triage_status=(), stale=False, indicators=()):
     conditions, params = build_filter_conditions(
         query=query,
         source=source,
@@ -133,6 +150,7 @@ def _get_stats_cached(query, source, content_type, has_secrets, secret_types, da
         date_to=date_to,
         triage_status=triage_status,
         stale=stale,
+        indicators=indicators or None,
     )
     if conditions:
         return get_stats_filtered(conditions, params)
@@ -486,6 +504,27 @@ async def lifespan(app: FastAPI):
         _run_phase("Order index build", order_indexes)
 
     threading.Thread(target=_backfill_meta, daemon=True).start()
+
+    # Evaluate saved searches off the request path. One search per indexing run,
+    # plus pending entries created or edited since the last run. Never evaluated
+    # during an index pass so it cannot compete for the write lock.
+    def _saved_searches_worker():
+        last_finished = None
+        while True:
+            try:
+                if not is_index_running():
+                    info = get_last_reindex_result()
+                    finished = info.get("finished_at")
+                    if finished and finished != last_finished:
+                        last_finished = finished
+                        evaluate_next_saved_search(pending_only=False)
+                    else:
+                        evaluate_next_saved_search(pending_only=True)
+            except Exception:
+                logger.exception("Saved search evaluation failed (non-fatal)")
+            time.sleep(15)
+
+    threading.Thread(target=_saved_searches_worker, daemon=True).start()
     start_scheduler(settings.get_interval(REINDEX_INTERVAL))
     yield
 
@@ -622,6 +661,8 @@ def api_stats(
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
     has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    indicator_type: list[str] = Query([], description="Exact indicator type filters"),
+    indicator_value: list[str] = Query([], description="Exact indicator values, paired with indicator_type"),
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
     date_from: str = Query(None, description="Filter by first_seen >= (YYYY-MM-DD)"),
@@ -638,6 +679,7 @@ def api_stats(
             date_to,
             tuple(triage_status),
             stale,
+            tuple(_indicator_filters(indicator_type, indicator_value) or ()),
         )
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
@@ -671,6 +713,52 @@ def api_secret_types(source: str = Query(None, description="Filter by source"),
     return _get_secret_types_cached()
 
 
+@app.get("/api/saved-searches")
+def api_saved_searches():
+    return list_saved_searches()
+
+
+@app.post("/api/saved-searches")
+def api_saved_search_create(request: Request, body: dict = Body(...)):
+    name = str(body.get("name") or "").strip()
+    filters = body.get("filters") or {}
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+    if len(name) > 120:
+        raise HTTPException(status_code=400, detail="Name is too long")
+    if not isinstance(filters, dict):
+        raise HTTPException(status_code=400, detail="filters must be an object")
+    user = getattr(request.state, "user", None) or "system"
+    return create_saved_search(name, filters, created_by=user)
+
+
+@app.patch("/api/saved-searches/{saved_id}")
+def api_saved_search_update(saved_id: str, body: dict = Body(...)):
+    name = body.get("name")
+    filters = body.get("filters")
+    if name is None and filters is None:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    if name is not None:
+        name = str(name).strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Name is required")
+        if len(name) > 120:
+            raise HTTPException(status_code=400, detail="Name is too long")
+    if filters is not None and not isinstance(filters, dict):
+        raise HTTPException(status_code=400, detail="filters must be an object")
+    updated = update_saved_search(saved_id, name=name, filters=filters)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Saved search not found")
+    return updated
+
+
+@app.delete("/api/saved-searches/{saved_id}")
+def api_saved_search_delete(saved_id: str):
+    if not delete_saved_search(saved_id):
+        raise HTTPException(status_code=404, detail="Saved search not found")
+    return {"ok": True}
+
+
 @app.get("/api/pastes")
 def api_search(
     q: str = Query("", description="Search query"),
@@ -678,6 +766,8 @@ def api_search(
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
     has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    indicator_type: list[str] = Query([], description="Exact indicator type filters"),
+    indicator_value: list[str] = Query([], description="Exact indicator values, paired with indicator_type"),
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
     sort: str = Query(None, description="Sort order: 'priority', 'duplicates', or default newest"),
@@ -688,6 +778,7 @@ def api_search(
     date_to: str = Query(None, description="Filter by first_seen <= (YYYY-MM-DD)"),
 ):
     try:
+        indicators = _indicator_filters(indicator_type, indicator_value)
         if group_by:
             return search_pastes_grouped(
                 group_by=group_by,
@@ -700,6 +791,7 @@ def api_search(
                 date_to=date_to,
                 triage_status=triage_status or None,
                 stale=stale,
+                indicators=indicators,
             )
         return search_pastes(
             query=normalize_fts_query(q),
@@ -714,6 +806,7 @@ def api_search(
             triage_status=triage_status or None,
             stale=stale,
             sort=sort,
+            indicators=indicators,
         )
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
@@ -727,6 +820,9 @@ def api_pastes_export(
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
     has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    indicator_type: list[str] = Query([], description="Exact indicator type filters"),
+    indicator_value: list[str] = Query([], description="Exact indicator values, paired with indicator_type"),
+    ids: list[str] = Query([], description="Exact paste ids to export (repeatable)"),
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
     include_content: str = Query("false", description="Include full paste content ('true' or 'false')"),
@@ -739,6 +835,8 @@ def api_pastes_export(
     has_sec = _parse_bool(has_secrets)
     inc_content = _parse_bool(include_content)
     secret_types = secret_type if secret_type else None
+    indicators = _indicator_filters(indicator_type, indicator_value)
+    selected_ids = [str(i) for i in dict.fromkeys(ids or [])][:500] or None
 
     # Validate the FTS expression up-front so a malformed query returns 400
     # instead of aborting a partially-streamed response.
@@ -753,7 +851,8 @@ def api_pastes_export(
                          include_content=inc_content,
                          date_from=date_from, date_to=date_to,
                          triage_status=triage_status or None,
-                         stale=stale)
+                         stale=stale, indicators=indicators,
+                         ids=selected_ids)
 
     if format == "json":
         def json_stream():
@@ -947,6 +1046,10 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
             date_to=filters.get("date_to"),
             triage_status=filters.get("triage_status") or None,
             stale=bool(filters.get("stale")),
+            indicators=_indicator_filters(
+                filters.get("indicator_type") or [],
+                filters.get("indicator_value") or [],
+            ),
         )
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
@@ -976,6 +1079,59 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
         daemon=True,
     ).start()
     return {"status": "started", "batch_id": batch_id, "total": total}
+
+
+MAX_SELECTED_TRIAGE = 200
+
+
+@app.post("/api/triage/selected")
+def api_triage_selected(request: Request, body: dict = Body(...)):
+    """Apply one triage decision to an explicit set of paste ids."""
+    status = body.get("status")
+    note = str(body.get("note") or "")
+    raw_ids = body.get("ids")
+    if status not in TRIAGE_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid triage status")
+    if not isinstance(raw_ids, list):
+        raise HTTPException(status_code=400, detail="ids must be a list")
+    ids = [str(i) for i in dict.fromkeys(raw_ids) if str(i)]
+    if not ids:
+        raise HTTPException(status_code=400, detail="No pastes selected")
+    if len(ids) > MAX_SELECTED_TRIAGE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Select at most {MAX_SELECTED_TRIAGE} pastes",
+        )
+    if len(note) > 2000:
+        raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
+    if status == "new":
+        note = ""
+    if is_index_running():
+        raise HTTPException(status_code=409, detail="Bulk triage is not available while indexing")
+    with _bulk_triage_lock:
+        if _bulk_triage["running"]:
+            raise HTTPException(status_code=409, detail="A bulk triage run is already in progress")
+
+    reviewer = getattr(request.state, "user", None) or "system"
+    batch_id = uuid.uuid4().hex
+    conn = get_conn()
+    max_rowid = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM pastes").fetchone()[0]
+    placeholders = ",".join("?" for _ in ids)
+    processed, updated, _, _ = bulk_triage_batch(
+        [f"p.id IN ({placeholders})"],
+        ids,
+        status,
+        note,
+        reviewer,
+        batch_id,
+        max_rowid=max_rowid,
+    )
+    clear_stats_cache()
+    return {
+        "updated": updated,
+        "processed": processed,
+        "batch_id": batch_id,
+    }
 
 
 @app.get("/api/triage/bulk/status")
@@ -1719,6 +1875,8 @@ def api_llm_triage(
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
     has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    indicator_type: list[str] = Query([], description="Exact indicator type filters"),
+    indicator_value: list[str] = Query([], description="Exact indicator values, paired with indicator_type"),
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
     date_from: str = Query(None, description="Filter by first_seen >= (YYYY-MM-DD)"),
@@ -1731,6 +1889,7 @@ def api_llm_triage(
     query_norm = normalize_fts_query(q)
     has_sec = _parse_bool(has_secrets)
     secret_types = secret_type if secret_type else None
+    indicators = _indicator_filters(indicator_type, indicator_value)
     try:
         total = count_pastes(
             query=query_norm,
@@ -1742,6 +1901,7 @@ def api_llm_triage(
             date_to=date_to,
             triage_status=triage_status or None,
             stale=stale,
+            indicators=indicators,
         )
         if total == 0:
             return {"status": "done", "total": 0}
@@ -1757,6 +1917,7 @@ def api_llm_triage(
             limit=limit,
             triage_status=triage_status or None,
             stale=stale,
+            indicators=indicators,
         ))
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")

@@ -29,3 +29,39 @@ The Config tab shows database size, raw data size, filesystem free space and ino
 5. **RAM and OS cache.** With enough RAM the OS caches the small indexes used by filters, stats and duplicate sorting.
 
 **In short:** storage latency and RAM page cache determine query speed; CPU and `INDEX_WORKERS` determine indexing speed and concurrency. A fast CPU will not rescue slow storage, and extra cores will not make a single SQLite query faster.
+
+## Search and filter indexes
+
+Large-database search uses several narrow indexes:
+
+- `idx_meta_first_seen_fts` and the stored `paste_meta.fts_rowid` let broad full-text searches page in first-seen order without materialising every match.
+- `idx_pastes_id_filter` covers a paste id plus source, content type, triage state, secrets flag and first-seen. Search text combined with filters resolves from this index instead of reading wide paste rows.
+- `idx_pastes_modified_id` covers the incremental reindex mtime lookup so a scheduled run does not scan the wide paste rows before processing files.
+- `idx_pastes_source_first` and `idx_pastes_content_type_first` support filtered paging.
+
+The order and covering indexes are built once in a background maintenance phase after the initial index and again after a purge. On a large database this can take time and holds the SQLite write lock while it runs. Until a covering index exists, search uses the previous plan and can be slower. Watch the logs for:
+
+```text
+Built filter order indexes: ...
+```
+
+The incremental reindex logs its mtime load time:
+
+```text
+Loaded N stored mtimes in X.XXs
+```
+
+A cold first search can still be slower while the FTS and paste pages are loaded from disk. Warm searches are much faster.
+
+## Saved search evaluation
+
+Saved searches run as background counts.
+
+- One existing saved search is evaluated after each indexing run.
+- New or edited saved searches are evaluated as pending entries.
+- Evaluation pauses while indexing runs.
+- Counts are cached and never calculated in the request path.
+- Broad saved searches can take seconds in the background on a large database.
+- Many saved searches mean existing counts update over several indexing runs.
+
+Saved search evaluation does not change triage state and does not hold the write lock for the full count.

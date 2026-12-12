@@ -11,10 +11,12 @@ import php from 'highlight.js/lib/languages/php'
 import java from 'highlight.js/lib/languages/java'
 import c from 'highlight.js/lib/languages/c'
 import markdown_h from 'highlight.js/lib/languages/markdown'
-import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch, fetchRelatedPastes, fetchIndicatorPastes, fetchIndicatorStatus } from '../hooks/usePastes'
+import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch, fetchRelatedPastes, fetchIndicatorPastes, fetchIndicatorStatus, triageSelected } from '../hooks/usePastes'
 import type { TriageEvent, RelatedResult } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
+import type { PivotChip } from '../lib/pivots'
+import PivotTray from './PivotTray'
 import Button from '../ui/Button'
 import IconButton from '../ui/IconButton'
 import Spinner from '../ui/Spinner'
@@ -65,7 +67,17 @@ interface PasteDetailData {
   triage_suggestion_reason?: string
   duplicate_count?: number
 }
-interface Props { id: string; onClose: () => void; onTriageSaved?: () => void; onOpenPaste?: (id: string) => void }
+interface Props {
+  id: string
+  onClose: () => void
+  onTriageSaved?: () => void
+  onOpenPaste?: (id: string) => void
+  pivotTray: PivotChip[]
+  onAddPivot: (chip: PivotChip) => void
+  onRemovePivot: (key: string) => void
+  onApplyPivots: () => void
+  onClearPivots: () => void
+}
 
 const TRIAGE_OPTIONS = [
   { id: 'new', label: 'New', color: '#8a8a8a' },
@@ -106,7 +118,21 @@ function TriageIcon({ id, size = 14 }: { id: string; size?: number }) {
   return <svg {...common}><circle cx="12" cy="12" r="9" /></svg>
 }
 
-export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }: Props) {
+function PinIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z" />
+    </svg>
+  )
+}
+
+export default function PasteDetail({
+  id, onClose, onTriageSaved, onOpenPaste,
+  pivotTray, onAddPivot, onRemovePivot, onApplyPivots, onClearPivots,
+}: Props) {
   const [paste, setPaste] = useState<PasteDetailData | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState(false)
@@ -130,6 +156,15 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
   const [pivotExpanded, setPivotExpanded] = useState(false)
   const pivotReqId = useRef(0)
   const pivotRef = useRef<HTMLDivElement | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [bulkStatus, setBulkStatus] = useState('reviewed')
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkMsg, setBulkMsg] = useState<string | null>(null)
+  const [bulkError, setBulkError] = useState<string | null>(null)
+  const [bulkBatchId, setBulkBatchId] = useState<string | null>(null)
+  const [bulkBatchIds, setBulkBatchIds] = useState<string[]>([])
+  const [bulkUndoBusy, setBulkUndoBusy] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
 
   // Triage state
   const [triageStatus, setTriageStatus] = useState('new')
@@ -178,7 +213,7 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
       setLoading(false)
       setFetchError(true)
     })
-  }, [id])
+  }, [id, reloadKey])
 
   const relatedCount = paste?.id === id ? (paste.duplicate_count || 0) : 0
 
@@ -186,6 +221,11 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
     setMobileTab('content')
     setSecretsExpanded(false)
     setApplyToIdentical(true)
+    setSelectedIds(new Set())
+    setBulkMsg(null)
+    setBulkError(null)
+    setBulkBatchId(null)
+    setBulkBatchIds([])
   }, [id])
 
   useEffect(() => {
@@ -404,6 +444,85 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
       .finally(() => {
         if (pivotReqId.current === reqId) setPivotLoading(false)
       })
+  }
+
+  const toggleSelected = (pasteId: string) => {
+    if (!selectedIds.has(pasteId) && selectedIds.size >= 200) {
+      setBulkError('Select at most 200 pastes')
+      return
+    }
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(pasteId)) next.delete(pasteId)
+      else next.add(pasteId)
+      return next
+    })
+    setBulkMsg(null)
+    setBulkError(null)
+  }
+
+  const clearSelected = () => {
+    setSelectedIds(new Set())
+    setBulkMsg(null)
+    setBulkError(null)
+    setBulkBatchId(null)
+    setBulkBatchIds([])
+  }
+
+  const applySelected = async () => {
+    const ids = Array.from(selectedIds)
+    if (!ids.length || bulkBusy) return
+    setBulkBusy(true)
+    setBulkMsg(null)
+    setBulkError(null)
+    setBulkBatchId(null)
+    try {
+      const res = await triageSelected(ids, bulkStatus)
+      setBulkMsg(`Updated ${res.updated} of ${res.processed} selected paste${res.processed === 1 ? '' : 's'}.`)
+      setBulkBatchId(res.batch_id)
+      setBulkBatchIds(ids)
+      if (ids.includes(id)) {
+        setTriageStatus(bulkStatus)
+        setTriageNote('')
+      }
+      setSelectedIds(new Set())
+      onTriageSaved?.()
+    } catch (e: unknown) {
+      setBulkError(e instanceof Error ? e.message : 'Failed to update selected pastes')
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const undoSelectedBatch = async () => {
+    if (!bulkBatchId || bulkUndoBusy) return
+    setBulkUndoBusy(true)
+    setBulkError(null)
+    try {
+      const res = await undoTriageBatch(bulkBatchId)
+      setBulkMsg(`Undid ${res.undone} paste${res.undone === 1 ? '' : 's'} from this batch.`)
+      if (bulkBatchIds.includes(id)) setReloadKey(v => v + 1)
+      setBulkBatchId(null)
+      setBulkBatchIds([])
+      onTriageSaved?.()
+    } catch (e: unknown) {
+      setBulkError(e instanceof Error ? e.message : 'Failed to undo this batch')
+    } finally {
+      setBulkUndoBusy(false)
+    }
+  }
+
+  const exportSelected = () => {
+    const ids = Array.from(selectedIds)
+    if (!ids.length) return
+    const params = ids.map(pasteId => `ids=${encodeURIComponent(pasteId)}`).join('&')
+    const a = document.createElement('a')
+    a.href = `/api/pastes/export?format=json&${params}`
+    a.download = 'blacksignal-selection.json'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    setBulkMsg(`Exporting ${ids.length} selected paste${ids.length === 1 ? '' : 's'}.`)
   }
 
   const openRelatedPaste = (pasteId: string) => {
@@ -710,8 +829,34 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
       <div ref={modalRef} tabIndex={-1} onClick={e => e.stopPropagation()} className="relative flex h-[100dvh] max-h-none w-full flex-col overflow-hidden border-0 bg-bg focus:outline-none focus-visible:outline-none xl:h-[92vh] xl:max-h-[92vh] xl:max-w-7xl xl:rounded-modal xl:border xl:border-line">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line p-4">
           <div className="flex items-center gap-3 flex-wrap">
-            <span className="text-body-lg text-ink font-medium whitespace-nowrap">{paste?.source || 'Paste Detail'}</span>
-            <span className="text-meta text-subtle whitespace-nowrap">{paste?.content_type}</span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-body-lg text-ink font-medium">{paste?.source || 'Paste Detail'}</span>
+              {paste && (
+                <button
+                  onClick={() => onAddPivot({ kind: 'source', value: paste.source })}
+                  title="Pin this source to the investigation tray"
+                  aria-label="Pin this source to the investigation tray"
+                  className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                >
+                  <PinIcon size={10} />
+                  <span>Pin</span>
+                </button>
+              )}
+            </span>
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-meta text-subtle">{paste?.content_type}</span>
+              {paste && (
+                <button
+                  onClick={() => onAddPivot({ kind: 'content_type', value: paste.content_type })}
+                  title="Pin this content type to the investigation tray"
+                  aria-label="Pin this content type to the investigation tray"
+                  className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                >
+                  <PinIcon size={10} />
+                  <span>Pin</span>
+                </button>
+              )}
+            </span>
             <span className="text-meta text-subtle truncate max-w-[200px]" style={{ fontFamily: 'var(--font-mono)' }} title={paste?.filename}>{paste?.filename}</span>
             {paste?.triage_status && (
               <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label whitespace-nowrap"
@@ -995,6 +1140,78 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
 
             </div>
             <div className={`${mobileTab === 'findings' ? 'block' : 'hidden'} xl:block`}>
+        {pivotTray.length > 0 && (
+          <div className="border-b border-line bg-surface p-3">
+            <PivotTray
+              chips={pivotTray}
+              onRemove={onRemovePivot}
+              onClear={onClearPivots}
+              onApply={onApplyPivots}
+              onViewIndicator={handlePivot}
+            />
+          </div>
+        )}
+        {(selectedIds.size > 0 || bulkMsg || bulkError) && (
+          <div className="border-b border-line bg-raised p-3">
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-label font-medium text-ink">
+                  {selectedIds.size} selected
+                </span>
+                <select
+                  value={bulkStatus}
+                  onChange={e => setBulkStatus(e.target.value)}
+                  aria-label="Triage status for selected pastes"
+                  className="h-7 rounded-control border border-line bg-surface px-2 text-label text-ink"
+                >
+                  {TRIAGE_OPTIONS.map(o => (
+                    <option key={o.id} value={o.id}>{o.label}</option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={applySelected}
+                  disabled={bulkBusy}
+                >
+                  {bulkBusy ? 'Applying...' : 'Apply'}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={exportSelected}>
+                  Export
+                </Button>
+                <button
+                  onClick={clearSelected}
+                  className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+            {bulkMsg && (
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-label text-success">
+                <span>{bulkMsg}</span>
+                {bulkBatchId && (
+                  <button
+                    onClick={undoSelectedBatch}
+                    disabled={bulkUndoBusy}
+                    className="rounded-control border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer"
+                  >
+                    {bulkUndoBusy ? 'Undoing...' : 'Undo this batch'}
+                  </button>
+                )}
+                <button
+                  onClick={clearSelected}
+                  className="text-label text-subtle transition-colors hover:text-ink cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {bulkError && (
+              <div className="mt-1 text-label text-accent">{bulkError}</div>
+            )}
+          </div>
+        )}
         {paste?.secrets_detail_truncated ? (
           <div className="border-b border-line bg-surface p-4">
             <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle">
@@ -1032,23 +1249,41 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                 const pivotable = !!s.match && s.match.length <= INDICATOR_VALUE_MAX
                 return (
                   <div key={i}
-                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_28px] items-start gap-2 rounded px-1 py-1.5 text-meta leading-relaxed text-subtle transition-colors hover:bg-raised">
+                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-2 rounded px-1 py-1.5 text-meta leading-relaxed text-subtle transition-colors hover:bg-raised">
                     <span className="whitespace-nowrap text-accent">ln {s.line}</span>
-                    <span className="max-w-[140px] truncate whitespace-nowrap text-warning" title={s.type}>[{s.type}]</span>
+                    <span className="flex max-w-[160px] items-center gap-0.5">
+                      <span className="truncate whitespace-nowrap text-warning" title={s.type}>[{s.type}]</span>
+                      <button onClick={() => onAddPivot({ kind: 'secret_type', value: s.type })}
+                        title="Pin this secret type to the investigation tray"
+                        aria-label="Pin this secret type to the investigation tray"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-subtle transition-colors hover:bg-warning/10 hover:text-warning cursor-pointer">
+                        <PinIcon size={11} />
+                      </button>
+                    </span>
                     <span className="break-all text-subtle"
                       style={{ fontFamily: 'var(--font-mono)' }}>{s.match}</span>
-                    <button onClick={() => handlePivot(s.type, s.match)} disabled={!pivotable}
-                      title={pivotable
-                        ? 'Find other pastes with this exact value'
-                        : 'Value is too long to pivot'}
-                      aria-label="Find other pastes with this value"
-                      className="flex h-7 w-7 items-center justify-center rounded-control text-subtle transition-colors hover:bg-info/10 hover:text-info disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <circle cx="11" cy="11" r="7" />
-                        <path d="m21 21-4.3-4.3" />
-                      </svg>
-                    </button>
+                    <span className="flex items-center gap-0.5">
+                      <button onClick={() => onAddPivot({ kind: 'indicator', type: s.type, value: s.match })} disabled={!pivotable}
+                        title={pivotable
+                          ? 'Pin this value to the investigation tray'
+                          : 'Value is too long to pivot'}
+                        aria-label="Pin this value to the investigation tray"
+                        className="flex h-7 w-7 items-center justify-center rounded-control text-subtle transition-colors hover:bg-warning/10 hover:text-warning disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
+                        <PinIcon size={13} />
+                      </button>
+                      <button onClick={() => handlePivot(s.type, s.match)} disabled={!pivotable}
+                        title={pivotable
+                          ? 'Find other pastes with this exact value'
+                          : 'Value is too long to pivot'}
+                        aria-label="Find other pastes with this value"
+                        className="flex h-7 w-7 items-center justify-center rounded-control text-subtle transition-colors hover:bg-info/10 hover:text-info disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="11" cy="11" r="7" />
+                          <path d="m21 21-4.3-4.3" />
+                        </svg>
+                      </button>
+                    </span>
                   </div>
                 )
               })}
@@ -1104,19 +1339,29 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                     <>
                       <div className="space-y-1">
                         {relatedVisible.map(r => (
-                          <button key={r.id} onClick={() => openRelatedPaste(r.id)}
-                            className="w-full text-left rounded-control border border-line bg-surface px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="text-label text-ink">{r.source}</span>
-                                <span className="truncate text-label text-subtle"
-                                  style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                          <div key={r.id} className="flex items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.has(r.id)}
+                              onChange={() => toggleSelected(r.id)}
+                              aria-label={`Select ${r.filename}`}
+                              className="mt-2 h-3.5 w-3.5 shrink-0 cursor-pointer"
+                              style={{ accentColor: 'var(--color-accent)' }}
+                            />
+                            <button onClick={() => openRelatedPaste(r.id)}
+                              className="min-w-0 flex-1 text-left rounded-control border border-line bg-surface px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="text-label text-ink">{r.source}</span>
+                                  <span className="truncate text-label text-subtle"
+                                    style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                                </div>
+                                <span className="shrink-0 text-label text-subtle">
+                                  {r.first_seen ? r.first_seen.slice(0, 10) : ''}
+                                </span>
                               </div>
-                              <span className="shrink-0 text-label text-subtle">
-                                {r.first_seen ? r.first_seen.slice(0, 10) : ''}
-                              </span>
-                            </div>
-                          </button>
+                            </button>
+                          </div>
                         ))}
                       </div>
                       {relatedExpanded && related.page < related.total_pages && (
@@ -1181,19 +1426,29 @@ export default function PasteDetail({ id, onClose, onTriageSaved, onOpenPaste }:
                     ) : (
                       <div className="space-y-1">
                         {pivotVisible.map(r => (
-                          <button key={r.id} onClick={() => openRelatedPaste(r.id)}
-                            className="w-full text-left rounded-control border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="text-label text-ink">{r.source}</span>
-                                <span className="truncate text-label text-subtle"
-                                  style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                          <div key={r.id} className="flex items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedIds.has(r.id)}
+                              onChange={() => toggleSelected(r.id)}
+                              aria-label={`Select ${r.filename}`}
+                              className="mt-2 h-3.5 w-3.5 shrink-0 cursor-pointer"
+                              style={{ accentColor: 'var(--color-accent)' }}
+                            />
+                            <button onClick={() => openRelatedPaste(r.id)}
+                              className="min-w-0 flex-1 text-left rounded-control border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="text-label text-ink">{r.source}</span>
+                                  <span className="truncate text-label text-subtle"
+                                    style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+                                </div>
+                                <span className="shrink-0 text-label text-subtle">
+                                  {r.first_seen ? r.first_seen.slice(0, 10) : ''}
+                                </span>
                               </div>
-                              <span className="shrink-0 text-label text-subtle">
-                                {r.first_seen ? r.first_seen.slice(0, 10) : ''}
-                              </span>
-                            </div>
-                          </button>
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}

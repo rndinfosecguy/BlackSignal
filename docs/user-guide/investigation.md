@@ -1,6 +1,16 @@
-# Related copies and indicator pivots
+# Investigation, pivots and saved searches
 
-BlackSignal keeps two investigation helpers in the paste detail view.
+BlackSignal keeps several investigation tools in the paste detail and the Pastes toolbar.
+
+## Terms used here
+
+- **Detection type or secret type**: the category of a finding, such as `aws_key`, `personal_email` or `private_key`.
+- **Indicator**: one exact detected value, such as one AWS key, email address or crypto address.
+- **Indicator pivot**: find every other paste containing the same exact indicator value and type.
+- **Related copies**: pastes with identical content.
+- **Saved search**: a stored filter definition with background counts.
+
+See the full [glossary](../glossary.md).
 
 ## Related copies
 
@@ -14,7 +24,7 @@ Select a copy to open it in the same detail view.
 
 ## Indicator pivots
 
-The detected secrets list has a magnifier button next to each value. Pivot shows every paste that contains the same exact value and detection type.
+The detected secrets list has a magnifier button next to each value. The pivot shows every paste that contains the same exact value and detection type.
 
 Examples:
 
@@ -24,3 +34,67 @@ Examples:
 - the same email and password pair
 
 The pivot result list shows source, filename and first-seen date. Select a result to open it.
+
+Exact indicator filtering is also available in the main Pastes view. The search API accepts `indicator_type` and `indicator_value` pairs. Multiple exact indicators combine with AND.
+
+## Investigation tray
+
+The tray collects values from the current paste so they can be applied together.
+
+**Pin** actions:
+
+- next to the source and content type in the detail header.
+- next to a secret type in the detection list.
+- next to an exact detected value in the detection list.
+
+The tray:
+
+- appears only when it has entries
+- persists while opening different pastes
+- deduplicates repeated values
+- shows chips that can be removed individually
+- has a **Clear** action
+
+**Apply to search** merges the tray into the active Pastes filters:
+
+- source, content type and secret type become normal filter pills
+- exact indicators become exact indicator filters
+- existing filters are kept
+- the tray is cleared after applying
+
+Exact indicator values are search filters, not just links. Remove an indicator pill to remove that filter, or use **Clear all** to reset all filters.
+
+## Selected-result actions
+
+Related copies and pivot results have checkboxes.
+
+Select up to 200 results, then choose a triage status and click **Apply**. The selection is triaged in one audit batch. Use **Undo this batch** in the detail after applying, or undo the batch from Triage Activity.
+
+**Export** downloads a JSON file containing only the selected pastes. This is separate from the toolbar export, which exports the current filtered set.
+
+Selected actions are useful when only some matches are relevant and no filter can isolate the hand-picked subset.
+
+## Saved searches
+
+The **Saved searches** button in the Pastes toolbar opens the saved-search panel.
+
+### Saving
+
+A saved search stores the filter definition, not a result set. The UI requires at least one filter or search term before saving. The saved definition includes:
+
+- search text
+- source and content type
+- secret types
+- exact indicators
+- triage status
+- changed since triage
+- only pastes with secrets
+- date range
+- sort and group mode
+
+## Performance notes
+
+- Exact indicators use the `paste_indicators` value index.
+- Filtered search uses the covering filter index once it has been built in the background.
+- Saved search evaluation is a background count and is not run while indexing.
+- The first request for a very broad query can still be slower on cold storage while the FTS and paste pages are loaded.

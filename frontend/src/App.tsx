@@ -8,12 +8,14 @@ import FilterChips from './components/FilterChips'
 import PasteCard from './components/PasteCard'
 import PasteRow from './components/PasteRow'
 import PasteDetail from './components/PasteDetail'
+import PivotTray from './components/PivotTray'
 import Dashboard from './components/Dashboard'
 import Pagination from './components/Pagination'
 import ConfigTab from './components/ConfigTab'
 import ReportArchive from './components/ReportArchive'
 import TriageActivity from './components/TriageActivity'
 import BulkTriage from './components/BulkTriage'
+import SavedSearches from './components/SavedSearches'
 import LoginScreen from './components/LoginScreen'
 import MenuButton from './components/MenuButton'
 import AppHeader from './components/AppHeader'
@@ -21,6 +23,8 @@ import Button from './ui/Button'
 import EmptyState from './ui/EmptyState'
 import Spinner from './ui/Spinner'
 import { useDelayedLoading } from './lib/useDelayedLoading'
+import type { PivotChip } from './lib/pivots'
+import { pivotKey } from './lib/pivots'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
@@ -74,6 +78,12 @@ const Icons = {
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+    </svg>
+  ),
+  saved: (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 3h12v18l-6-4-6 4V3z" />
     </svg>
   ),
 }
@@ -149,6 +159,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [activeSources, setActiveSources] = useState<string[]>([])
   const [activeTypes, setActiveTypes] = useState<string[]>([])
   const [activeSecretTypes, setActiveSecretTypes] = useState<string[]>([])
+  const [activeIndicators, setActiveIndicators] = useState<{ type: string; value: string }[]>([])
   const [activeTriageStatuses, setActiveTriageStatuses] = useState<string[]>([])
   const [staleOnly, setStaleOnly] = useState(false)
   const [sortBy, setSortBy] = useState('')
@@ -162,6 +173,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [hasSecrets, setHasSecrets] = useState(false)
   const [groupBy, setGroupBy] = useState('')
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [pivotTray, setPivotTray] = useState<PivotChip[]>([])
+  const [savedOpen, setSavedOpen] = useState(false)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
 
@@ -263,6 +276,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     const nextSources = overrides.sources !== undefined ? overrides.sources : activeSources
     const nextTypes = overrides.types !== undefined ? overrides.types : activeTypes
     const nextSecretTypes = overrides.secretTypes !== undefined ? overrides.secretTypes : activeSecretTypes
+    const nextIndicators = overrides.indicators !== undefined ? overrides.indicators : activeIndicators
     const nextTriageStatuses = overrides.triageStatuses !== undefined ? overrides.triageStatuses : activeTriageStatuses
     const nextStale = overrides.stale !== undefined ? overrides.stale : staleOnly
     const nextSort = overrides.sort !== undefined ? overrides.sort : sortBy
@@ -276,6 +290,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
       overrides.sources !== undefined ||
       overrides.types !== undefined ||
       overrides.secretTypes !== undefined ||
+      overrides.indicators !== undefined ||
       overrides.triageStatuses !== undefined ||
       overrides.stale !== undefined ||
       overrides.sort !== undefined ||
@@ -289,6 +304,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
       sources: nextSources,
       types: nextTypes,
       secretTypes: nextSecretTypes,
+      indicators: nextIndicators,
       triageStatuses: nextTriageStatuses,
       stale: nextStale,
       sort: nextSort,
@@ -314,7 +330,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
         fetchSecretTypes()
       }
     }
-  }, [applyFilters, fetchSources, fetchTypes, fetchSecretTypes, query, activeSources, activeTypes, activeSecretTypes, activeTriageStatuses, staleOnly, sortBy, hasSecrets, groupBy, dateFrom, dateTo, page])
+  }, [applyFilters, fetchSources, fetchTypes, fetchSecretTypes, query, activeSources, activeTypes, activeSecretTypes, activeIndicators, activeTriageStatuses, staleOnly, sortBy, hasSecrets, groupBy, dateFrom, dateTo, page])
 
   const handleSearch = useCallback((q: string) => {
     setQuery(q)
@@ -355,6 +371,119 @@ function MainApp({ username, onLogout }: MainAppProps) {
     applyAll({ secretTypes: next })
   }, [applyAll])
 
+  const addPivot = useCallback((chip: PivotChip) => {
+    setPivotTray(prev => (
+      prev.some(c => pivotKey(c) === pivotKey(chip)) ? prev : [...prev, chip]
+    ))
+  }, [])
+
+  const removePivot = useCallback((key: string) => {
+    setPivotTray(prev => prev.filter(c => pivotKey(c) !== key))
+  }, [])
+
+  const clearPivots = useCallback(() => setPivotTray([]), [])
+
+  const handleIndicatorRemove = useCallback((type: string, value: string) => {
+    const next = activeIndicators.filter(i => !(i.type === type && i.value === value))
+    setActiveIndicators(next)
+    applyAll({ indicators: next })
+  }, [applyAll, activeIndicators])
+
+  const savedFilters: FilterState = {
+    q: query || undefined,
+    sources: activeSources.length ? activeSources : undefined,
+    types: activeTypes.length ? activeTypes : undefined,
+    secretTypes: activeSecretTypes.length ? activeSecretTypes : undefined,
+    indicators: activeIndicators.length ? activeIndicators : undefined,
+    triageStatuses: activeTriageStatuses.length ? activeTriageStatuses : undefined,
+    stale: staleOnly || undefined,
+    sort: sortBy || undefined,
+    hasSecrets: hasSecrets || undefined,
+    groupBy: groupBy || undefined,
+    dateFrom: dateFrom || undefined,
+    dateTo: dateTo || undefined,
+  }
+
+  const handleApplySavedSearch = useCallback((filters: FilterState) => {
+    const nextQuery = filters.q || ''
+    const nextSources = filters.sources || []
+    const nextTypes = filters.types || []
+    const nextSecretTypes = filters.secretTypes || []
+    const nextIndicators = filters.indicators || []
+    const nextTriageStatuses = filters.triageStatuses || []
+    const nextStale = Boolean(filters.stale)
+    const nextHasSecrets = Boolean(filters.hasSecrets)
+    const nextSort = filters.sort || ''
+    const nextGroupBy = filters.groupBy || ''
+    const nextDateFrom = filters.dateFrom || ''
+    const nextDateTo = filters.dateTo || ''
+
+    setQuery(nextQuery)
+    setActiveSources(nextSources)
+    setActiveTypes(nextTypes)
+    setActiveSecretTypes(nextSecretTypes)
+    setActiveIndicators(nextIndicators)
+    setActiveTriageStatuses(nextTriageStatuses)
+    setStaleOnly(nextStale)
+    setHasSecrets(nextHasSecrets)
+    setSortBy(nextSort)
+    setGroupBy(nextGroupBy)
+    setDateFrom(nextDateFrom)
+    setDateTo(nextDateTo)
+    setCurrentTab('pastes')
+    applyAll({
+      q: nextQuery,
+      sources: nextSources,
+      types: nextTypes,
+      secretTypes: nextSecretTypes,
+      indicators: nextIndicators,
+      triageStatuses: nextTriageStatuses,
+      stale: nextStale,
+      hasSecrets: nextHasSecrets,
+      sort: nextSort,
+      groupBy: nextGroupBy,
+      dateFrom: nextDateFrom,
+      dateTo: nextDateTo,
+    })
+  }, [applyAll])
+
+  const applyPivotTray = useCallback(() => {
+    const sources = Array.from(new Set(
+      pivotTray.flatMap(c => c.kind === 'source' ? [c.value] : []),
+    ))
+    const types = Array.from(new Set(
+      pivotTray.flatMap(c => c.kind === 'content_type' ? [c.value] : []),
+    ))
+    const secretTypes = Array.from(new Set(
+      pivotTray.flatMap(c => c.kind === 'secret_type' ? [c.value] : []),
+    ))
+    const indicatorChips = pivotTray.filter(c => c.kind === 'indicator')
+    if (!sources.length && !types.length && !secretTypes.length && !indicatorChips.length) return
+
+    const nextSources = Array.from(new Set([...activeSources, ...sources]))
+    const nextTypes = Array.from(new Set([...activeTypes, ...types]))
+    const nextSecretTypes = Array.from(new Set([...activeSecretTypes, ...secretTypes]))
+    const nextIndicators = [...activeIndicators]
+    for (const chip of indicatorChips) {
+      if (!nextIndicators.some(i => i.type === chip.type && i.value === chip.value)) {
+        nextIndicators.push({ type: chip.type, value: chip.value })
+      }
+    }
+    setActiveSources(nextSources)
+    setActiveTypes(nextTypes)
+    setActiveSecretTypes(nextSecretTypes)
+    setActiveIndicators(nextIndicators)
+    setCurrentTab('pastes')
+    setDetailId(null)
+    setPivotTray([])
+    applyAll({
+      sources: nextSources,
+      types: nextTypes,
+      secretTypes: nextSecretTypes,
+      indicators: nextIndicators,
+    })
+  }, [pivotTray, activeSources, activeTypes, activeSecretTypes, activeIndicators, applyAll])
+
   const handleSecretTypeClear = useCallback(() => {
     setActiveSecretTypes([])
     applyAll({ secretTypes: [] })
@@ -379,6 +508,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
   const hasActiveFilters = Boolean(
     query || activeSources.length || activeTypes.length || activeSecretTypes.length ||
+    activeIndicators.length ||
     activeTriageStatuses.length || staleOnly || hasSecrets || dateFrom || dateTo
   )
 
@@ -387,6 +517,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setActiveSources([])
     setActiveTypes([])
     setActiveSecretTypes([])
+    setActiveIndicators([])
     setActiveTriageStatuses([])
     setStaleOnly(false)
     setHasSecrets(false)
@@ -394,6 +525,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setDateTo('')
     applyAll({
       q: '', sources: [], types: [], secretTypes: [],
+      indicators: [],
       triageStatuses: [], stale: false, hasSecrets: false,
       dateFrom: '', dateTo: '',
     })
@@ -548,6 +680,10 @@ function MainApp({ username, onLogout }: MainAppProps) {
     activeTypes.forEach(t => parts.push(`content_type=${encodeURIComponent(t)}`))
     if (hasSecrets) parts.push('has_secrets=true')
     activeSecretTypes.forEach(st => parts.push(`secret_type=${encodeURIComponent(st)}`))
+    activeIndicators.forEach(ind => {
+      parts.push(`indicator_type=${encodeURIComponent(ind.type)}`)
+      parts.push(`indicator_value=${encodeURIComponent(ind.value)}`)
+    })
     activeTriageStatuses.forEach(ts => parts.push(`triage_status=${encodeURIComponent(ts)}`))
     if (staleOnly) parts.push('stale=true')
     if (dateFrom) parts.push(`date_from=${encodeURIComponent(dateFrom)}`)
@@ -574,6 +710,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
         sources: activeSources,
         types: activeTypes,
         secretTypes: activeSecretTypes.length ? activeSecretTypes : undefined,
+        indicators: activeIndicators.length ? activeIndicators : undefined,
         triageStatuses: activeTriageStatuses.length ? activeTriageStatuses : undefined,
         stale: staleOnly || undefined,
         hasSecrets,
@@ -904,6 +1041,14 @@ function MainApp({ username, onLogout }: MainAppProps) {
             <>
             <div className="mb-6 space-y-4">
               <SearchBar value={query} onSearch={handleSearch} loading={loading} />
+              {pivotTray.length > 0 && (
+                <PivotTray
+                  chips={pivotTray}
+                  onRemove={removePivot}
+                  onClear={clearPivots}
+                  onApply={applyPivotTray}
+                />
+              )}
               <FilterChips
                 sources={sources}
                 types={types}
@@ -911,6 +1056,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 activeSources={activeSources}
                 activeTypes={activeTypes}
                 activeSecretTypes={activeSecretTypes}
+                activeIndicators={activeIndicators}
                 activeTriageStatuses={activeTriageStatuses}
                 stale={staleOnly}
                 hasSecrets={hasSecrets}
@@ -926,6 +1072,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 onClearAll={handleClearAllFilters}
                 onFiltersBatch={handleFiltersBatch}
                 onSecretTypeClear={handleSecretTypeClear}
+                onIndicatorRemove={handleIndicatorRemove}
                 onHasSecretsToggle={handleHasSecretsToggle}
                 onDateFromChange={(d) => { setDateFrom(d); applyAll({ dateFrom: d }) }}
                 onDateToChange={(d) => { setDateTo(d); applyAll({ dateTo: d }) }}
@@ -977,6 +1124,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
                   <button onClick={() => setBulkTriageOpen(true)}
                     className="inline-flex h-8 items-center gap-1.5 rounded-panel border border-line bg-raised px-2.5 text-xs text-muted transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
                     Bulk triage
+                  </button>
+                  <button onClick={() => setSavedOpen(true)}
+                    title="Open saved searches and save the current filters"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-panel border border-line bg-raised px-2.5 text-xs text-muted transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                    {Icons.saved}
+                    Saved searches
                   </button>
                   {!groupBy && (
                     <div className="inline-flex h-8 items-center rounded-control border border-line bg-surface p-0.5">
@@ -1171,7 +1324,25 @@ function MainApp({ username, onLogout }: MainAppProps) {
         </>
       )}
 
-      {detailId && <PasteDetail id={detailId} onClose={() => setDetailId(null)} onTriageSaved={() => applyAll({})} onOpenPaste={setDetailId} />}
+      {detailId && <PasteDetail
+        id={detailId}
+        onClose={() => setDetailId(null)}
+        onTriageSaved={() => applyAll({})}
+        onOpenPaste={setDetailId}
+        pivotTray={pivotTray}
+        onAddPivot={addPivot}
+        onRemovePivot={removePivot}
+        onApplyPivots={applyPivotTray}
+        onClearPivots={clearPivots}
+      />}
+
+      <SavedSearches
+        open={savedOpen}
+        onClose={() => setSavedOpen(false)}
+        currentFilters={savedFilters}
+        canSave={hasActiveFilters}
+        onApply={handleApplySavedSearch}
+      />
 
       <BulkTriage
         open={bulkTriageOpen}
@@ -1182,6 +1353,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
           content_type: activeTypes,
           has_secrets: hasSecrets ? true : null,
           secret_type: activeSecretTypes,
+          indicator_type: activeIndicators.map(i => i.type),
+          indicator_value: activeIndicators.map(i => i.value),
           triage_status: activeTriageStatuses,
           stale: staleOnly,
           date_from: dateFrom || null,

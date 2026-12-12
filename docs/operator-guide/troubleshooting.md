@@ -82,6 +82,34 @@ filters show only the current result set.
 - Mixed-category content groups are skipped.
 - A category with zero candidates cannot be applied.
 
+## Saved search counts stay at Pending evaluation
+
+- Saved searches are counted in the background, not when the panel opens.
+- A new or edited saved search is picked up within about 15 seconds.
+- Existing saved searches are re-evaluated one at a time after indexing runs.
+- Evaluation pauses while indexing is active.
+- Check the logs for saved search evaluation errors.
+- With many saved searches, counts update over several indexing runs.
+
+## Search or filters are slow after an upgrade
+
+The filter covering indexes and the reindex mtime index are built once in the background after the initial index. Until the build finishes, the previous query plans are used.
+
+- Check the logs for `Built filter order indexes: ...`.
+- Wait for the background build to finish, then retry.
+- The first broad search after a cold start can still be slower while FTS pages are read from disk.
+- Avoid shared folders and network mounts for `data/` and `raw_pastes/`.
+
+## Scheduled reindex starts slowly
+
+The first incremental run after an upgrade may spend time loading stored file mtimes until `idx_pastes_modified_id` exists. The scheduler logs:
+
+```text
+Loaded N stored mtimes in X.XXs
+```
+
+After the index is built, this value should drop sharply.
+
 ## Disk space is low
 
 The Config tab shows free space and inodes for the data and temp volumes. Free space or move `data/` to a larger local disk. Large reindexes need extra headroom for temporary sort files.

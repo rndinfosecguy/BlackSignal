@@ -30,6 +30,7 @@ Drops the paste, FTS and triage tables and rebuilds from raw files.
 - LLM suggestions are cleared and must be regenerated with a new triage run.
 - Duplicate groups are rebuilt during indexing.
 - Triage audit events are kept and become historical.
+- Saved search definitions are kept. Cached counts are recalculated in the background after the rebuild.
 - LLM usage history is kept.
 - Use only when a full rebuild is intended.
 
@@ -43,7 +44,7 @@ Deleting the database file is constant time:
 ./purge.sh
 ```
 
-The script stops the stack, removes `data/pastes.db` together with its WAL and shared-memory files, then starts it again. Settings, reports, credentials and `raw_pastes/` are kept. The app recreates the schema and runs a full reindex. Use `./purge.sh --yes` for unattended runs.
+The script stops the stack, removes `data/pastes.db` together with its WAL and shared-memory files, then starts it again. Settings, reports, credentials and `raw_pastes/` are kept. Saved searches are stored in the database and are lost with it. The app recreates the schema and runs a full reindex. Use `./purge.sh --yes` for unattended runs.
 
 The in-app Purge remains useful for smaller databases because it keeps the service running. On an instance that runs in Docker, Config → Maintenance also shows **Fast purge and restart**, which performs the same file deletion and restart from the web UI. It is guarded by a typed `PURGE` confirmation, shows a countdown, and reloads the page when the backend answers. It is only shown when `fast_purge` is available (`/.dockerenv` or `FAST_PURGE=1`).
 
@@ -53,6 +54,14 @@ The scheduler runs a standard reindex at the configured interval. Incremental ru
 
 The `docker-compose.yml` default is 86400 seconds (daily). The Config tab can lower it, with a minimum of one hour.
 
+Incremental runs load the stored modification times before processing files. The cover index `idx_pastes_modified_id` keeps that lookup narrow. The scheduler logs:
+
+```text
+Loaded N stored mtimes in X.XXs
+```
+
+The first run after an upgrade can still be slower while that index is built in the background.
+
 Useful environment variables:
 
 - `REINDEX_INTERVAL`
@@ -60,17 +69,22 @@ Useful environment variables:
 
 `INDEX_WORKERS=4` is a reasonable starting point for 2-4 vCPUs. Set it to `0` for single-threaded file processing.
 
-## Duplicate and metadata maintenance
+## Duplicate, metadata and saved-search maintenance
 
 The indexer maintains:
 
-- `paste_meta`: content hash, priority, first_seen copy and triage-stale flag
+- `paste_meta`: content hash, priority, first_seen copy, FTS rowid and triage-stale flag
 - `content_groups`: duplicate-group sizes
 - `paste_secret_types`: normalized secret-type membership
 - `paste_indicators`: hashed detection values used by investigation pivots
+- `saved_searches`: stored filter definitions and cached match counts
 - triage auto-copy from identical content
 
-Startup backfills missing metadata in small background batches. The indicator backfill processes only pastes marked `has_secrets=1`, resumes after a restart and skips detection payloads over 2 MB.
+Startup backfills missing metadata in small background batches. The indicator backfill processes only pastes marked `has_secrets=1`, resumes after a restart and skips detection payloads over 2 MB. The FTS rowid backfill maps existing FTS rows into `paste_meta` once.
+
+One-time order and covering indexes are built in the background after the initial index and again after a purge. This phase can scan the paste table, so it may take time on a very large database. Until the indexes exist, search uses the fallback plan.
+
+Saved searches are evaluated in the background. One existing saved search is evaluated after each indexing run, and new or edited entries are picked up as pending. Counts are cached and never calculated in the request path.
 
 ## Progress
 

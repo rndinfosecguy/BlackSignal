@@ -11,6 +11,7 @@ interface SecretTypeCount { type: string; count: number }
 interface Props {
   sources: SourceCount[]; types: TypeCount[]; secretTypes: SecretTypeCount[]
   activeSources: string[]; activeTypes: string[]; activeSecretTypes: string[]
+  activeIndicators: { type: string; value: string }[]
   activeTriageStatuses: string[]
   stale: boolean
   hasSecrets: boolean
@@ -25,6 +26,7 @@ interface Props {
   onClearAll: () => void
   onFiltersBatch: (filters: { sources?: string[]; types?: string[]; secretTypes?: string[]; triageStatuses?: string[]; stale?: boolean; hasSecrets?: boolean; dateFrom?: string; dateTo?: string }) => void
   onSecretTypeClear: () => void
+  onIndicatorRemove: (type: string, value: string) => void
   onHasSecretsToggle: () => void
   onDateFromChange: (d: string) => void
   onDateToChange: (d: string) => void
@@ -64,7 +66,7 @@ const Pill = ({ label, dotColor, onRemove, onClick }: {
   </div>
 )
 
-export default function FilterChips({ sources, types, secretTypes, activeSources, activeTypes, activeSecretTypes, activeTriageStatuses, stale, hasSecrets, dateFrom, dateTo, onSourcesChange, onTypesChange, onSecretTypeToggle, onSecretTypesBatch, onTriageChange, onStaleToggle, canClear, onClearAll, onSecretTypeClear, onHasSecretsToggle, onDateFromChange, onDateToChange, onFiltersBatch }: Props) {
+export default function FilterChips({ sources, types, secretTypes, activeSources, activeTypes, activeSecretTypes, activeIndicators, activeTriageStatuses, stale, hasSecrets, dateFrom, dateTo, onSourcesChange, onTypesChange, onSecretTypeToggle, onSecretTypesBatch, onTriageChange, onStaleToggle, canClear, onClearAll, onSecretTypeClear, onIndicatorRemove, onHasSecretsToggle, onDateFromChange, onDateToChange, onFiltersBatch }: Props) {
   const topTypes = useMemo(() => types.slice(0, 12), [types])
 
   const [showOverlay, setShowOverlay] = useState(false)
@@ -158,6 +160,15 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
   activeSecretTypes.forEach(st => {
     const dc = PERSONAL_TYPES.includes(st) ? '#d9a441' : '#4cc9d9'
     pills.push({ key: `st:${st}`, label: st, dotColor: dc, onRemove: () => onSecretTypeToggle(st), filterId: 'secrets' })
+  })
+  activeIndicators.forEach(ind => {
+    pills.push({
+      key: `ind:${ind.type}:${ind.value}`,
+      label: `[${ind.type}] ${ind.value}`,
+      dotColor: '#4cc9d9',
+      onRemove: () => onIndicatorRemove(ind.type, ind.value),
+      filterId: 'indicators',
+    })
   })
   activeTriageStatuses.forEach(ts => {
     const opt = TRIAGE_OPTIONS.find(o => o.id === ts)

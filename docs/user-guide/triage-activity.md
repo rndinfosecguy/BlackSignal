@@ -28,6 +28,7 @@ The source filter describes where an event came from:
 - **Manual save**: a single paste was triaged manually.
 - **Reset to New**: a paste was set back to New.
 - **Applied to all identical**: one decision was applied to every identical paste.
+- **Bulk triage**: a filtered or selected batch of pastes was updated together.
 - **LLM suggestion accepted**: a stored LLM suggestion was accepted.
 - **Undo**: a previous change was restored.
 - **Auto-copied from identical**: a new duplicate inherited a decision during indexing.

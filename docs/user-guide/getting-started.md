@@ -32,8 +32,9 @@ If no data appears, check:
 ## Basic workflow
 
 1. Search or filter for the data you need.
-2. Open a paste from the card list.
-3. Review its findings and content.
-4. Set the triage state, add a note and save.
-5. Use Triage Activity or the paste history to review or undo changes.
-6. Optionally run LLM suggestions or create reports on the current filter.
+2. Optionally save the filter set with **Saved searches**.
+3. Open a paste from the card list.
+4. Review its findings and content.
+5. Set the triage state, add a note and save.
+6. Use Triage Activity or the paste history to review or undo changes.
+7. Optionally run LLM suggestions or create reports on the current filter.

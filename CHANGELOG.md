@@ -6,6 +6,61 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.33.0] - 2026-12-12
+
+### Added
+- Saved searches and watchlists. The current filter set can be saved from the
+  Pastes view, listed, applied again and deleted. Counts are evaluated in the
+  background, one saved search at a time, after indexing and for pending
+  entries. New-match counts use matches first seen since the previous
+  evaluation. Nothing is counted in the request path.
+
+### Changed
+- Saving a search requires at least one active filter or search term.
+- The manual refresh button was removed. Pending saved searches refresh their
+  cached counts automatically.
+- Saved rows show the number of selected filter values, with the full filter set
+  in the hover title, and an **Apply** action that restores the filters in the
+  Pastes view for inspection, triage or export.
+
+### API
+- Additive `GET`, `POST`, `PATCH` and `DELETE` endpoints under
+  `/api/saved-searches`. `/api/version` reports `1.33.0`.
+
+---
+
+## [1.32.0] - 2026-12-12
+
+### Added
+- Investigation pivot tray. Source, content type and detected indicator values
+  can be pinned from the paste detail, kept across paste navigation, and applied
+  as filters in the Pastes view. Indicator chips can be reopened in the detail.
+  The tray is client state and adds no API requests.
+- Exact indicator values applied from the tray now filter search results. The
+  new `indicator_type` and `indicator_value` filters are supported by search,
+  grouped results, export, stats, bulk triage and LLM triage, using the existing
+  `paste_indicators` value index.
+- Pivot and related-copy results can be selected for bulk triage or JSON export.
+  Selected triage uses an explicit-id endpoint and creates an undoable audit
+  batch. Selected export uses the streaming export endpoint with an id filter.
+  After applying, the detail offers an Undo this batch action.
+
+### Changed
+- Reduced right-column clutter in the paste detail. Source and content-type pin
+  actions moved to the header, secret-type pins sit on the detection rows, and
+  the empty pivot block was removed. The investigation tray only appears when
+  it has entries. A pushpin icon and **Pin** label replace the ambiguous plus
+  symbol on source and content-type actions.
+
+### API
+- Additive `indicator_type` and `indicator_value` query params on search,
+  export, stats and triage endpoints.
+- Additive `ids` filter on `/api/pastes/export` and
+  `POST /api/triage/selected`.
+- `/api/version` reports `1.32.0`.
+
+---
+
 ## [1.31.8] - 2026-12-11
 
 ### Performance

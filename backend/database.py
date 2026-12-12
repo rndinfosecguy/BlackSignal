@@ -79,6 +79,7 @@ def build_filter_conditions(
     date_to: Optional[str] = None,
     triage_status: Optional[list[str]] = None,
     stale: Optional[bool] = None,
+    indicators: Optional[list[tuple[str, str]]] = None,
 ):
     conditions = []
     params = []
@@ -110,6 +111,13 @@ def build_filter_conditions(
             f"p.id IN (SELECT paste_id FROM paste_secret_types WHERE type IN ({placeholders}))"
         )
         params.extend(secret_types)
+    if indicators:
+        for indicator_type, indicator_value in indicators:
+            conditions.append(
+                "p.id IN (SELECT paste_id FROM paste_indicators "
+                "WHERE type = ? AND value_hash = ?)"
+            )
+            params.extend([indicator_type, indicator_hash(indicator_value)])
     if date_from:
         conditions.append("p.first_seen >= ?")
         params.append(date_from)
@@ -385,6 +393,21 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_llm_usage_run ON llm_usage(run_id);
         CREATE INDEX IF NOT EXISTS idx_llm_usage_feature ON llm_usage(feature, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS saved_searches (
+            id               TEXT PRIMARY KEY,
+            name             TEXT NOT NULL,
+            filters_json     TEXT NOT NULL,
+            created_by       TEXT NOT NULL DEFAULT '',
+            created_at       TEXT NOT NULL,
+            last_run_at      TEXT,
+            last_match_count INTEGER NOT NULL DEFAULT 0,
+            last_new_count   INTEGER NOT NULL DEFAULT 0,
+            last_error       TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_saved_searches_run
+            ON saved_searches(last_run_at);
 
         CREATE INDEX IF NOT EXISTS idx_pastes_source ON pastes(source, triage_status, has_secrets, has_passwords, content_type);
         CREATE INDEX IF NOT EXISTS idx_pastes_content_type ON pastes(content_type, triage_status, has_secrets, has_passwords, source);
@@ -968,14 +991,14 @@ def delete_paste(paste_id, commit=True):
 def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
                           has_secrets=None, secret_types=None, per_group=5,
                           date_from=None, date_to=None, triage_status=None,
-                          stale=None):
+                          stale=None, indicators=None):
     """Search pastes grouped by a column (source or content_type).
     Returns top 10 groups, each with up to `per_group` results."""
     conn = get_conn()
     conditions, params = build_filter_conditions(
         query, source, content_type, has_secrets, secret_types,
         date_from=date_from, date_to=date_to, triage_status=triage_status,
-        stale=stale,
+        stale=stale, indicators=indicators,
     )
     where = " AND ".join(conditions) if conditions else "1=1"
 
@@ -1066,12 +1089,12 @@ def _fetch_page_rows(conn, ids, select_columns):
 def search_pastes(query=None, source=None, content_type=None,
                   has_secrets=None, secret_types=None,
                   page=1, per_page=50, date_from=None, date_to=None,
-                  triage_status=None, stale=None, sort=None):
+                  triage_status=None, stale=None, sort=None, indicators=None):
     conn = get_conn()
     conditions, params = build_filter_conditions(
         query, source, content_type, has_secrets, secret_types,
         date_from=date_from, date_to=date_to, triage_status=triage_status,
-        stale=stale,
+        stale=stale, indicators=indicators,
     )
     where = " AND ".join(conditions) if conditions else "1=1"
     offset = (page - 1) * per_page
@@ -1088,12 +1111,16 @@ def search_pastes(query=None, source=None, content_type=None,
         _has_index(conn, _FILTER_COVER_INDEX)
         and bool(conditions)
         and not query_only
-        and bool(query or secret_types)
+        and bool(query or secret_types or indicators)
+    )
+    indicator_only_single = (
+        bool(indicators) and len(indicators) == 1
+        and len(conditions) == len(indicators)
     )
 
     meta_order_ready = False
     paste_count = 0
-    if query_only or secret_types:
+    if query_only or secret_types or indicators:
         paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
         meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
         meta_order_ready = (
@@ -1108,6 +1135,7 @@ def search_pastes(query=None, source=None, content_type=None,
     # broad terms and avoids reading wide paste rows.
     secret_query_order = (
         bool(query) and bool(secret_types)
+        and not indicators
         and source is None
         and content_type is None
         and has_secrets is None
@@ -1134,6 +1162,11 @@ def search_pastes(query=None, source=None, content_type=None,
             )
               AND pst.type IN ({secret_placeholders})
         """
+    elif indicator_only_single:
+        count_sql = (
+            "SELECT COUNT(*) FROM paste_indicators "
+            "WHERE type = ? AND value_hash = ?"
+        )
     elif cover_filter:
         count_sql = (
             f"SELECT COUNT(*) FROM pastes p INDEXED BY {_FILTER_COVER_INDEX} "
@@ -1142,6 +1175,14 @@ def search_pastes(query=None, source=None, content_type=None,
     else:
         count_sql = f"SELECT COUNT(*) FROM pastes p WHERE {where}"
     total = _execute(conn, count_sql, params).fetchone()[0]
+
+    indicator_common = (
+        indicator_only_single
+        and total > 0
+        and paste_count > 0
+        and total * 10 >= paste_count
+        and _has_index(conn, "idx_meta_first_seen")
+    )
 
     select_columns = """
         SELECT p.id, p.filename, p.source, p.content_type, p.size,
@@ -1385,6 +1426,19 @@ def search_pastes(query=None, source=None, content_type=None,
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
+            elif indicator_common:
+                id_sql = """
+                    SELECT m.paste_id AS id
+                    FROM paste_meta m INDEXED BY idx_meta_first_seen
+                    WHERE EXISTS (
+                        SELECT 1 FROM paste_indicators i
+                        WHERE i.paste_id = m.paste_id
+                          AND i.type = ?
+                          AND i.value_hash = ?
+                    )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
             elif cover_filter:
                 id_sql = f"""
                     SELECT p.id
@@ -1431,7 +1485,7 @@ def search_pastes(query=None, source=None, content_type=None,
 def count_pastes(query=None, source=None, content_type=None,
                  has_secrets=None, secret_types=None,
                  date_from=None, date_to=None, triage_status=None,
-                 stale=None) -> int:
+                 stale=None, indicators=None) -> int:
     """Cheap COUNT of pastes matching the filters — no row content is loaded.
 
     Use this to enforce limits before materializing results."""
@@ -1439,7 +1493,7 @@ def count_pastes(query=None, source=None, content_type=None,
     conditions, params = build_filter_conditions(
         query, source, content_type, has_secrets, secret_types,
         date_from=date_from, date_to=date_to, triage_status=triage_status,
-        stale=stale,
+        stale=stale, indicators=indicators,
     )
     where = " AND ".join(conditions) if conditions else "1=1"
     return _execute(conn, f"SELECT COUNT(*) FROM pastes p WHERE {where}", params).fetchone()[0]
@@ -1454,7 +1508,7 @@ def validate_fts(query: str) -> None:
 def export_pastes(query=None, source=None, content_type=None,
                   has_secrets=None, secret_types=None, include_content=False,
                   date_from=None, date_to=None, limit=None, triage_status=None,
-                  stale=None):
+                  stale=None, indicators=None, ids=None):
     """Generator yielding paste dicts matching the current filters.
     Used by the /api/pastes/export endpoint and the LLM report builder.
     Pass ``limit`` to cap the number of rows loaded (recommended for callers
@@ -1464,8 +1518,12 @@ def export_pastes(query=None, source=None, content_type=None,
     conditions, params = build_filter_conditions(
         query, source, content_type, has_secrets, secret_types,
         date_from=date_from, date_to=date_to, triage_status=triage_status,
-        stale=stale,
+        stale=stale, indicators=indicators,
     )
+    if ids:
+        placeholders = ",".join("?" for _ in ids)
+        conditions.append(f"p.id IN ({placeholders})")
+        params.extend(ids)
     where = " AND ".join(conditions) if conditions else "1=1"
 
     content_col = ", p.content" if include_content else ""
@@ -2667,6 +2725,198 @@ def get_stats_filtered(conditions, params):
         result[key] = row[key]
         result[f"{key}_all"] = all_row[key]
     return result
+
+
+# ── Saved searches ──────────────────────────────────────────────────────────
+
+def _normalize_saved_query(q):
+    query = str(q or "").strip()
+    if not query:
+        return None
+    if not any(c in query for c in ("*", '"', "(", ")")):
+        query = f'"{query}"'
+    return query
+
+
+def _saved_search_dict(row) -> dict:
+    try:
+        filters = json.loads(row["filters_json"]) if row["filters_json"] else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        filters = {}
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "filters": filters,
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+        "last_run_at": row["last_run_at"],
+        "last_match_count": row["last_match_count"],
+        "last_new_count": row["last_new_count"],
+        "last_error": row["last_error"],
+    }
+
+
+def list_saved_searches() -> list[dict]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM saved_searches ORDER BY created_at DESC"
+    ).fetchall()
+    return [_saved_search_dict(row) for row in rows]
+
+
+def get_saved_search(saved_id: str) -> Optional[dict]:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
+    ).fetchone()
+    return _saved_search_dict(row) if row else None
+
+
+def create_saved_search(name: str, filters: dict, created_by: str = "") -> dict:
+    conn = get_conn()
+    saved_id = uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO saved_searches "
+        "(id, name, filters_json, created_by, created_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (saved_id, name, json.dumps(filters or {}), created_by, _now_iso()),
+    )
+    conn.commit()
+    return get_saved_search(saved_id)
+
+
+def update_saved_search(saved_id: str, name=None, filters=None) -> Optional[dict]:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
+    ).fetchone()
+    if not row:
+        return None
+    updates = []
+    params = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(name)
+    if filters is not None:
+        updates.extend([
+            "filters_json = ?",
+            "last_run_at = NULL",
+            "last_match_count = 0",
+            "last_new_count = 0",
+            "last_error = NULL",
+        ])
+        params.append(json.dumps(filters or {}))
+    if updates:
+        params.append(saved_id)
+        conn.execute(
+            f"UPDATE saved_searches SET {', '.join(updates)} WHERE id = ?",
+            params,
+        )
+        conn.commit()
+    return get_saved_search(saved_id)
+
+
+def delete_saved_search(saved_id: str) -> bool:
+    conn = get_conn()
+    cursor = conn.execute("DELETE FROM saved_searches WHERE id = ?", (saved_id,))
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def _evaluate_saved_search_row(row) -> str:
+    saved_id = row["id"]
+    conn = get_conn()
+    try:
+        filters = json.loads(row["filters_json"]) if row["filters_json"] else {}
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        conn.execute(
+            "UPDATE saved_searches SET last_error = ? WHERE id = ?",
+            (str(exc) or exc.__class__.__name__, saved_id),
+        )
+        conn.commit()
+        return saved_id
+
+    try:
+        indicators = [
+            (str(ind.get("type")), str(ind.get("value")))
+            for ind in (filters.get("indicators") or [])
+            if isinstance(ind, dict) and ind.get("type") and ind.get("value")
+        ] or None
+        conditions, params = build_filter_conditions(
+            query=_normalize_saved_query(filters.get("q")),
+            source=filters.get("sources") or None,
+            content_type=filters.get("types") or None,
+            has_secrets=True if filters.get("hasSecrets") else None,
+            secret_types=filters.get("secretTypes") or None,
+            date_from=filters.get("dateFrom") or None,
+            date_to=filters.get("dateTo") or None,
+            triage_status=filters.get("triageStatuses") or None,
+            stale=bool(filters.get("stale")),
+            indicators=indicators,
+        )
+        where = " AND ".join(conditions) if conditions else "1=1"
+        run_at = _now_iso()
+        if row["last_run_at"]:
+            row_count = conn.execute(
+                f"""
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(
+                           CASE WHEN julianday(p.first_seen) > julianday(?)
+                                THEN 1 ELSE 0 END
+                       ), 0) AS new_count
+                FROM pastes p
+                WHERE {where}
+                """,
+                [row["last_run_at"]] + params,
+            ).fetchone()
+            total = int(row_count["total"])
+            new_count = int(row_count["new_count"])
+        else:
+            total = int(conn.execute(
+                f"SELECT COUNT(*) FROM pastes p WHERE {where}", params
+            ).fetchone()[0])
+            new_count = 0
+
+        conn.execute(
+            "UPDATE saved_searches SET last_run_at = ?, last_match_count = ?, "
+            "last_new_count = ?, last_error = NULL WHERE id = ?",
+            (run_at, total, new_count, saved_id),
+        )
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        conn.execute(
+            "UPDATE saved_searches SET last_error = ? WHERE id = ?",
+            (str(exc) or exc.__class__.__name__, saved_id),
+        )
+        conn.commit()
+    return saved_id
+
+
+def evaluate_next_saved_search(pending_only: bool = False) -> Optional[str]:
+    """Evaluate one saved search in the background.
+
+    ``pending_only`` picks a search that has never been evaluated, which the
+    worker uses for newly created or edited entries. Otherwise the least
+    recently evaluated search is chosen.
+    """
+    conn = get_conn()
+    if pending_only:
+        row = conn.execute(
+            "SELECT * FROM saved_searches WHERE last_run_at IS NULL "
+            "ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM saved_searches "
+            "ORDER BY COALESCE(last_run_at, '') ASC, created_at ASC LIMIT 1"
+        ).fetchone()
+    if not row:
+        return None
+    return _evaluate_saved_search_row(row)
 
 
 # ── LLM usage tracking ──────────────────────────────────────────────────────

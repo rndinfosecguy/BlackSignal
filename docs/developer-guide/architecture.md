@@ -23,6 +23,10 @@ nginx serves the React SPA and proxies `/api/` to FastAPI. The backend runs a
 single process with an APScheduler indexing job. File reads and detection run in
 a thread pool; SQLite writes stay on the main thread.
 
+Background daemon threads handle metadata backfills, FTS rowid mapping, one-time
+order and covering index builds, and saved-search evaluation. They wait while an
+index run is active and use committed batches for longer work.
+
 ## Project structure
 
 ```text
@@ -41,7 +45,7 @@ BlackSignal/
 │   ├── src/
 │   │   ├── App.tsx          # Main UI and triage workflow
 │   │   ├── hooks/           # Data fetching and index-status polling
-│   │   ├── components/      # Paste cards, detail view, Config, Activity
+│   │   ├── components/      # Paste cards, detail view, investigation tray, saved searches, Config, Activity
 │   │   └── styles/          # Tailwind v4 dark theme
 │   └── public/bs_logo.png
 ├── raw_pastes/          # Input data, one subdirectory per source
@@ -72,13 +76,30 @@ SQLite creates `pastes.db-wal` and `pastes.db-shm` while the database is open, a
 
 - `pastes` stores one row per indexed file, including content and triage state.
 - `pastes_fts` is the FTS5 search index.
-- `paste_meta` stores content hash, priority score, a `first_seen` copy used by the priority order index, and review state.
+- `paste_meta` stores content hash, priority score, a `first_seen` copy used by
+  the priority and search order indexes, the corresponding FTS rowid (`fts_rowid`),
+  and review state.
 - `content_groups` stores duplicate-group sizes.
 - `paste_secret_types` stores detected secret categories for a paste.
-- `paste_indicators` stores hashed detection values for exact pivots, with a
-  `migration_state` cursor for the background legacy backfill.
+- `paste_indicators` stores hashed detection values for exact pivots and exact
+  indicator search filters, with a `migration_state` cursor for the background
+  legacy backfill.
+- `saved_searches` stores filter definitions and cached total and new-match
+  counts. It is small and has no relation to paste count.
 - `triage_suggestions` stores cached LLM suggestions by content hash.
 - `triage_events` is the triage audit trail.
 - `llm_usage` stores token and cost records per LLM request.
+
+Search-specific indexes:
+
+- `idx_meta_first_seen_fts` and `fts_rowid` support broad first-seen walks.
+- `idx_pastes_id_filter` covers id, filter columns and first-seen for query plus
+  filter searches.
+- `idx_pastes_modified_id` covers the incremental reindex mtime lookup.
+- `idx_pastes_source_first` and `idx_pastes_content_type_first` support filtered
+  paging.
+
+The order and covering indexes are built once in the background after the initial
+index and after a purge.
 
 Implementation constraints and schema details are in the backend source comments and database schema.

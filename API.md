@@ -1,25 +1,32 @@
 # BlackSignal API
 
-Current version: **1.31.8**
+Current version: **1.33.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
 All endpoints require authentication with the session cookie set by `/api/auth/login` or HTTP Basic credentials, except `/api/auth/*`.
+
+Terms such as detection type, indicator and pivot are defined in the [glossary](docs/glossary.md).
 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/openapi.json` | Raw OpenAPI schema (machine-readable) |
 | GET | `/api/docs` | Swagger UI - interactive API explorer |
 | GET | `/api/redoc` | ReDoc - clean scrollable API docs |
-| GET | `/api/pastes` | Paginated/searchable list. Params: `q`, `source` (repeatable), `content_type` (repeatable), `has_secrets`, `secret_type` (repeatable, OR), `triage_status` (repeatable, OR), `stale=true` (changed since triage), `sort=priority|duplicates` (default newest), `page`, `per_page`, `group_by` (source or content_type), `date_from` (YYYY-MM-DD), `date_to` (YYYY-MM-DD). Grouped responses include `matched_total` for the full filtered set alongside `total` for the top groups |
-| GET | `/api/pastes/export` | Export search results as CSV or JSON. Params: same as `/api/pastes` (except `page`, `per_page`, `sort`) + `format=csv\|json` (default csv) + `include_content=true\|false` (default false) + `date_from`, `date_to`. Includes triage columns and honours the triage/stale filters |
+| GET | `/api/pastes` | Paginated/searchable list. Params: `q`, `source` (repeatable), `content_type` (repeatable), `has_secrets`, `secret_type` (repeatable, OR), `indicator_type` (repeatable), `indicator_value` (repeatable, paired with `indicator_type`), `triage_status` (repeatable, OR), `stale=true` (changed since triage), `sort=priority|duplicates` (default newest), `page`, `per_page`, `group_by` (source or content_type), `date_from` (YYYY-MM-DD), `date_to` (YYYY-MM-DD). Grouped responses include `matched_total` for the full filtered set alongside `total` for the top groups |
+| GET | `/api/pastes/export` | Export search results as CSV or JSON. Params: same as `/api/pastes` (except `page`, `per_page`, `sort`) + `ids` (repeatable exact paste ids) + `format=csv\|json` (default csv) + `include_content=true\|false` (default false) + `date_from`, `date_to`. Includes triage columns and honours the triage/stale filters |
+| GET | `/api/saved-searches` | List saved searches with cached match counts, new-match counts, last evaluation time and last error |
+| POST | `/api/saved-searches` | Create a saved search. Body: `{ "name": "...", "filters": { ... } }` where filters use the same fields as the Pastes view |
+| PATCH | `/api/saved-searches/{id}` | Rename or replace the filters of a saved search. Replacing filters resets its cached counts until the next background evaluation |
+| DELETE | `/api/saved-searches/{id}` | Delete a saved search |
 | GET | `/api/pastes/{id}` | Full paste content + detected secrets + triage state, `duplicate_count`, and auto-triage provenance. Detection JSON over 2 MB is returned as `secrets_detail: null` with `secrets_detail_truncated: 1` until the background compaction pass rebuilds the row |
 | GET | `/api/pastes/{id}/related` | Identical-content copies of a paste. Params: `page`, `per_page` (default 50, max 200). Returns `{ total, page, per_page, total_pages, results: [{ id, filename, source, first_seen }] }` and excludes the current paste |
 | GET | `/api/indicators/pastes` | Exact indicator pivot. Params: `type`, `value` (max 512 chars), `page`, `per_page` (default 50, max 200). Returns the same paginated metadata shape as `/api/pastes/{id}/related` |
 | GET | `/api/indicators/status` | Legacy indicator backfill status: `{ ready: bool, cursor: N }`. New and changed pastes are indexed immediately; `ready: false` means older rows are still being backfilled |
 | PATCH | `/api/pastes/{id}/triage` | Update triage for one paste. Body: `{ "status"?: "new"\|"reviewed"\|"false_positive"\|"escalated", "note"?: "..." }`. Reviewer is taken from the session. Returns `{ triage_status, triage_note, triage_reviewer, triage_updated_at, triage_auto, triage_source }` |
 | POST | `/api/pastes/{id}/triage/identical` | Apply one decision to every paste with the same content hash. Body: `{ "status": "...", "note"?: "..." }`. Returns `{ updated: N, batch_id }` |
-| POST | `/api/triage/bulk` | Start a bulk triage of every paste matching the supplied filters. Body: `{ "status": "...", "note"?: "...", "filters": { "q", "source", "content_type", "has_secrets", "secret_type", "triage_status", "stale", "date_from", "date_to" } }`. Returns `{ status: "started", batch_id, total }`. Returns 409 while indexing or when another bulk run is active |
+| POST | `/api/triage/bulk` | Start a bulk triage of every paste matching the supplied filters. Body: `{ "status": "...", "note"?: "...", "filters": { "q", "source", "content_type", "has_secrets", "secret_type", "indicator_type", "indicator_value", "triage_status", "stale", "date_from", "date_to" } }`. Returns `{ status: "started", batch_id, total }`. Returns 409 while indexing or when another bulk run is active |
+| POST | `/api/triage/selected` | Apply one triage decision to an explicit list of paste ids. Body: `{ "ids": ["..."], "status": "...", "note"?: "..." }` (max 200 ids). Returns `{ updated, processed, batch_id }`. The batch is undoable through the normal batch undo endpoint |
 | GET | `/api/triage/bulk/status` | Bulk triage progress: `{ running, current, total, updated, batch_id, status, note, error, cancelled, started_at, finished_at }` |
 | POST | `/api/triage/bulk/cancel` | Stop the current bulk run after the batch in progress. Applied changes remain undoable |
 | GET | `/api/pastes/{id}/triage/history` | Triage audit events for one paste, newest first. Optional `?limit=` (default 100, max 1000). Returns `{ events: [...] }` with old/new state, actor, source, `undoable`, `historical` and `content_changed` |
@@ -41,7 +48,7 @@ All endpoints require authentication with the session cookie set by `/api/auth/l
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex). Returns 409 when an index run is active |
 | POST | `/api/purge/fast` | Fast purge for large databases. Deletes the database file and restarts the backend, then reindexes. Requires Docker (or `FAST_PURGE=1`). Returns `{ status, mode }`; 403 when unavailable and 409 while an index run is active |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.31.8" }` |
+| GET | `/api/version` | App version: `{ version: "1.33.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |
@@ -77,3 +84,59 @@ Example - export CSV with source and date range:
 curl -u admin:PASSWORD \
   "http://localhost:9090/api/pastes/export?format=csv&source=pastebin&source=github&date_from=2026-11-01&date_to=2026-11-21"
 ```
+
+## Exact indicator filters
+
+Use repeated `indicator_type` and `indicator_value` parameters. The two lists are
+paired by order.
+
+```text
+/api/pastes?indicator_type=aws_key&indicator_value=AKIA...
+```
+
+- At most 20 indicator pairs are accepted per request.
+- Multiple indicator pairs combine with AND.
+- The same parameters are supported by `/api/pastes`, `/api/stats`,
+  `/api/pastes/export`, `/api/llm/triage` and the `filters` object of
+  `/api/triage/bulk`.
+- Values are hashed with the same function used by the indicator pivot index.
+
+## Saved searches
+
+`POST /api/saved-searches` stores a filter definition:
+
+```json
+{
+  "name": "GitHub AWS keys",
+  "filters": {
+    "q": "AKIA",
+    "sources": ["github"],
+    "secretTypes": ["aws_key"],
+    "triageStatuses": ["new"]
+  }
+}
+```
+
+Filter keys match the Pastes view: `q`, `sources`, `types`, `secretTypes`,
+`indicators` (an array of `{ "type": "...", "value": "..." }`),
+`triageStatuses`, `stale`, `hasSecrets`, `sort`, `groupBy`, `dateFrom` and
+`dateTo`.
+
+Saved-search behavior:
+
+- At least one filter or search term is required in the UI.
+- Counts are cached and evaluated in the background.
+- One existing saved search is evaluated after each indexing run.
+- New or edited searches are evaluated as pending entries.
+- Counts are never calculated in the request path.
+- `last_run_at`, `last_match_count`, `last_new_count` and `last_error` are
+  read-only result fields.
+- Changing filters through `PATCH` resets the cached counts.
+
+## Selected triage and export limits
+
+- `POST /api/triage/selected` accepts at most 200 paste ids.
+- `/api/pastes/export?ids=...` accepts at most 500 ids.
+- Selected triage creates one undoable audit batch.
+- Selected export returns only the supplied paste ids and honours the normal
+  export format and content options.

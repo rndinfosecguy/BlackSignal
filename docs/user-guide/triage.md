@@ -23,17 +23,28 @@ When the paste has identical copies, the triage panel shows an **Apply this deci
 
 ## Bulk triage filtered results
 
-The Pastes toolbar has a **Bulk triage** action. It applies one decision to
-every paste matching the current filters, not just the visible page.
+The Pastes toolbar has a **Bulk triage** action. It applies one decision to every paste matching the current filters, not just the visible page.
 
 - Choose Reviewed, False positive, Needs action or Reset to new.
 - Optionally add a note. Reset to new clears the note.
 - For 1,000 or more matching pastes, type `TRIAGE` to confirm. Smaller batches
-  apply directly from the panel.
-- The run continues if you close the panel. A toast shows the result with Undo.
+  apply directly.
+- The run continues if you close the panel. A toast shows the result.
 - Bulk triage is unavailable while indexing.
 - Every changed paste gets one audit event under the same batch, so the whole
-  run can be undone from the completion panel or Triage Activity.
+  run can be undone.
+
+## Bulk triage selected results
+
+The paste detail lets you select individual related copies or indicator-pivot results with checkboxes. An indicator pivot is the list of other pastes that contain the same exact detected value; see the [glossary](../glossary.md).
+
+- Select up to 200 rows.
+- Choose Reviewed, False positive, Needs action or Reset to new.
+- Click **Apply**. The selection is triaged immediately in one audit batch.
+- Use **Undo this batch** in the detail after applying, or undo the batch from Triage Activity.
+- **Export** downloads a JSON file containing only the selected pastes.
+
+Use this when only some of the matching pastes are relevant and no filter can isolate the hand-picked subset. For example, pivot on an email address, inspect all matches, then mark only the six pastes that matter.
 
 ## Content groups versus pastes
 

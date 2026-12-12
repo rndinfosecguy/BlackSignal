@@ -2,6 +2,14 @@
 
 BlackSignal scans indexed paste content for sensitive technical and personal data using regex patterns, keyword search terms and validation rules.
 
+## Terminology
+
+- A **detection** or **finding** is one match produced by the scanner.
+- A **detection type** or **secret type** is the category, such as `aws_key`, `personal_email` or `private_key`.
+- An **indicator** is the exact detected value, such as one AWS key or one email address.
+
+See the [glossary](../glossary.md) for related terms.
+
 ## Technical detections
 
 - `email:password`

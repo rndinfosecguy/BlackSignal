@@ -9,6 +9,8 @@ export interface BulkTriageFilters {
   content_type: string[]
   has_secrets: boolean | null
   secret_type: string[]
+  indicator_type: string[]
+  indicator_value: string[]
   triage_status: string[]
   stale: boolean
   date_from: string | null

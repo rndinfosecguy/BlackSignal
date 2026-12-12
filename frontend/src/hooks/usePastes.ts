@@ -8,6 +8,7 @@ export interface FilterState {
   sources?: string[]
   types?: string[]
   secretTypes?: string[]
+  indicators?: { type: string; value: string }[]
   triageStatuses?: string[]
   stale?: boolean
   sort?: string
@@ -68,6 +69,10 @@ function queryString(state: FilterState): string {
   if (state.sources) state.sources.forEach(s => qp.append('source', s))
   if (state.types) state.types.forEach(t => qp.append('content_type', t))
   if (state.secretTypes) state.secretTypes.forEach(st => qp.append('secret_type', st))
+  if (state.indicators) state.indicators.forEach(ind => {
+    qp.append('indicator_type', ind.type)
+    qp.append('indicator_value', ind.value)
+  })
   if (state.triageStatuses) state.triageStatuses.forEach(ts => qp.append('triage_status', ts))
   if (state.stale) qp.set('stale', 'true')
   if (state.sort) qp.set('sort', state.sort)
@@ -389,6 +394,20 @@ export async function updateTriage(
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
   return data as TriageState
+}
+
+export async function triageSelected(
+  ids: string[],
+  status: string,
+): Promise<{ updated: number; processed: number; batch_id: string }> {
+  const res = await fetch(`${API_BASE}/triage/selected`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, status }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
+  return data as { updated: number; processed: number; batch_id: string }
 }
 
 export async function applyTriageToIdentical(
