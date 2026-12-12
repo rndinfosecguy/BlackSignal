@@ -16,6 +16,7 @@ import type { TriageEvent, RelatedResult } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 import type { PivotChip } from '../lib/pivots'
+import { pivotKey } from '../lib/pivots'
 import PivotTray from './PivotTray'
 import Button from '../ui/Button'
 import IconButton from '../ui/IconButton'
@@ -118,9 +119,10 @@ function TriageIcon({ id, size = 14 }: { id: string; size?: number }) {
   return <svg {...common}><circle cx="12" cy="12" r="9" /></svg>
 }
 
-function PinIcon({ size = 12 }: { size?: number }) {
+function PinIcon({ size = 12, filled = false }: { size?: number; filled?: boolean }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
+    <svg width={size} height={size} viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
       stroke="currentColor" strokeWidth="2" strokeLinecap="round"
       strokeLinejoin="round" aria-hidden="true">
       <path d="M12 17v5" />
@@ -147,6 +149,7 @@ export default function PasteDetail({
   const [relatedMoreLoading, setRelatedMoreLoading] = useState(false)
   const [relatedError, setRelatedError] = useState<string | null>(null)
   const [relatedExpanded, setRelatedExpanded] = useState(false)
+  const [relatedTab, setRelatedTab] = useState<'identical' | 'value'>('identical')
   const [secretsExpanded, setSecretsExpanded] = useState(false)
   const [indicatorReady, setIndicatorReady] = useState(true)
   const [pivot, setPivot] = useState<{ type: string; value: string } | null>(null)
@@ -155,7 +158,6 @@ export default function PasteDetail({
   const [pivotError, setPivotError] = useState<string | null>(null)
   const [pivotExpanded, setPivotExpanded] = useState(false)
   const pivotReqId = useRef(0)
-  const pivotRef = useRef<HTMLDivElement | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkStatus, setBulkStatus] = useState('reviewed')
   const [bulkBusy, setBulkBusy] = useState(false)
@@ -221,6 +223,7 @@ export default function PasteDetail({
     setMobileTab('content')
     setSecretsExpanded(false)
     setApplyToIdentical(true)
+    setRelatedTab('identical')
     setSelectedIds(new Set())
     setBulkMsg(null)
     setBulkError(null)
@@ -262,12 +265,6 @@ export default function PasteDetail({
       })
       .catch(() => {})
   }, [])
-
-  useEffect(() => {
-    if (pivot) {
-      pivotRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    }
-  }, [pivot])
 
   // Keep keyboard focus inside the modal and restore it on close.
   useEffect(() => {
@@ -405,6 +402,7 @@ export default function PasteDetail({
     if (!value || value.length > INDICATOR_VALUE_MAX) return
     const reqId = ++pivotReqId.current
     setPivot({ type: indicatorType, value })
+    setRelatedTab('value')
     setPivotData(null)
     setPivotError(null)
     setPivotExpanded(false)
@@ -444,6 +442,14 @@ export default function PasteDetail({
       .finally(() => {
         if (pivotReqId.current === reqId) setPivotLoading(false)
       })
+  }
+
+  const isPinned = (chip: PivotChip) =>
+    pivotTray.some(c => pivotKey(c) === pivotKey(chip))
+
+  const togglePivot = (chip: PivotChip) => {
+    if (isPinned(chip)) onRemovePivot(pivotKey(chip))
+    else onAddPivot(chip)
   }
 
   const toggleSelected = (pasteId: string) => {
@@ -733,6 +739,46 @@ export default function PasteDetail({
   const pivotVisible = pivotData
     ? (pivotExpanded ? pivotData.results : pivotData.results.slice(0, PREVIEW_COUNT))
     : []
+  const hasRelated = relatedTotal > 0 || relatedLoading || !!relatedError
+  const hasPivot = !!pivot || pivotLoading || !!pivotError || !!pivotData
+  const showInvestigation = hasRelated || hasPivot
+  const investigationTab: 'identical' | 'value' = hasRelated
+    ? (hasPivot ? relatedTab : 'identical')
+    : 'value'
+  const sourcePinned = !!paste && isPinned({ kind: 'source', value: paste.source })
+  const contentTypePinned = !!paste && isPinned({ kind: 'content_type', value: paste.content_type })
+
+  const renderInvestigationRow = (
+    r: RelatedResult['results'][number],
+    selectable: boolean,
+  ) => (
+    <div key={r.id} className="flex items-start gap-2">
+      {selectable && (
+        <input
+          type="checkbox"
+          checked={selectedIds.has(r.id)}
+          onChange={() => toggleSelected(r.id)}
+          aria-label={`Select ${r.filename}`}
+          className="mt-2 h-3.5 w-3.5 shrink-0 cursor-pointer"
+          style={{ accentColor: 'var(--color-accent)' }}
+        />
+      )}
+      <button onClick={() => openRelatedPaste(r.id)}
+        className="min-w-0 flex-1 text-left rounded-control border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="text-label text-ink">{r.source}</span>
+            <span className="truncate text-label text-subtle"
+              style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
+          </div>
+          <span className="shrink-0 text-label text-subtle">
+            {r.first_seen ? r.first_seen.slice(0, 10) : ''}
+          </span>
+        </div>
+      </button>
+    </div>
+  )
+
   const findingsCount = secretsTotal + relatedTotal
   const suggestion = paste?.triage_suggestion ? {
     label: paste.triage_suggestion === 'false_positive' ? 'False positive'
@@ -833,13 +879,21 @@ export default function PasteDetail({
               <span className="text-body-lg text-ink font-medium">{paste?.source || 'Paste Detail'}</span>
               {paste && (
                 <button
-                  onClick={() => onAddPivot({ kind: 'source', value: paste.source })}
-                  title="Pin this source to the investigation tray"
-                  aria-label="Pin this source to the investigation tray"
-                  className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                  onClick={() => togglePivot({ kind: 'source', value: paste.source })}
+                  title={sourcePinned
+                    ? 'Remove this source from the investigation tray'
+                    : 'Pin this source to the investigation tray'}
+                  aria-label={sourcePinned
+                    ? 'Remove this source from the investigation tray'
+                    : 'Pin this source to the investigation tray'}
+                  aria-pressed={sourcePinned}
+                  className={`flex h-5 w-5 items-center justify-center rounded transition-colors cursor-pointer ${
+                    sourcePinned
+                      ? 'bg-accent/10 text-accent'
+                      : 'text-subtle hover:bg-raised hover:text-ink'
+                  }`}
                 >
-                  <PinIcon size={10} />
-                  <span>Pin</span>
+                  <PinIcon size={11} filled={sourcePinned} />
                 </button>
               )}
             </span>
@@ -847,13 +901,21 @@ export default function PasteDetail({
               <span className="text-meta text-subtle">{paste?.content_type}</span>
               {paste && (
                 <button
-                  onClick={() => onAddPivot({ kind: 'content_type', value: paste.content_type })}
-                  title="Pin this content type to the investigation tray"
-                  aria-label="Pin this content type to the investigation tray"
-                  className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-label text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                  onClick={() => togglePivot({ kind: 'content_type', value: paste.content_type })}
+                  title={contentTypePinned
+                    ? 'Remove this content type from the investigation tray'
+                    : 'Pin this content type to the investigation tray'}
+                  aria-label={contentTypePinned
+                    ? 'Remove this content type from the investigation tray'
+                    : 'Pin this content type to the investigation tray'}
+                  aria-pressed={contentTypePinned}
+                  className={`flex h-5 w-5 items-center justify-center rounded transition-colors cursor-pointer ${
+                    contentTypePinned
+                      ? 'bg-accent/10 text-accent'
+                      : 'text-subtle hover:bg-raised hover:text-ink'
+                  }`}
                 >
-                  <PinIcon size={10} />
-                  <span>Pin</span>
+                  <PinIcon size={11} filled={contentTypePinned} />
                 </button>
               )}
             </span>
@@ -1151,67 +1213,6 @@ export default function PasteDetail({
             />
           </div>
         )}
-        {(selectedIds.size > 0 || bulkMsg || bulkError) && (
-          <div className="border-b border-line bg-raised p-3">
-            {selectedIds.size > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-label font-medium text-ink">
-                  {selectedIds.size} selected
-                </span>
-                <select
-                  value={bulkStatus}
-                  onChange={e => setBulkStatus(e.target.value)}
-                  aria-label="Triage status for selected pastes"
-                  className="h-7 rounded-control border border-line bg-surface px-2 text-label text-ink"
-                >
-                  {TRIAGE_OPTIONS.map(o => (
-                    <option key={o.id} value={o.id}>{o.label}</option>
-                  ))}
-                </select>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={applySelected}
-                  disabled={bulkBusy}
-                >
-                  {bulkBusy ? 'Applying...' : 'Apply'}
-                </Button>
-                <Button size="sm" variant="secondary" onClick={exportSelected}>
-                  Export
-                </Button>
-                <button
-                  onClick={clearSelected}
-                  className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
-            {bulkMsg && (
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-label text-success">
-                <span>{bulkMsg}</span>
-                {bulkBatchId && (
-                  <button
-                    onClick={undoSelectedBatch}
-                    disabled={bulkUndoBusy}
-                    className="rounded-control border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer"
-                  >
-                    {bulkUndoBusy ? 'Undoing...' : 'Undo this batch'}
-                  </button>
-                )}
-                <button
-                  onClick={clearSelected}
-                  className="text-label text-subtle transition-colors hover:text-ink cursor-pointer"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-            {bulkError && (
-              <div className="mt-1 text-label text-accent">{bulkError}</div>
-            )}
-          </div>
-        )}
         {paste?.secrets_detail_truncated ? (
           <div className="border-b border-line bg-surface p-4">
             <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle">
@@ -1247,29 +1248,50 @@ export default function PasteDetail({
             <div id="detected-secrets-list" className="mt-2 space-y-0.5">
               {secretsVisible.map((s, i) => {
                 const pivotable = !!s.match && s.match.length <= INDICATOR_VALUE_MAX
+                const typePinned = isPinned({ kind: 'secret_type', value: s.type })
+                const valueChip: PivotChip = { kind: 'indicator', type: s.type, value: s.match }
+                const valuePinned = pivotable && isPinned(valueChip)
                 return (
                   <div key={i}
                     className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-start gap-2 rounded px-1 py-1.5 text-meta leading-relaxed text-subtle transition-colors hover:bg-raised">
                     <span className="whitespace-nowrap text-accent">ln {s.line}</span>
                     <span className="flex max-w-[160px] items-center gap-0.5">
                       <span className="truncate whitespace-nowrap text-warning" title={s.type}>[{s.type}]</span>
-                      <button onClick={() => onAddPivot({ kind: 'secret_type', value: s.type })}
-                        title="Pin this secret type to the investigation tray"
-                        aria-label="Pin this secret type to the investigation tray"
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-subtle transition-colors hover:bg-warning/10 hover:text-warning cursor-pointer">
-                        <PinIcon size={11} />
+                      <button onClick={() => togglePivot({ kind: 'secret_type', value: s.type })}
+                        title={typePinned
+                          ? 'Remove this secret type from the investigation tray'
+                          : 'Pin this secret type to the investigation tray'}
+                        aria-label={typePinned
+                          ? 'Remove this secret type from the investigation tray'
+                          : 'Pin this secret type to the investigation tray'}
+                        aria-pressed={typePinned}
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors cursor-pointer ${
+                          typePinned
+                            ? 'bg-warning/10 text-warning'
+                            : 'text-subtle hover:bg-warning/10 hover:text-warning'
+                        }`}>
+                        <PinIcon size={11} filled={typePinned} />
                       </button>
                     </span>
                     <span className="break-all text-subtle"
                       style={{ fontFamily: 'var(--font-mono)' }}>{s.match}</span>
                     <span className="flex items-center gap-0.5">
-                      <button onClick={() => onAddPivot({ kind: 'indicator', type: s.type, value: s.match })} disabled={!pivotable}
-                        title={pivotable
-                          ? 'Pin this value to the investigation tray'
-                          : 'Value is too long to pivot'}
-                        aria-label="Pin this value to the investigation tray"
-                        className="flex h-7 w-7 items-center justify-center rounded-control text-subtle transition-colors hover:bg-warning/10 hover:text-warning disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
-                        <PinIcon size={13} />
+                      <button onClick={() => togglePivot(valueChip)} disabled={!pivotable}
+                        title={!pivotable
+                          ? 'Value is too long to pivot'
+                          : valuePinned
+                            ? 'Remove this value from the investigation tray'
+                            : 'Pin this value to the investigation tray'}
+                        aria-label={valuePinned
+                          ? 'Remove this value from the investigation tray'
+                          : 'Pin this value to the investigation tray'}
+                        aria-pressed={valuePinned}
+                        className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer ${
+                          valuePinned
+                            ? 'bg-warning/10 text-warning'
+                            : 'text-subtle hover:bg-warning/10 hover:text-warning'
+                        }`}>
+                        <PinIcon size={13} filled={valuePinned} />
                       </button>
                       <button onClick={() => handlePivot(s.type, s.match)} disabled={!pivotable}
                         title={pivotable
@@ -1297,178 +1319,170 @@ export default function PasteDetail({
           </div>
         )}
 
-            {paste && (relatedCount > 0 || relatedLoading || relatedError || (related && related.total > 0)) && (
+            {showInvestigation && (
               <div className="border-b border-line bg-surface p-4">
-                <button type="button" onClick={() => setRelatedExpanded(v => !v)}
-                  disabled={!canExpandRelated}
-                  aria-expanded={relatedExpanded}
-                  aria-controls="related-copies-list"
-                  className={`flex w-full items-center justify-between gap-2 text-left ${
-                    canExpandRelated ? 'cursor-pointer' : 'cursor-default'
-                  }`}>
-                  <span className="text-label tracking-[0.08em] text-subtle">
-                    RELATED COPIES {related
-                      ? `(${related.total})`
-                      : relatedTotal > 0
-                        ? `(${relatedTotal}${relatedTotal >= 100 ? '+' : ''})`
-                        : ''}
-                  </span>
-                  <span className="flex items-center gap-2">
-                    {relatedExpanded && related && related.results.length < related.total && (
-                      <span className="text-label text-subtle">
-                        Loaded {related.results.length} of {related.total}
-                      </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded-panel border border-line bg-bg p-0.5">
+                    {hasRelated && (
+                      <button onClick={() => setRelatedTab('identical')}
+                        className={`rounded-control px-2 py-1 text-label transition-colors ${investigationTab === 'identical' ? 'bg-raised text-ink' : 'text-subtle hover:text-ink'}`}>
+                        Identical copies{relatedTotal ? ` (${relatedTotal})` : ''}
+                      </button>
                     )}
-                    {canExpandRelated && (
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-                        className={`text-subtle transition-transform ${relatedExpanded ? 'rotate-180' : ''}`}>
-                        <path d="m6 9 6 6 6-6" />
-                      </svg>
+                    {hasPivot && (
+                      <button onClick={() => setRelatedTab('value')}
+                        className={`rounded-control px-2 py-1 text-label transition-colors ${investigationTab === 'value' ? 'bg-raised text-ink' : 'text-subtle hover:text-ink'}`}>
+                        Same value{pivotTotal ? ` (${pivotTotal})` : ''}
+                      </button>
                     )}
-                  </span>
-                </button>
-                <div id="related-copies-list" className="mt-2">
-                  {relatedLoading ? (
-                    <div className="text-label text-subtle">Loading related copies...</div>
-                  ) : relatedError ? (
-                    <div className="text-label text-accent">{relatedError}</div>
-                  ) : !related ? (
-                    <div className="text-label text-subtle">Related copies could not be loaded.</div>
-                  ) : (
-                    <>
-                      <div className="space-y-1">
-                        {relatedVisible.map(r => (
-                          <div key={r.id} className="flex items-start gap-2">
-                            <input
-                              type="checkbox"
-                              checked={selectedIds.has(r.id)}
-                              onChange={() => toggleSelected(r.id)}
-                              aria-label={`Select ${r.filename}`}
-                              className="mt-2 h-3.5 w-3.5 shrink-0 cursor-pointer"
-                              style={{ accentColor: 'var(--color-accent)' }}
-                            />
-                            <button onClick={() => openRelatedPaste(r.id)}
-                              className="min-w-0 flex-1 text-left rounded-control border border-line bg-surface px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span className="text-label text-ink">{r.source}</span>
-                                  <span className="truncate text-label text-subtle"
-                                    style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
-                                </div>
-                                <span className="shrink-0 text-label text-subtle">
-                                  {r.first_seen ? r.first_seen.slice(0, 10) : ''}
-                                </span>
-                              </div>
-                            </button>
-                          </div>
+                  </div>
+                </div>
+
+                {(investigationTab === 'value' || selectedIds.size > 0 || !!bulkMsg || !!bulkError) && (
+                <div className="mt-2 rounded-control border border-line bg-bg px-2 py-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`text-label ${selectedIds.size > 0 ? 'font-medium text-ink' : 'text-subtle'}`}>
+                      {selectedIds.size > 0
+                        ? `${selectedIds.size} selected`
+                        : 'Select rows to triage or export'}
+                    </span>
+                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={bulkStatus}
+                        onChange={e => setBulkStatus(e.target.value)}
+                        disabled={selectedIds.size === 0}
+                        aria-label="Triage status for selected pastes"
+                        className="h-7 rounded-control border border-line bg-surface px-2 text-label text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {TRIAGE_OPTIONS.map(o => (
+                          <option key={o.id} value={o.id}>{o.label}</option>
                         ))}
-                      </div>
-                      {relatedExpanded && related.page < related.total_pages && (
-                        <button onClick={handleRelatedMore} disabled={relatedMoreLoading}
-                          className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
-                          {relatedMoreLoading ? 'Loading...' : 'Load more'}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={applySelected}
+                        disabled={selectedIds.size === 0 || bulkBusy}
+                      >
+                        {bulkBusy ? 'Applying...' : 'Apply'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={exportSelected}
+                        disabled={selectedIds.size === 0}
+                      >
+                        Export
+                      </Button>
+                      <button
+                        onClick={clearSelected}
+                        disabled={selectedIds.size === 0 && !bulkMsg && !bulkError}
+                        className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  {bulkMsg && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-label text-success">
+                      <span>{bulkMsg}</span>
+                      {bulkBatchId && (
+                        <button
+                          onClick={undoSelectedBatch}
+                          disabled={bulkUndoBusy}
+                          className="rounded-control border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer"
+                        >
+                          {bulkUndoBusy ? 'Undoing...' : 'Undo this batch'}
                         </button>
                       )}
-                      {canExpandRelated && (
-                        <button onClick={() => setRelatedExpanded(v => !v)}
-                          className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
-                          {relatedExpanded ? 'Show fewer' : 'Show all'}
-                        </button>
-                      )}
-                    </>
+                    </div>
+                  )}
+                  {bulkError && (
+                    <div className="mt-1 text-label text-accent">{bulkError}</div>
                   )}
                 </div>
-              </div>
-            )}
-
-            {pivot && (
-              <div ref={pivotRef} className="bg-surface p-4 border-b border-line">
-                <div className="mb-2 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-label tracking-[0.08em] text-subtle">INDICATOR PIVOT</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-label">
-                      <span className="text-warning">[{pivot.type}]</span>
-                      <code className="break-all text-info"
-                        style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
-                    </div>
-                  </div>
-                  <button onClick={() => {
-                      setPivot(null)
-                      setPivotData(null)
-                      setPivotError(null)
-                      setPivotExpanded(false)
-                    }}
-                    className="shrink-0 rounded border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
-                    Close
-                  </button>
-                </div>
-                {!indicatorReady && (
-                  <div className="mb-2 rounded border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-label text-warning/90">
-                    The indicator index is still building. Results may be incomplete.
-                  </div>
                 )}
-                {pivotLoading && !pivotData ? (
-                  <div className="text-label text-subtle">Searching...</div>
-                ) : pivotError || !pivotData ? (
-                  <div className="text-label text-accent">
-                    {pivotError || 'Failed to load indicator matches'}
-                  </div>
-                ) : (
-                  <>
-                    <div className="mb-2 text-label text-muted">
-                      {(pivotData?.total ?? 0).toLocaleString()} paste{(pivotData?.total ?? 0) === 1 ? '' : 's'} contain this value
-                    </div>
-                    {(pivotData?.total ?? 0) === 0 ? (
-                      <div className="text-label text-subtle">
-                        No matches yet{indicatorReady ? '.' : ' in the built portion of the index.'}
+
+                {investigationTab === 'value' ? (
+                  <div className="mt-2">
+                    {pivot && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-label">
+                        <span className="text-warning">[{pivot.type}]</span>
+                        <code className="break-all text-info"
+                          style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
+                      </div>
+                    )}
+                    {!indicatorReady && (
+                      <div className="mt-2 rounded border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-label text-warning/90">
+                        The indicator index is still building. Results may be incomplete.
+                      </div>
+                    )}
+                    {pivotLoading && !pivotData ? (
+                      <div className="mt-2 text-label text-subtle">Searching...</div>
+                    ) : pivotError || !pivotData ? (
+                      <div className="mt-2 text-label text-accent">
+                        {pivotError || 'Failed to load indicator matches'}
                       </div>
                     ) : (
-                      <div className="space-y-1">
-                        {pivotVisible.map(r => (
-                          <div key={r.id} className="flex items-start gap-2">
-                            <input
-                              type="checkbox"
-                              checked={selectedIds.has(r.id)}
-                              onChange={() => toggleSelected(r.id)}
-                              aria-label={`Select ${r.filename}`}
-                              className="mt-2 h-3.5 w-3.5 shrink-0 cursor-pointer"
-                              style={{ accentColor: 'var(--color-accent)' }}
-                            />
-                            <button onClick={() => openRelatedPaste(r.id)}
-                              className="min-w-0 flex-1 text-left rounded-control border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong cursor-pointer">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span className="text-label text-ink">{r.source}</span>
-                                  <span className="truncate text-label text-subtle"
-                                    style={{ fontFamily: 'var(--font-mono)' }}>{r.filename}</span>
-                                </div>
-                                <span className="shrink-0 text-label text-subtle">
-                                  {r.first_seen ? r.first_seen.slice(0, 10) : ''}
-                                </span>
-                              </div>
-                            </button>
+                      <>
+                        <div className="mt-1 text-label text-muted">
+                          {(pivotData?.total ?? 0).toLocaleString()} paste{(pivotData?.total ?? 0) === 1 ? '' : 's'} contain this value
+                        </div>
+                        {(pivotData?.total ?? 0) === 0 ? (
+                          <div className="mt-1 text-label text-subtle">
+                            No matches yet{indicatorReady ? '.' : ' in the built portion of the index.'}
                           </div>
-                        ))}
-                      </div>
+                        ) : (
+                          <div className="mt-1 space-y-1">
+                            {pivotVisible.map(r => renderInvestigationRow(r, true))}
+                          </div>
+                        )}
+                        {pivotExpanded && pivotData && pivotData.page < pivotData.total_pages && (
+                          <button onClick={handlePivotMore} disabled={pivotLoading}
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
+                            {pivotLoading ? 'Loading...' : 'Load more'}
+                          </button>
+                        )}
+                        {canExpandPivot && (
+                          <button onClick={() => setPivotExpanded(v => !v)}
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
+                            {pivotExpanded ? 'Show fewer' : 'Show all'}
+                          </button>
+                        )}
+                      </>
                     )}
-                    {pivotExpanded && pivotData && pivotData.page < pivotData.total_pages && (
-                      <button onClick={handlePivotMore} disabled={pivotLoading}
-                        className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
-                        {pivotLoading ? 'Loading...' : 'Load more'}
-                      </button>
+                  </div>
+                ) : (
+                  <div className="mt-2">
+                    {relatedLoading ? (
+                      <div className="text-label text-subtle">Loading related copies...</div>
+                    ) : relatedError ? (
+                      <div className="text-label text-accent">{relatedError}</div>
+                    ) : !related ? (
+                      <div className="text-label text-subtle">Related copies could not be loaded.</div>
+                    ) : (
+                      <>
+                        <div className="space-y-1">
+                          {relatedVisible.map(r => renderInvestigationRow(r, false))}
+                        </div>
+                        {relatedExpanded && related.page < related.total_pages && (
+                          <button onClick={handleRelatedMore} disabled={relatedMoreLoading}
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
+                            {relatedMoreLoading ? 'Loading...' : 'Load more'}
+                          </button>
+                        )}
+                        {canExpandRelated && (
+                          <button onClick={() => setRelatedExpanded(v => !v)}
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
+                            {relatedExpanded ? 'Show fewer' : 'Show all'}
+                          </button>
+                        )}
+                      </>
                     )}
-                    {canExpandPivot && (
-                      <button onClick={() => setPivotExpanded(v => !v)}
-                        className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
-                        {pivotExpanded ? 'Show fewer' : 'Show all'}
-                      </button>
-                    )}
-                  </>
+                  </div>
                 )}
               </div>
             )}
-
             </div>
 
 

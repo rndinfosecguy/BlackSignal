@@ -36,7 +36,10 @@ The Pastes toolbar has a **Bulk triage** action. It applies one decision to ever
 
 ## Bulk triage selected results
 
-The paste detail lets you select individual related copies or indicator-pivot results with checkboxes. An indicator pivot is the list of other pastes that contain the same exact detected value; see the [glossary](../glossary.md).
+The paste detail lets you select individual indicator-pivot results with
+checkboxes. An indicator pivot is the list of other pastes that contain the same
+exact detected value; see the [glossary](../glossary.md). Identical copies are
+not selectable because they are mandatory duplicates.
 
 - Select up to 200 rows.
 - Choose Reviewed, False positive, Needs action or Reset to new.

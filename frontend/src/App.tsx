@@ -1040,7 +1040,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           {currentTab === 'pastes' && (
             <>
             <div className="mb-6 space-y-4">
-              <SearchBar value={query} onSearch={handleSearch} loading={loading} />
+              <SearchBar value={query} onSearch={handleSearch} />
               {pivotTray.length > 0 && (
                 <PivotTray
                   chips={pivotTray}

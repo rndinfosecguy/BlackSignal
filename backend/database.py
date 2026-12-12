@@ -1209,12 +1209,23 @@ def search_pastes(query=None, source=None, content_type=None,
         and total * 10 >= paste_count
         and _has_index(conn, "idx_meta_first_seen")
     )
-    indicator_query_walk = (
-        indicator_query_order
-        and total > 0
-        and paste_count > 0
-        and total * 1000 >= paste_count
-    )
+    indicator_query_walk = False
+    indicator_query_direct = False
+    if indicator_query_order:
+        indicator_type, indicator_value = indicators[0]
+        indicator_match_count = conn.execute(
+            "SELECT COUNT(*) FROM paste_indicators "
+            "WHERE type = ? AND value_hash = ?",
+            (indicator_type, indicator_hash(indicator_value)),
+        ).fetchone()[0]
+        walk_candidates = (
+            (offset + per_page) * paste_count / total if total else 0
+        )
+        indicator_query_walk = (
+            total > 0 and paste_count > 0
+            and walk_candidates < indicator_match_count
+        )
+        indicator_query_direct = not indicator_query_walk
 
     select_columns = """
         SELECT p.id, p.filename, p.source, p.content_type, p.size,
@@ -1473,6 +1484,21 @@ def search_pastes(query=None, source=None, content_type=None,
                           AND i.type = ?
                           AND i.value_hash = ?
                     )
+                    ORDER BY m.first_seen DESC
+                    LIMIT ? OFFSET ?
+                """
+            elif indicator_query_direct:
+                id_sql = """
+                    SELECT m.paste_id AS id
+                    FROM paste_indicators i INDEXED BY idx_indicator_value
+                    JOIN paste_meta m ON m.paste_id = i.paste_id
+                    WHERE EXISTS (
+                        SELECT 1 FROM pastes_fts f
+                        WHERE f.rowid = m.fts_rowid
+                          AND f.pastes_fts MATCH ?
+                    )
+                      AND i.type = ?
+                      AND i.value_hash = ?
                     ORDER BY m.first_seen DESC
                     LIMIT ? OFFSET ?
                 """

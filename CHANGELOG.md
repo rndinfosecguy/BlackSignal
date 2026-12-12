@@ -22,6 +22,26 @@ Dates are based on commit timestamps (UTC+1).
 - Saved rows show the number of selected filter values, with the full filter set
   in the hover title, and an **Apply** action that restores the filters in the
   Pastes view for inspection, triage or export.
+- Removed the loading spinner from the search bar. Progress remains visible in
+  the results toolbar while a search is running.
+- Related copies and indicator pivots now share one **Related** section with
+  **Identical copies** and **Same value** tabs. This removes a second stacked
+  result list and the automatic scroll jump when a pivot opens.
+- Selected-result actions now sit inside the Related section. The action bar
+  stays visible with disabled controls until rows are selected, so selecting a
+  row does not push the rest of the detail down.
+- Removed the separate **Clear** control from the Same value tab. Switch to
+  Identical copies to leave the pivot view; the selection action bar keeps its
+  own Clear for checkbox selection.
+- Pin icons now toggle. A pinned source, content type, secret type or exact
+  value shows a filled colored icon; clicking it again removes it from the
+  investigation tray.
+- Identical copies no longer have selection checkboxes. Selection remains for
+  Same value pivot results, where the matches are not mandatory duplicates. The
+  action bar appears on the Same value tab, or when a pivot selection is still
+  active.
+- The README logo now uses a light-mode variant on light GitHub themes and the
+  original logo on dark themes.
 
 ### Fixed
 - Saved-search writes return 503 with a retry hint when SQLite is busy instead of
@@ -30,9 +50,10 @@ Dates are based on commit timestamps (UTC+1).
 ### Performance
 - Exact indicator filters use the indicator value index directly for medium
   values and the metadata first-seen walk for common values.
-- Search text combined with one exact indicator uses the metadata first-seen walk
-  and checks FTS membership by rowid, avoiding a full FTS match list on cold
-  storage.
+- Search text combined with one exact indicator chooses between the indicator
+  value index and the metadata first-seen walk based on match counts. It avoids
+  materialising a full FTS match list and avoids scanning a much larger
+  indicator set than necessary.
 
 ### API
 - Additive `GET`, `POST`, `PATCH` and `DELETE` endpoints under
@@ -60,8 +81,8 @@ Dates are based on commit timestamps (UTC+1).
 - Reduced right-column clutter in the paste detail. Source and content-type pin
   actions moved to the header, secret-type pins sit on the detection rows, and
   the empty pivot block was removed. The investigation tray only appears when
-  it has entries. A pushpin icon and **Pin** label replace the ambiguous plus
-  symbol on source and content-type actions.
+  it has entries. A pushpin icon replaces the ambiguous plus symbol on source and
+  content-type actions.
 
 ### API
 - Additive `indicator_type` and `indicator_value` query params on search,

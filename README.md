@@ -1,6 +1,9 @@
 # BlackSignal
 
-![image](assets/bs_logo.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bs_logo.png">
+  <img src="assets/bs_logo_readme_light.png" alt="BlackSignal" width="520">
+</picture>
 
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)

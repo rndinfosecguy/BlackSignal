@@ -12,9 +12,25 @@ BlackSignal keeps several investigation tools in the paste detail and the Pastes
 
 See the full [glossary](../glossary.md).
 
+## Related section
+
+The paste detail shows one **Related** section with tabs:
+
+- **Identical copies** for the same content group.
+- **Same value** for an active exact-value pivot.
+
+The Same value tab appears after selecting the magnifier next to a detected
+value. Switching tabs keeps the pivot available. Switch to Identical copies to
+leave the pivot view; the pivot tab remains until the detail closes.
+
+Checkboxes are only in the Same value tab. Identical copies are navigation-only
+because they are mandatory duplicates. The selection action bar appears on the
+Same value tab, or when an existing pivot selection is still active.
+
 ## Related copies
 
-When a paste has identical content elsewhere in the index, the detail view shows a collapsible **Related copies** section. It lists:
+When a paste has identical content elsewhere in the index, the **Identical
+copies** tab lists:
 
 - source
 - filename
@@ -24,7 +40,9 @@ Select a copy to open it in the same detail view.
 
 ## Indicator pivots
 
-The detected secrets list has a magnifier button next to each value. The pivot shows every paste that contains the same exact value and detection type.
+The detected secrets list has a magnifier button next to each value. The pivot
+opens the **Same value** tab and shows every paste that contains the same exact
+value and detection type.
 
 Examples:
 
@@ -43,9 +61,12 @@ The tray collects values from the current paste so they can be applied together.
 
 **Pin** actions:
 
-- next to the source and content type in the detail header.
-- next to a secret type in the detection list.
-- next to an exact detected value in the detection list.
+- pushpin next to the source and content type in the detail header.
+- pushpin next to a secret type in the detection list.
+- pushpin next to an exact detected value in the detection list.
+
+A pin toggles. When the value is already in the tray, the icon is filled and
+colored; click it again to remove that value.
 
 The tray:
 
@@ -66,11 +87,15 @@ Exact indicator values are search filters, not just links. Remove an indicator p
 
 ## Selected-result actions
 
-Related copies and pivot results have checkboxes.
+Same value pivot results have checkboxes. Identical copies do not, because they
+are mandatory duplicates.
 
-Select up to 200 results, then choose a triage status and click **Apply**. The selection is triaged in one audit batch. Use **Undo this batch** in the detail after applying, or undo the batch from Triage Activity.
+Select up to 200 pivot results, then choose a triage status and click **Apply**.
+The selection is triaged in one audit batch. Use **Undo this batch** in the
+detail after applying, or undo the batch from Triage Activity.
 
-**Export** downloads a JSON file containing only the selected pastes. This is separate from the toolbar export, which exports the current filtered set.
+**Export** downloads a JSON file containing only the selected pastes. This is
+separate from the toolbar export, which exports the current filtered set.
 
 Selected actions are useful when only some matches are relevant and no filter can isolate the hand-picked subset.
 

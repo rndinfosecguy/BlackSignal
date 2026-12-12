@@ -1,15 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import IconButton from '../ui/IconButton'
-import Spinner from '../ui/Spinner'
 
 interface Props {
   /** Active search term from the parent (persists across tab switches). */
   value: string
   onSearch: (q: string) => void
-  loading: boolean
 }
 
-export default function SearchBar({ value, onSearch, loading }: Props) {
+export default function SearchBar({ value, onSearch }: Props) {
   const [text, setText] = useState(value)
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -82,7 +80,6 @@ export default function SearchBar({ value, onSearch, loading }: Props) {
           aria-label="Search pastes"
           className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-ink text-body-lg placeholder:text-subtle"
         />
-        {loading && <Spinner size={14} className="ml-2" />}
         {text ? (
           <IconButton label="Clear search" onClick={handleClear} className="ml-2">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
