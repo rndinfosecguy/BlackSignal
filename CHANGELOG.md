@@ -33,6 +33,8 @@ Dates are based on commit timestamps (UTC+1).
 - Removed the separate **Clear** control from the Same value tab. Switch to
   Identical copies to leave the pivot view; the selection action bar keeps its
   own Clear for checkbox selection.
+- The Same value pivot count now sits below the pivot value and above the
+  triage/export bar. The singular text is now `1 paste contains this value`.
 - Pin icons now toggle. A pinned source, content type, secret type or exact
   value shows a filled colored icon; clicking it again removes it from the
   investigation tray.

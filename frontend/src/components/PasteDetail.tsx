@@ -1338,6 +1338,32 @@ export default function PasteDetail({
                   </div>
                 </div>
 
+                {investigationTab === 'value' && pivot && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-label">
+                    <span className="text-warning">[{pivot.type}]</span>
+                    <code className="break-all text-info"
+                      style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
+                  </div>
+                )}
+                {investigationTab === 'value' && !indicatorReady && (
+                  <div className="mt-2 rounded border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-label text-warning/90">
+                    The indicator index is still building. Results may be incomplete.
+                  </div>
+                )}
+                {investigationTab === 'value' && (
+                  pivotLoading && !pivotData ? (
+                    <div className="mt-2 text-label text-subtle">Searching...</div>
+                  ) : pivotError ? (
+                    <div className="mt-2 text-label text-accent">{pivotError}</div>
+                  ) : pivotData ? (
+                    <div className="mt-2 text-label text-muted">
+                      {(pivotData.total ?? 0).toLocaleString()}{' '}
+                      {(pivotData.total ?? 0) === 1 ? 'paste contains' : 'pastes contain'}{' '}
+                      this value
+                    </div>
+                  ) : null
+                )}
+
                 {(investigationTab === 'value' || selectedIds.size > 0 || !!bulkMsg || !!bulkError) && (
                 <div className="mt-2 rounded-control border border-line bg-bg px-2 py-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1405,35 +1431,14 @@ export default function PasteDetail({
 
                 {investigationTab === 'value' ? (
                   <div className="mt-2">
-                    {pivot && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-label">
-                        <span className="text-warning">[{pivot.type}]</span>
-                        <code className="break-all text-info"
-                          style={{ fontFamily: 'var(--font-mono)' }}>{pivot.value}</code>
-                      </div>
-                    )}
-                    {!indicatorReady && (
-                      <div className="mt-2 rounded border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-label text-warning/90">
-                        The indicator index is still building. Results may be incomplete.
-                      </div>
-                    )}
-                    {pivotLoading && !pivotData ? (
-                      <div className="mt-2 text-label text-subtle">Searching...</div>
-                    ) : pivotError || !pivotData ? (
-                      <div className="mt-2 text-label text-accent">
-                        {pivotError || 'Failed to load indicator matches'}
-                      </div>
-                    ) : (
+                    {!pivotData ? null : (
                       <>
-                        <div className="mt-1 text-label text-muted">
-                          {(pivotData?.total ?? 0).toLocaleString()} paste{(pivotData?.total ?? 0) === 1 ? '' : 's'} contain this value
-                        </div>
-                        {(pivotData?.total ?? 0) === 0 ? (
-                          <div className="mt-1 text-label text-subtle">
+                        {(pivotData.total ?? 0) === 0 ? (
+                          <div className="text-label text-subtle">
                             No matches yet{indicatorReady ? '.' : ' in the built portion of the index.'}
                           </div>
                         ) : (
-                          <div className="mt-1 space-y-1">
+                          <div className="space-y-1">
                             {pivotVisible.map(r => renderInvestigationRow(r, true))}
                           </div>
                         )}
