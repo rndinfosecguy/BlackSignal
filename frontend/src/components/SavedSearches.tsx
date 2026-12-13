@@ -8,6 +8,7 @@ import {
   fetchSavedSearches,
 } from '../lib/savedSearches'
 import type { SavedSearch } from '../lib/savedSearches'
+import { indicatorLimitError } from '../lib/pivots'
 import Button from '../ui/Button'
 import Spinner from '../ui/Spinner'
 
@@ -84,7 +85,9 @@ export default function SavedSearches({
   const [saving, setSaving] = useState(false)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [applyError, setApplyError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
 
   useFocusTrap(panelRef, open)
 
@@ -128,6 +131,13 @@ export default function SavedSearches({
     return () => clearInterval(timer)
   }, [open, items, load])
 
+  useEffect(() => {
+    if (!open) {
+      setConfirmDelete(null)
+      setApplyError(null)
+    }
+  }, [open])
+
   if (!open) return null
 
   const save = async () => {
@@ -169,12 +179,23 @@ export default function SavedSearches({
     setError(null)
     try {
       await deleteSavedSearch(id)
+      setConfirmDelete(null)
       await load()
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to delete saved search')
     } finally {
       setDeleting(null)
     }
+  }
+
+  const applySavedSearch = (filters: FilterState) => {
+    const message = indicatorLimitError(filters.indicators)
+    if (message) {
+      setApplyError(message)
+      return
+    }
+    onApply(filters)
+    onClose()
   }
 
   return (
@@ -213,6 +234,12 @@ export default function SavedSearches({
           </div>
           {error && <div role="alert" className="mt-2 text-label text-accent">{error}</div>}
         </div>
+
+        {applyError && (
+          <div role="alert" className="border-b border-line px-4 py-2 text-label text-accent">
+            {applyError}
+          </div>
+        )}
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {loading && items.length === 0 ? (
@@ -257,21 +284,39 @@ export default function SavedSearches({
                       )}
                     </div>
                     {item.last_error && (
-                      <div className="mt-1 break-words text-label text-accent" title={item.last_error}>
-                        {item.last_error}
-                      </div>
+                      <>
+                        <div className="mt-1 break-words text-label text-accent" title={item.last_error}>
+                          {item.last_error}
+                        </div>
+                        <div className="mt-0.5 text-label text-subtle">
+                          Delete this entry and save it again with corrected filters to retry.
+                        </div>
+                      </>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <Button size="sm" variant="secondary"
                       title="Open these filters in the Pastes view"
-                      onClick={() => { onApply(item.filters); onClose() }}>
+                      onClick={() => applySavedSearch(item.filters)}>
                       Apply
                     </Button>
-                    <button onClick={() => void remove(item.id)} disabled={deleting === item.id}
-                      className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-accent disabled:opacity-30 cursor-pointer">
-                      {deleting === item.id ? '...' : 'Delete'}
-                    </button>
+                    {confirmDelete === item.id ? (
+                      <>
+                        <button onClick={() => void remove(item.id)} disabled={deleting === item.id}
+                          className="rounded-control px-1.5 py-1 text-label text-accent transition-colors hover:underline disabled:opacity-30 cursor-pointer">
+                          {deleting === item.id ? '...' : 'Confirm'}
+                        </button>
+                        <button onClick={() => setConfirmDelete(null)}
+                          className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-ink cursor-pointer">
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button onClick={() => setConfirmDelete(item.id)}
+                        className="rounded-control px-1.5 py-1 text-label text-subtle transition-colors hover:text-accent cursor-pointer">
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </div>
                 )

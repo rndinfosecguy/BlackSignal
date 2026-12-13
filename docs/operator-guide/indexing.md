@@ -82,7 +82,9 @@ The indexer maintains:
 
 Startup backfills missing metadata in small background batches. The indicator backfill processes only pastes marked `has_secrets=1`, resumes after a restart and skips detection payloads over 2 MB. The FTS rowid backfill maps existing FTS rows into `paste_meta` once.
 
-One-time order and covering indexes are built in the background after the initial index and again after a purge. This phase can scan the paste table, so it may take time on a very large database. Until the indexes exist, search uses the fallback plan.
+One-time order and covering indexes are created on the empty database before the initial index pass after a fast purge, and built in the background when a populated database is missing them. The background build can scan the paste table, so it may take time on a very large database. Until the indexes exist, search uses the fallback plan.
+
+A detector update that changes detected values without changing the set of secret types does not refresh existing `paste_indicators` rows on a full reindex. The pivot index is replaced only when the content hash or the type set changes. If pivots look stale after a detector update, purge and rebuild, or wait until the affected paste content changes.
 
 Saved searches are evaluated in the background. One existing saved search is evaluated after each indexing run, and new or edited entries are picked up as pending. Counts are cached and never calculated in the request path.
 

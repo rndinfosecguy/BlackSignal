@@ -100,6 +100,14 @@ The filter covering indexes and the reindex mtime index are built once in the ba
 - The first broad search after a cold start can still be slower while FTS pages are read from disk.
 - Avoid shared folders and network mounts for `data/` and `raw_pastes/`.
 
+## Pivot results look stale after a detector update
+
+- Indicator rows are refreshed when paste content or secret types change.
+- A detector update that changes only the detected values within the same type
+  does not refresh existing indicator rows on a full reindex.
+- Purge and rebuild the database if the stale values matter.
+- Otherwise wait for the affected paste content to change.
+
 ## Scheduled reindex starts slowly
 
 The first incremental run after an upgrade may spend time loading stored file mtimes until `idx_pastes_modified_id` exists. The scheduler logs:

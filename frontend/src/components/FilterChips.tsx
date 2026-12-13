@@ -59,10 +59,10 @@ const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle 
 const Pill = ({ label, dotColor, onRemove, onClick }: {
   label: string; dotColor: string; onRemove: () => void; onClick: () => void
 }) => (
-  <div className="flex items-center gap-1 text-xs px-2 py-1 rounded-control border border-line bg-raised">
+  <div className="flex max-w-[280px] min-w-0 items-center gap-1 text-xs px-2 py-1 rounded-control border border-line bg-raised">
     {dotColor && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />}
-    <span onClick={onClick} className="text-muted cursor-pointer hover:text-accent">{label}</span>
-    <button onClick={e => { e.stopPropagation(); onRemove() }} className="text-subtle hover:text-accent ml-1 leading-none">&times;</button>
+    <span onClick={onClick} title={label} className="min-w-0 truncate text-muted cursor-pointer hover:text-accent">{label}</span>
+    <button onClick={e => { e.stopPropagation(); onRemove() }} className="shrink-0 text-subtle hover:text-accent ml-1 leading-none">&times;</button>
   </div>
 )
 

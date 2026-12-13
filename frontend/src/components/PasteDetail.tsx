@@ -156,11 +156,13 @@ export default function PasteDetail({
   const [pivotData, setPivotData] = useState<RelatedResult | null>(null)
   const [pivotLoading, setPivotLoading] = useState(false)
   const [pivotError, setPivotError] = useState<string | null>(null)
+  const [pivotMoreError, setPivotMoreError] = useState<string | null>(null)
   const [pivotExpanded, setPivotExpanded] = useState(false)
   const pivotReqId = useRef(0)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkStatus, setBulkStatus] = useState('reviewed')
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
   const [bulkMsg, setBulkMsg] = useState<string | null>(null)
   const [bulkError, setBulkError] = useState<string | null>(null)
   const [bulkBatchId, setBulkBatchId] = useState<string | null>(null)
@@ -242,6 +244,7 @@ export default function PasteDetail({
     setPivot(null)
     setPivotData(null)
     setPivotError(null)
+    setPivotMoreError(null)
     setPivotExpanded(false)
     setSelectedIds(new Set())
     setBulkMsg(null)
@@ -410,6 +413,7 @@ export default function PasteDetail({
     setRelatedTab('value')
     setPivotData(null)
     setPivotError(null)
+    setPivotMoreError(null)
     setPivotExpanded(false)
     setSelectedIds(new Set())
     setBulkMsg(null)
@@ -437,12 +441,13 @@ export default function PasteDetail({
     if (!pivot || !pivotData || pivotData.page >= pivotData.total_pages) return
     const reqId = ++pivotReqId.current
     const nextPage = pivotData.page + 1
+    setPivotMoreError(null)
     setPivotLoading(true)
     fetchIndicatorPastes(pivot.type, pivot.value, nextPage)
       .then(d => {
         if (pivotReqId.current !== reqId) return
         if (!d) {
-          setPivotError('Failed to load more matches')
+          setPivotMoreError('Failed to load more matches')
           return
         }
         setPivotData(prev => prev ? {
@@ -452,7 +457,7 @@ export default function PasteDetail({
       })
       .catch(e => {
         if (pivotReqId.current === reqId) {
-          setPivotError(e instanceof Error ? e.message : 'Failed to load more matches')
+          setPivotMoreError(e instanceof Error ? e.message : 'Failed to load more matches')
         }
       })
       .finally(() => {
@@ -534,17 +539,39 @@ export default function PasteDetail({
     }
   }
 
-  const exportSelected = () => {
+  const exportSelected = async () => {
     const ids = Array.from(selectedIds)
-    if (!ids.length) return
-    const params = ids.map(pasteId => `ids=${encodeURIComponent(pasteId)}`).join('&')
-    const a = document.createElement('a')
-    a.href = `/api/pastes/export?format=json&${params}`
-    a.download = 'blacksignal-selection.json'
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    setBulkMsg(`Exporting ${ids.length} selected paste${ids.length === 1 ? '' : 's'}.`)
+    if (!ids.length || exportBusy) return
+    setExportBusy(true)
+    setBulkMsg(null)
+    setBulkError(null)
+    try {
+      const params = ids.map(pasteId => `ids=${encodeURIComponent(pasteId)}`).join('&')
+      const res = await fetch(`/api/pastes/export?format=json&${params}`)
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        const detail = body && typeof body === 'object'
+          ? (body as { detail?: unknown }).detail
+          : undefined
+        throw new Error(
+          typeof detail === 'string' && detail ? detail : `HTTP ${res.status}`,
+        )
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'blacksignal-selection.json'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      setBulkMsg(`Exported ${ids.length} selected paste${ids.length === 1 ? '' : 's'}.`)
+    } catch (e: unknown) {
+      setBulkError(e instanceof Error ? e.message : 'Failed to export selected pastes')
+    } finally {
+      setExportBusy(false)
+    }
   }
 
   const openRelatedPaste = (pasteId: string) => {
@@ -1417,9 +1444,9 @@ export default function PasteDetail({
                         size="sm"
                         variant="secondary"
                         onClick={exportSelected}
-                        disabled={selectedIds.size === 0}
+                        disabled={selectedIds.size === 0 || exportBusy}
                       >
-                        Export
+                        {exportBusy ? 'Exporting...' : 'Export'}
                       </Button>
                       <button
                         onClick={clearSelected}
@@ -1462,6 +1489,9 @@ export default function PasteDetail({
                           <div className="space-y-1">
                             {pivotVisible.map(r => renderInvestigationRow(r, true))}
                           </div>
+                        )}
+                        {pivotMoreError && (
+                          <div className="mt-2 text-label text-accent">{pivotMoreError}</div>
                         )}
                         {pivotExpanded && pivotData && pivotData.page < pivotData.total_pages && (
                           <button onClick={handlePivotMore} disabled={pivotLoading}

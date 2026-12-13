@@ -30,6 +30,23 @@ Dates are based on commit timestamps (UTC+1).
   initial index pass, so a large instance does not return to a second long
   index build. The loading screen reports index-by-index progress during that
   phase instead of showing a 0/0 "Scanning files..." state.
+- Search and triage errors now show the server message instead of only
+  `HTTP 400` or `HTTP 409`.
+- Saved-search creation validates the query and rejects malformed expressions
+  with `400`. Failed saved searches show a hint to delete the entry and save it
+  again with corrected filters.
+- Selected export checks the response before downloading, so a failed request
+  shows an error instead of saving an error page as JSON.
+- A failed pivot load-more keeps the loaded rows visible and shows an inline
+  error.
+- Saved-search deletion now requires an inline confirmation.
+- Escape now closes the bulk triage dialog.
+- Long indicator values are truncated in filter pills with the full value in
+  the hover title.
+- Saved-search evaluation now honors `hasSecrets: false`.
+- Selected export rejects more than 500 ids with `400` instead of truncating.
+- Applying a saved search with more than 20 indicators is blocked in the UI
+  before the request is sent.
 
 ### Performance
 - Query-only metadata pages walk the covering `idx_meta_first_seen_fts` index

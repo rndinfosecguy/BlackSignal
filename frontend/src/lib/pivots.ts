@@ -1,5 +1,16 @@
 export const MAX_INDICATOR_CHIPS = 20
 
+export function indicatorLimitError(
+  indicators?: { type: string; value: string }[],
+): string | null {
+  const count = indicators?.length || 0
+  if (count <= MAX_INDICATOR_CHIPS) return null
+  return (
+    `This saved search has ${count} indicators. ` +
+    `At most ${MAX_INDICATOR_CHIPS} can be applied.`
+  )
+}
+
 export type PivotChip =
   | { kind: 'source'; value: string }
   | { kind: 'content_type'; value: string }

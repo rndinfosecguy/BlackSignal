@@ -99,6 +99,19 @@ async function fetchJson<T>(path: string, timeoutMs = 20000): Promise<T | null> 
   }
 }
 
+async function readJsonResponse<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    const detail = data && typeof data === 'object'
+      ? (data as { detail?: unknown }).detail
+      : undefined
+    throw new Error(
+      typeof detail === 'string' && detail ? detail : `HTTP ${res.status}`,
+    )
+  }
+  return await res.json() as T
+}
+
 export function usePastes() {
   const [pastes, setPastes] = useState<PasteResult[]>([])
   const [total, setTotal] = useState(0)
@@ -137,8 +150,7 @@ export function usePastes() {
     const url = `${API_BASE}/pastes?${qs}${qs ? '&' : ''}page=${state.page || 1}&per_page=50`
     try {
       const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data: SearchResult = await res.json()
+      const data = await readJsonResponse<SearchResult>(res)
       if (pastesReqId.current !== reqId) return
       setPastes(data.results)
       setTotal(data.total)
@@ -174,8 +186,7 @@ export function usePastes() {
     const url = `${API_BASE}/pastes?${qs}`
     try {
       const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data: GroupedResult = await res.json()
+      const data = await readJsonResponse<GroupedResult>(res)
       if (pastesReqId.current !== reqId) return
       setGroupedData(data)
       setTotal(data.total)
@@ -460,9 +471,8 @@ export async function fetchTriageHistory(id: string, limit = 100): Promise<Triag
   const res = await fetch(
     `${API_BASE}/pastes/${encodeURIComponent(id)}/triage/history?limit=${limit}`,
   )
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const data = await res.json()
-  return (data.events || []) as TriageEvent[]
+  const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
+  return data.events || []
 }
 
 export async function fetchTriageActivity(
@@ -478,9 +488,8 @@ export async function fetchTriageActivity(
   })
   if (source) qp.set('source', source)
   const res = await fetch(`${API_BASE}/triage/activity?${qp.toString()}`)
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const data = await res.json()
-  return (data.events || []) as TriageEvent[]
+  const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
+  return data.events || []
 }
 
 export async function undoTriageEvent(eventId: number): Promise<{

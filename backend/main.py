@@ -86,6 +86,18 @@ def _parse_bool(v: str | None) -> bool | None:
 
 
 MAX_INDICATOR_FILTERS = 20
+MAX_SELECTED_EXPORT = 500
+
+
+def _selected_export_ids(ids):
+    """Deduplicate selected export ids and reject an over-limit request."""
+    selected = [str(i) for i in dict.fromkeys(ids or [])]
+    if len(selected) > MAX_SELECTED_EXPORT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Select at most {MAX_SELECTED_EXPORT} paste ids to export",
+        )
+    return selected or None
 
 
 def _indicator_filters(types, values):
@@ -135,6 +147,17 @@ def normalize_fts_query(q: str) -> str | None:
     if not any(c in query for c in ('*', '"', '(', ')')):
         query = f'"{query}"'
     return query
+
+
+def _validate_saved_search_filters(filters: dict) -> None:
+    """Reject a saved search whose query cannot be evaluated later."""
+    query = normalize_fts_query(str(filters.get("q") or ""))
+    if not query:
+        return
+    try:
+        validate_fts(query)
+    except QueryError:
+        raise HTTPException(status_code=400, detail="Invalid saved search query")
 
 
 _CSV_INJECTION_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
@@ -808,6 +831,7 @@ def api_saved_search_create(request: Request, body: dict = Body(...)):
         raise HTTPException(status_code=400, detail="Name is too long")
     if not isinstance(filters, dict):
         raise HTTPException(status_code=400, detail="filters must be an object")
+    _validate_saved_search_filters(filters)
     user = getattr(request.state, "user", None) or "system"
     return _saved_search_write(
         create_saved_search, name, filters, created_by=user,
@@ -828,6 +852,8 @@ def api_saved_search_update(saved_id: str, body: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Name is too long")
     if filters is not None and not isinstance(filters, dict):
         raise HTTPException(status_code=400, detail="filters must be an object")
+    if filters is not None:
+        _validate_saved_search_filters(filters)
     updated = _saved_search_write(
         update_saved_search, saved_id, name=name, filters=filters,
     )
@@ -920,7 +946,7 @@ def api_pastes_export(
     inc_content = _parse_bool(include_content)
     secret_types = secret_type if secret_type else None
     indicators = _indicator_filters(indicator_type, indicator_value)
-    selected_ids = [str(i) for i in dict.fromkeys(ids or [])][:500] or None
+    selected_ids = _selected_export_ids(ids)
 
     # Validate the FTS expression up-front so a malformed query returns 400
     # instead of aborting a partially-streamed response.

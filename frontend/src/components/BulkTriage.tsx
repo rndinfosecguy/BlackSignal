@@ -196,6 +196,15 @@ export default function BulkTriage({
   }
 
   useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePanel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, closePanel])
+
+  useEffect(() => {
     if (!toastVisible || !job?.batch_id) return
     const started = Date.now()
     setToastCountdown(TOAST_SECONDS)

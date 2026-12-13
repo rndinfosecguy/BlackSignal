@@ -2994,11 +2994,14 @@ def _evaluate_saved_search_row(row) -> str:
             for ind in (filters.get("indicators") or [])
             if isinstance(ind, dict) and ind.get("type") and ind.get("value")
         ] or None
+        has_secrets = filters.get("hasSecrets")
+        if has_secrets is not None:
+            has_secrets = bool(has_secrets)
         conditions, params = build_filter_conditions(
             query=_normalize_saved_query(filters.get("q")),
             source=filters.get("sources") or None,
             content_type=filters.get("types") or None,
-            has_secrets=True if filters.get("hasSecrets") else None,
+            has_secrets=has_secrets,
             secret_types=filters.get("secretTypes") or None,
             date_from=filters.get("dateFrom") or None,
             date_to=filters.get("dateTo") or None,

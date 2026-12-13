@@ -135,6 +135,8 @@ Saved-search behavior:
 - `last_run_at`, `last_attempt_at`, `last_match_count`, `last_new_count` and
   `last_error` are read-only result fields.
 - Changing filters through `PATCH` resets the cached counts.
+- A malformed search query is rejected with `400` when the saved search is
+  created or updated.
 - If SQLite is busy, saved-search writes return `503` with a `Retry-After`
   header instead of a generic server error.
 
@@ -142,7 +144,8 @@ Saved-search behavior:
 
 - `POST /api/triage/selected` accepts at most 200 paste ids. It returns `409`
   while indexing or when another triage run is active.
-- `/api/pastes/export?ids=...` accepts at most 500 ids.
+- `/api/pastes/export?ids=...` accepts at most 500 ids and returns `400` above
+  that limit.
 - Selected triage creates one undoable audit batch.
 - Selected export returns only the supplied paste ids and honours the normal
   export format and content options.
