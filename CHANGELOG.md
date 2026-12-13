@@ -27,6 +27,12 @@ Dates are based on commit timestamps (UTC+1).
 - Bulk triage and selected triage now reserve the triage writer, so they cannot
   start at the same time.
 
+### Performance
+- Query-only metadata pages walk the covering `idx_meta_first_seen_fts` index
+  in first-seen order for queries matching at least about 1% of the table. This
+  avoids sorting every FTS match on deep pages. Rare queries keep the
+  FTS-driven plan.
+
 ### API
 - `POST /api/triage/selected` returns `409` when another triage run is active.
 - Saved-search responses include `last_attempt_at`.

@@ -1387,6 +1387,7 @@ def search_pastes(query=None, source=None, content_type=None,
             # `pastes` just to read first_seen.
             walk_query = False
             query_meta_order = False
+            query_meta_indexed = False
             secret_type_order = False
             if query_only:
                 walk_query = (
@@ -1398,6 +1399,18 @@ def search_pastes(query=None, source=None, content_type=None,
                     and _has_index(conn, "idx_meta_first_seen_fts")
                 )
                 query_meta_order = meta_order_ready and not walk_query
+                # Walking the covering index is much faster than sorting a
+                # large match set, but it scans the index until the page is
+                # full. For very rare terms the FTS-driven sort is cheaper,
+                # so keep that path below roughly 1% of the table.
+                query_meta_indexed = (
+                    query_meta_order
+                    and total > 0
+                    and paste_count > 0
+                    and total * 100 >= paste_count
+                    and _fts_rowid_ready
+                    and _has_index(conn, "idx_meta_first_seen_fts")
+                )
             elif secret_types and not query:
                 # A frequent secret type can match thousands of pastes. Use the
                 # narrow metadata order and test the secret-type index while
@@ -1454,15 +1467,31 @@ def search_pastes(query=None, source=None, content_type=None,
                 # pastes table for ordering or existence. fts_rowid is the
                 # tiebreaker so this plan and the index walk above return
                 # identical order for equal first_seen values.
-                id_sql = """
-                    SELECT m.paste_id AS id
-                    FROM paste_meta m
-                    WHERE m.paste_id IN (
-                        SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
-                    )
-                    ORDER BY m.first_seen DESC, m.fts_rowid
-                    LIMIT ? OFFSET ?
-                """
+                if query_meta_indexed:
+                    # Walk the covering index in first_seen order instead of
+                    # sorting every FTS match. The IN list is still one FTS
+                    # scan, but the index can stop after offset + limit rows.
+                    id_sql = """
+                        SELECT m.paste_id AS id
+                        FROM paste_meta m INDEXED BY idx_meta_first_seen_fts
+                        WHERE m.paste_id IN (
+                            SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
+                        )
+                        ORDER BY m.first_seen DESC, m.fts_rowid
+                        LIMIT ? OFFSET ?
+                    """
+                else:
+                    # No usable fts_rowid mapping, so there is no walk plan to
+                    # stay consistent with. Keep the original index order.
+                    id_sql = """
+                        SELECT m.paste_id AS id
+                        FROM paste_meta m
+                        WHERE m.paste_id IN (
+                            SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
+                        )
+                        ORDER BY m.first_seen DESC
+                        LIMIT ? OFFSET ?
+                    """
             elif secret_query_order:
                 id_sql = f"""
                     SELECT m.paste_id AS id
