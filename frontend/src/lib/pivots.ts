@@ -1,3 +1,5 @@
+export const MAX_INDICATOR_CHIPS = 20
+
 export type PivotChip =
   | { kind: 'source'; value: string }
   | { kind: 'content_type'; value: string }

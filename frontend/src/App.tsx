@@ -24,7 +24,7 @@ import EmptyState from './ui/EmptyState'
 import Spinner from './ui/Spinner'
 import { useDelayedLoading } from './lib/useDelayedLoading'
 import type { PivotChip } from './lib/pivots'
-import { pivotKey } from './lib/pivots'
+import { MAX_INDICATOR_CHIPS, pivotKey } from './lib/pivots'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
@@ -372,9 +372,16 @@ function MainApp({ username, onLogout }: MainAppProps) {
   }, [applyAll])
 
   const addPivot = useCallback((chip: PivotChip) => {
-    setPivotTray(prev => (
-      prev.some(c => pivotKey(c) === pivotKey(chip)) ? prev : [...prev, chip]
-    ))
+    setPivotTray(prev => {
+      if (prev.some(c => pivotKey(c) === pivotKey(chip))) return prev
+      if (
+        chip.kind === 'indicator' &&
+        prev.filter(c => c.kind === 'indicator').length >= MAX_INDICATOR_CHIPS
+      ) {
+        return prev
+      }
+      return [...prev, chip]
+    })
   }, [])
 
   const removePivot = useCallback((key: string) => {

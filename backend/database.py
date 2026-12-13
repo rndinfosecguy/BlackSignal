@@ -401,6 +401,7 @@ def init_db():
             created_by       TEXT NOT NULL DEFAULT '',
             created_at       TEXT NOT NULL,
             last_run_at      TEXT,
+            last_attempt_at  TEXT,
             last_match_count INTEGER NOT NULL DEFAULT 0,
             last_new_count   INTEGER NOT NULL DEFAULT 0,
             last_error       TEXT
@@ -417,6 +418,20 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pastes_first_seen ON pastes(first_seen DESC);
         CREATE INDEX IF NOT EXISTS idx_pastes_has_first ON pastes(has_secrets, first_seen DESC);
     """)
+
+    # 1.33.0 created saved_searches without last_attempt_at. Keep the
+    # migration local so older databases pick it up on the next start.
+    try:
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(saved_searches)")
+        }
+        if "last_attempt_at" not in columns:
+            conn.execute(
+                "ALTER TABLE saved_searches ADD COLUMN last_attempt_at TEXT"
+            )
+            conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
     try:
         conn.execute("ALTER TABLE pastes ADD COLUMN secret_types TEXT NOT NULL DEFAULT ''")
@@ -1158,6 +1173,7 @@ def search_pastes(query=None, source=None, content_type=None,
         and not date_to
         and _fts_rowid_ready
         and meta_order_ready
+        and _has_index(conn, "idx_meta_first_seen_fts")
     )
     secret_placeholders = ",".join("?" for _ in secret_types) if secret_types else ""
 
@@ -1429,20 +1445,22 @@ def search_pastes(query=None, source=None, content_type=None,
                         WHERE f.rowid = m.fts_rowid
                           AND f.pastes_fts MATCH ?
                     )
-                    ORDER BY m.first_seen DESC
+                    ORDER BY m.first_seen DESC, m.fts_rowid
                     LIMIT ? OFFSET ?
                 """
             elif query_meta_order:
                 # paste_meta already has one row per paste (meta_order_ready
                 # checks the counts), so this never needs to touch the wide
-                # pastes table for ordering or existence.
+                # pastes table for ordering or existence. fts_rowid is the
+                # tiebreaker so this plan and the index walk above return
+                # identical order for equal first_seen values.
                 id_sql = """
                     SELECT m.paste_id AS id
                     FROM paste_meta m
                     WHERE m.paste_id IN (
                         SELECT id FROM pastes_fts WHERE pastes_fts MATCH ?
                     )
-                    ORDER BY m.first_seen DESC
+                    ORDER BY m.first_seen DESC, m.fts_rowid
                     LIMIT ? OFFSET ?
                 """
             elif secret_query_order:
@@ -1472,7 +1490,7 @@ def search_pastes(query=None, source=None, content_type=None,
             elif indicator_query_walk:
                 id_sql = """
                     SELECT m.paste_id AS id
-                    FROM paste_meta m INDEXED BY idx_meta_first_seen
+                    FROM paste_meta m INDEXED BY idx_meta_first_seen_fts
                     WHERE EXISTS (
                         SELECT 1 FROM pastes_fts f
                         WHERE f.rowid = m.fts_rowid
@@ -1484,7 +1502,7 @@ def search_pastes(query=None, source=None, content_type=None,
                           AND i.type = ?
                           AND i.value_hash = ?
                     )
-                    ORDER BY m.first_seen DESC
+                    ORDER BY m.first_seen DESC, m.fts_rowid
                     LIMIT ? OFFSET ?
                 """
             elif indicator_query_direct:
@@ -1499,7 +1517,7 @@ def search_pastes(query=None, source=None, content_type=None,
                     )
                       AND i.type = ?
                       AND i.value_hash = ?
-                    ORDER BY m.first_seen DESC
+                    ORDER BY m.first_seen DESC, m.fts_rowid
                     LIMIT ? OFFSET ?
                 """
             elif indicator_common:
@@ -2828,6 +2846,9 @@ def _saved_search_dict(row) -> dict:
         filters = json.loads(row["filters_json"]) if row["filters_json"] else {}
     except (TypeError, ValueError, json.JSONDecodeError):
         filters = {}
+    last_attempt_at = (
+        row["last_attempt_at"] if "last_attempt_at" in row.keys() else None
+    )
     return {
         "id": row["id"],
         "name": row["name"],
@@ -2835,6 +2856,7 @@ def _saved_search_dict(row) -> dict:
         "created_by": row["created_by"],
         "created_at": row["created_at"],
         "last_run_at": row["last_run_at"],
+        "last_attempt_at": last_attempt_at,
         "last_match_count": row["last_match_count"],
         "last_new_count": row["last_new_count"],
         "last_error": row["last_error"],
@@ -2886,6 +2908,7 @@ def update_saved_search(saved_id: str, name=None, filters=None) -> Optional[dict
         updates.extend([
             "filters_json = ?",
             "last_run_at = NULL",
+            "last_attempt_at = NULL",
             "last_match_count = 0",
             "last_new_count = 0",
             "last_error = NULL",
@@ -2910,13 +2933,15 @@ def delete_saved_search(saved_id: str) -> bool:
 
 def _evaluate_saved_search_row(row) -> str:
     saved_id = row["id"]
+    attempt_at = _now_iso()
     conn = get_conn()
     try:
         filters = json.loads(row["filters_json"]) if row["filters_json"] else {}
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         conn.execute(
-            "UPDATE saved_searches SET last_error = ? WHERE id = ?",
-            (str(exc) or exc.__class__.__name__, saved_id),
+            "UPDATE saved_searches SET last_attempt_at = ?, last_error = ? "
+            "WHERE id = ?",
+            (attempt_at, str(exc) or exc.__class__.__name__, saved_id),
         )
         conn.commit()
         return saved_id
@@ -2940,7 +2965,6 @@ def _evaluate_saved_search_row(row) -> str:
             indicators=indicators,
         )
         where = " AND ".join(conditions) if conditions else "1=1"
-        run_at = _now_iso()
         if row["last_run_at"]:
             row_count = conn.execute(
                 f"""
@@ -2963,9 +2987,10 @@ def _evaluate_saved_search_row(row) -> str:
             new_count = 0
 
         conn.execute(
-            "UPDATE saved_searches SET last_run_at = ?, last_match_count = ?, "
-            "last_new_count = ?, last_error = NULL WHERE id = ?",
-            (run_at, total, new_count, saved_id),
+            "UPDATE saved_searches SET last_run_at = ?, last_attempt_at = ?, "
+            "last_match_count = ?, last_new_count = ?, last_error = NULL "
+            "WHERE id = ?",
+            (attempt_at, attempt_at, total, new_count, saved_id),
         )
         conn.commit()
     except Exception as exc:
@@ -2974,8 +2999,9 @@ def _evaluate_saved_search_row(row) -> str:
         except sqlite3.Error:
             pass
         conn.execute(
-            "UPDATE saved_searches SET last_error = ? WHERE id = ?",
-            (str(exc) or exc.__class__.__name__, saved_id),
+            "UPDATE saved_searches SET last_attempt_at = ?, last_error = ? "
+            "WHERE id = ?",
+            (attempt_at, str(exc) or exc.__class__.__name__, saved_id),
         )
         conn.commit()
     return saved_id
@@ -2984,20 +3010,29 @@ def _evaluate_saved_search_row(row) -> str:
 def evaluate_next_saved_search(pending_only: bool = False) -> Optional[str]:
     """Evaluate one saved search in the background.
 
-    ``pending_only`` picks a search that has never been evaluated, which the
-    worker uses for newly created or edited entries. Otherwise the least
-    recently evaluated search is chosen.
+    ``pending_only`` picks a pending search, which the worker uses for newly
+    created or edited entries. Failed attempts are rotated with a short retry
+    window so one broken entry cannot starve the rest. Otherwise the least
+    recently attempted search is chosen.
     """
     conn = get_conn()
     if pending_only:
+        # Rotate pending attempts instead of always retrying the oldest failed
+        # entry. The cutoff keeps a broken search from being retried every
+        # worker tick while still allowing transient failures to recover.
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(minutes=5)
+        ).isoformat(timespec="seconds").replace("+00:00", "Z")
         row = conn.execute(
             "SELECT * FROM saved_searches WHERE last_run_at IS NULL "
-            "ORDER BY created_at ASC LIMIT 1"
+            "AND (last_attempt_at IS NULL OR last_attempt_at <= ?) "
+            "ORDER BY COALESCE(last_attempt_at, '') ASC, created_at ASC LIMIT 1",
+            (cutoff,),
         ).fetchone()
     else:
         row = conn.execute(
             "SELECT * FROM saved_searches "
-            "ORDER BY COALESCE(last_run_at, '') ASC, created_at ASC LIMIT 1"
+            "ORDER BY COALESCE(last_attempt_at, '') ASC, created_at ASC LIMIT 1"
         ).fetchone()
     if not row:
         return None

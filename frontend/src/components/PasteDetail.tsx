@@ -16,7 +16,7 @@ import type { TriageEvent, RelatedResult } from '../hooks/usePastes'
 import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 import type { PivotChip } from '../lib/pivots'
-import { pivotKey } from '../lib/pivots'
+import { MAX_INDICATOR_CHIPS, pivotKey } from '../lib/pivots'
 import PivotTray from './PivotTray'
 import Button from '../ui/Button'
 import IconButton from '../ui/IconButton'
@@ -243,6 +243,11 @@ export default function PasteDetail({
     setPivotData(null)
     setPivotError(null)
     setPivotExpanded(false)
+    setSelectedIds(new Set())
+    setBulkMsg(null)
+    setBulkError(null)
+    setBulkBatchId(null)
+    setBulkBatchIds([])
     if (!relatedCount) return
     setRelatedLoading(true)
     fetchRelatedPastes(id)
@@ -406,10 +411,17 @@ export default function PasteDetail({
     setPivotData(null)
     setPivotError(null)
     setPivotExpanded(false)
+    setSelectedIds(new Set())
+    setBulkMsg(null)
+    setBulkError(null)
+    setBulkBatchId(null)
+    setBulkBatchIds([])
     setPivotLoading(true)
     fetchIndicatorPastes(indicatorType, value, 1)
       .then(d => {
-        if (pivotReqId.current === reqId) setPivotData(d)
+        if (pivotReqId.current !== reqId) return
+        if (d) setPivotData(d)
+        else setPivotError('Failed to load indicator matches')
       })
       .catch(e => {
         if (pivotReqId.current === reqId) {
@@ -428,7 +440,11 @@ export default function PasteDetail({
     setPivotLoading(true)
     fetchIndicatorPastes(pivot.type, pivot.value, nextPage)
       .then(d => {
-        if (pivotReqId.current !== reqId || !d) return
+        if (pivotReqId.current !== reqId) return
+        if (!d) {
+          setPivotError('Failed to load more matches')
+          return
+        }
         setPivotData(prev => prev ? {
           ...d,
           results: [...prev.results, ...d.results],
@@ -747,6 +763,8 @@ export default function PasteDetail({
     : 'value'
   const sourcePinned = !!paste && isPinned({ kind: 'source', value: paste.source })
   const contentTypePinned = !!paste && isPinned({ kind: 'content_type', value: paste.content_type })
+  const indicatorLimitReached =
+    pivotTray.filter(c => c.kind === 'indicator').length >= MAX_INDICATOR_CHIPS
 
   const renderInvestigationRow = (
     r: RelatedResult['results'][number],
@@ -1276,12 +1294,15 @@ export default function PasteDetail({
                     <span className="break-all text-subtle"
                       style={{ fontFamily: 'var(--font-mono)' }}>{s.match}</span>
                     <span className="flex items-center gap-0.5">
-                      <button onClick={() => togglePivot(valueChip)} disabled={!pivotable}
+                      <button onClick={() => togglePivot(valueChip)}
+                        disabled={!pivotable || (!valuePinned && indicatorLimitReached)}
                         title={!pivotable
                           ? 'Value is too long to pivot'
-                          : valuePinned
-                            ? 'Remove this value from the investigation tray'
-                            : 'Pin this value to the investigation tray'}
+                          : !valuePinned && indicatorLimitReached
+                            ? `At most ${MAX_INDICATOR_CHIPS} indicator values can be pinned`
+                            : valuePinned
+                              ? 'Remove this value from the investigation tray'
+                              : 'Pin this value to the investigation tray'}
                         aria-label={valuePinned
                           ? 'Remove this value from the investigation tray'
                           : 'Pin this value to the investigation tray'}

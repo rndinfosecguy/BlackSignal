@@ -6,6 +6,33 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.33.1] - 2026-12-13
+
+### Fixed
+- Query paging now uses `fts_rowid` as a tiebreaker for equal `first_seen`
+  values, so switching between the fast index walk and the metadata order no
+  longer duplicates or skips rows.
+- Requests with more than 20 indicator filters are rejected with `400` instead
+  of silently dropping the extra filters. The investigation tray enforces the
+  same limit.
+- A saved search that fails evaluation no longer blocks other pending entries.
+  Failed attempts are rotated and retried after a short window.
+- Changing the pivot value clears the previous row selection, so selected
+  triage cannot apply to rows that are no longer visible.
+- A failed indicator pivot request now shows an error instead of an empty
+  section.
+- The startup order-index build holds the index reservation, so scheduled and
+  manual reindex runs cannot overlap it. Manual reindex requests return `409`
+  while the build is active.
+- Bulk triage and selected triage now reserve the triage writer, so they cannot
+  start at the same time.
+
+### API
+- `POST /api/triage/selected` returns `409` when another triage run is active.
+- Saved-search responses include `last_attempt_at`.
+
+---
+
 ## [1.33.0] - 2026-12-12
 
 ### Added

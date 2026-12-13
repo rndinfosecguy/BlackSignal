@@ -117,9 +117,11 @@ A saved search stores the filter definition, not a result set. The UI requires a
 - date range
 - sort and group mode
 
+At most 20 exact indicators can be pinned or applied at once.
+
 ## Performance notes
 
 - Exact indicators use the `paste_indicators` value index.
 - Filtered search uses the covering filter index once it has been built in the background.
-- Saved search evaluation is a background count and is not run while indexing.
+- Saved search evaluation is a background count and is not run while indexing. A failed evaluation records the error and is retried after a short window without blocking other saved searches.
 - The first request for a very broad query can still be slower on cold storage while the FTS and paste pages are loaded.

@@ -97,7 +97,15 @@ def _indicator_filters(types, values):
         for t, v in zip(types, values)
         if str(t).strip() and str(v)
     ]
-    return pairs[:MAX_INDICATOR_FILTERS] or None
+    if len(pairs) > MAX_INDICATOR_FILTERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"At most {MAX_INDICATOR_FILTERS} indicator filters "
+                "are allowed per request"
+            ),
+        )
+    return pairs or None
 
 
 def _saved_search_write(fn, *args, **kwargs):
@@ -225,6 +233,7 @@ def clear_stats_cache():
 
 _bulk_triage_lock = threading.Lock()
 _bulk_cancel = threading.Event()
+_triage_start_reserved = False
 _bulk_triage = {
     "running": False,
     "current": 0,
@@ -238,6 +247,24 @@ _bulk_triage = {
     "started_at": None,
     "finished_at": None,
 }
+
+
+def _reserve_triage_start():
+    """Reserve the triage writer before building or applying a batch."""
+    global _triage_start_reserved
+    with _bulk_triage_lock:
+        if _bulk_triage["running"] or _triage_start_reserved:
+            raise HTTPException(
+                status_code=409,
+                detail="A triage run is already in progress",
+            )
+        _triage_start_reserved = True
+
+
+def _release_triage_start():
+    global _triage_start_reserved
+    with _bulk_triage_lock:
+        _triage_start_reserved = False
 
 
 def _run_bulk_triage(conditions, params, status, note, reviewer, batch_id,
@@ -508,8 +535,21 @@ async def lifespan(app: FastAPI):
             # One-time order indexes for content-type/source paging. Built
             # here rather than in init_db so a large table scan never blocks
             # ASGI startup. No-op on every later startup.
+            #
+            # Hold the index reservation for the build. This keeps scheduled
+            # and manual reindex runs from starting while CREATE INDEX holds
+            # the write lock, and makes the saved-search worker treat the
+            # build as an index pass.
             _wait_for_index_idle()
-            built = ensure_order_indexes()
+            while not reserve_index_run():
+                _wait_for_index_idle()
+                time.sleep(1)
+            set_index_running(True, phase="building indexes")
+            try:
+                built = ensure_order_indexes()
+            finally:
+                set_index_running(False)
+                release_index_run()
             if built:
                 logger.info("Built filter order indexes: %s", ", ".join(built))
 
@@ -1053,53 +1093,69 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
         note = ""
     if is_index_running():
         raise HTTPException(status_code=409, detail="Bulk triage is not available while indexing")
-    with _bulk_triage_lock:
-        if _bulk_triage["running"]:
-            raise HTTPException(status_code=409, detail="A bulk triage run is already in progress")
-
+    _reserve_triage_start()
     try:
-        conditions, params = build_filter_conditions(
-            query=normalize_fts_query(filters.get("q") or ""),
-            source=filters.get("source") or None,
-            content_type=filters.get("content_type") or None,
-            has_secrets=filters.get("has_secrets"),
-            secret_types=filters.get("secret_type") or None,
-            date_from=filters.get("date_from"),
-            date_to=filters.get("date_to"),
-            triage_status=filters.get("triage_status") or None,
-            stale=bool(filters.get("stale")),
-            indicators=_indicator_filters(
-                filters.get("indicator_type") or [],
-                filters.get("indicator_value") or [],
-            ),
-        )
-    except QueryError:
-        raise HTTPException(status_code=400, detail="Invalid search query")
+        try:
+            conditions, params = build_filter_conditions(
+                query=normalize_fts_query(filters.get("q") or ""),
+                source=filters.get("source") or None,
+                content_type=filters.get("content_type") or None,
+                has_secrets=filters.get("has_secrets"),
+                secret_types=filters.get("secret_type") or None,
+                date_from=filters.get("date_from"),
+                date_to=filters.get("date_to"),
+                triage_status=filters.get("triage_status") or None,
+                stale=bool(filters.get("stale")),
+                indicators=_indicator_filters(
+                    filters.get("indicator_type") or [],
+                    filters.get("indicator_value") or [],
+                ),
+            )
+        except QueryError:
+            raise HTTPException(status_code=400, detail="Invalid search query")
 
-    conn = get_conn()
-    max_rowid = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM pastes").fetchone()[0]
-    where = " AND ".join(conditions) if conditions else "1=1"
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM pastes p WHERE {where} AND p.rowid <= ?",
-        list(params) + [max_rowid],
-    ).fetchone()[0]
-    if total == 0:
-        raise HTTPException(status_code=400, detail="No pastes match the current filters")
+        conn = get_conn()
+        max_rowid = conn.execute(
+            "SELECT COALESCE(MAX(rowid), 0) FROM pastes"
+        ).fetchone()[0]
+        where = " AND ".join(conditions) if conditions else "1=1"
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM pastes p WHERE {where} AND p.rowid <= ?",
+            list(params) + [max_rowid],
+        ).fetchone()[0]
+        if total == 0:
+            raise HTTPException(
+                status_code=400, detail="No pastes match the current filters"
+            )
 
-    reviewer = getattr(request.state, "user", None) or "system"
-    batch_id = uuid.uuid4().hex
-    _bulk_cancel.clear()
-    with _bulk_triage_lock:
-        _bulk_triage.update(
-            running=True, current=0, total=total, updated=0,
-            batch_id=batch_id, status=status, note=note, error=None,
-            cancelled=False, started_at=time.time(), finished_at=None,
-        )
-    threading.Thread(
-        target=_run_bulk_triage,
-        args=(conditions, params, status, note, reviewer, batch_id, total, max_rowid),
-        daemon=True,
-    ).start()
+        reviewer = getattr(request.state, "user", None) or "system"
+        batch_id = uuid.uuid4().hex
+        _bulk_cancel.clear()
+        with _bulk_triage_lock:
+            _bulk_triage.update(
+                running=True, current=0, total=total, updated=0,
+                batch_id=batch_id, status=status, note=note, error=None,
+                cancelled=False, started_at=time.time(), finished_at=None,
+            )
+        try:
+            threading.Thread(
+                target=_run_bulk_triage,
+                args=(
+                    conditions, params, status, note, reviewer, batch_id,
+                    total, max_rowid,
+                ),
+                daemon=True,
+            ).start()
+        except Exception:
+            with _bulk_triage_lock:
+                _bulk_triage.update(
+                    running=False,
+                    error="Failed to start triage",
+                    finished_at=time.time(),
+                )
+            raise
+    finally:
+        _release_triage_start()
     return {"status": "started", "batch_id": batch_id, "total": total}
 
 
@@ -1129,31 +1185,36 @@ def api_triage_selected(request: Request, body: dict = Body(...)):
     if status == "new":
         note = ""
     if is_index_running():
-        raise HTTPException(status_code=409, detail="Bulk triage is not available while indexing")
-    with _bulk_triage_lock:
-        if _bulk_triage["running"]:
-            raise HTTPException(status_code=409, detail="A bulk triage run is already in progress")
-
-    reviewer = getattr(request.state, "user", None) or "system"
-    batch_id = uuid.uuid4().hex
-    conn = get_conn()
-    max_rowid = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM pastes").fetchone()[0]
-    placeholders = ",".join("?" for _ in ids)
-    processed, updated, _, _ = bulk_triage_batch(
-        [f"p.id IN ({placeholders})"],
-        ids,
-        status,
-        note,
-        reviewer,
-        batch_id,
-        max_rowid=max_rowid,
-    )
-    clear_stats_cache()
-    return {
-        "updated": updated,
-        "processed": processed,
-        "batch_id": batch_id,
-    }
+        raise HTTPException(
+            status_code=409,
+            detail="Triage is not available while indexing",
+        )
+    _reserve_triage_start()
+    try:
+        reviewer = getattr(request.state, "user", None) or "system"
+        batch_id = uuid.uuid4().hex
+        conn = get_conn()
+        max_rowid = conn.execute(
+            "SELECT COALESCE(MAX(rowid), 0) FROM pastes"
+        ).fetchone()[0]
+        placeholders = ",".join("?" for _ in ids)
+        processed, updated, _, _ = bulk_triage_batch(
+            [f"p.id IN ({placeholders})"],
+            ids,
+            status,
+            note,
+            reviewer,
+            batch_id,
+            max_rowid=max_rowid,
+        )
+        clear_stats_cache()
+        return {
+            "updated": updated,
+            "processed": processed,
+            "batch_id": batch_id,
+        }
+    finally:
+        _release_triage_start()
 
 
 @app.get("/api/triage/bulk/status")
@@ -1276,10 +1337,9 @@ def api_indexer_info_set(body: dict = Body(...)):
 @app.post("/api/reindex")
 def api_reindex(mode: str = Query("standard", description="'standard', 'comprehensive', or 'purge'")):
     clear_cache()
+    if is_index_running():
+        raise HTTPException(status_code=409, detail="An index run is already in progress")
     if mode == "purge":
-        if is_index_running():
-            raise HTTPException(status_code=409, detail="An index run is already in progress")
-
         def _purge():
             set_index_running(True, phase="purging database")
             clear_all_data()

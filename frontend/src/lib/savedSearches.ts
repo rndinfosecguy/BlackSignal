@@ -9,6 +9,7 @@ export interface SavedSearch {
   created_by: string
   created_at: string
   last_run_at: string | null
+  last_attempt_at?: string | null
   last_match_count: number
   last_new_count: number
   last_error: string | null
