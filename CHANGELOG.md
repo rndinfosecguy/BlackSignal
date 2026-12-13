@@ -26,6 +26,10 @@ Dates are based on commit timestamps (UTC+1).
   while the build is active.
 - Bulk triage and selected triage now reserve the triage writer, so they cannot
   start at the same time.
+- A fast purge now creates the filter indexes on the empty database before the
+  initial index pass, so a large instance does not return to a second long
+  index build. The loading screen reports index-by-index progress during that
+  phase instead of showing a 0/0 "Scanning files..." state.
 
 ### Performance
 - Query-only metadata pages walk the covering `idx_meta_first_seen_fts` index

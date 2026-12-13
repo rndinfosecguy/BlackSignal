@@ -776,43 +776,56 @@ _FILTER_COVER_INDEX = "idx_pastes_id_filter"
 _MODIFIED_INDEX = "idx_pastes_modified_id"
 
 
-def ensure_order_indexes() -> list[str]:
+def ensure_order_indexes(progress=None) -> list[str]:
     """Create the order indexes used by content-type/source paging and the
     covering filter index.
 
-    The build scans the whole `pastes` table once, so it must not run on the
-    startup path and should not overlap an index pass. The background thread
-    in `main.py` calls it after the initial index run, and `clear_all_data()`
-    calls it on the empty table left by a purge. Every later call is a no-op.
+    On a populated table the build scans the whole `pastes` table once, so it
+    must not block startup and should not overlap an index pass. The background
+    thread in `main.py` calls it after the initial index run. On an empty table
+    it is instant, so startup can call it before the first index pass and let
+    the indexer maintain the indexes instead of building them afterwards.
+
+    ``progress(current, total, name)`` is called before and after each index,
+    with ``current`` as the 1-based index being built. Every later call is a
+    no-op.
 
     Returns the names of the indexes it created.
     """
     conn = get_conn()
-    created: list[str] = []
-    for name, column in _ORDER_INDEXES:
-        if _has_index(conn, name):
-            continue
-        conn.execute(
+    indexes = [
+        (
+            name,
             f"CREATE INDEX IF NOT EXISTS {name} "
-            f"ON pastes({column}, first_seen DESC)"
+            f"ON pastes({column}, first_seen DESC)",
         )
+        for name, column in _ORDER_INDEXES
+    ]
+    indexes.append((
+        _FILTER_COVER_INDEX,
+        f"CREATE INDEX IF NOT EXISTS {_FILTER_COVER_INDEX} "
+        "ON pastes(id, source, content_type, triage_status, "
+        "has_secrets, first_seen DESC)",
+    ))
+    indexes.append((
+        _MODIFIED_INDEX,
+        f"CREATE INDEX IF NOT EXISTS {_MODIFIED_INDEX} "
+        "ON pastes(modified_at, id)",
+    ))
+
+    missing = [
+        (name, sql) for name, sql in indexes if not _has_index(conn, name)
+    ]
+    total = len(missing)
+    created: list[str] = []
+    for number, (name, sql) in enumerate(missing, start=1):
+        if progress:
+            progress(number, total, name)
+        conn.execute(sql)
         conn.commit()
         created.append(name)
-    if not _has_index(conn, _FILTER_COVER_INDEX):
-        conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {_FILTER_COVER_INDEX} "
-            "ON pastes(id, source, content_type, triage_status, "
-            "has_secrets, first_seen DESC)"
-        )
-        conn.commit()
-        created.append(_FILTER_COVER_INDEX)
-    if not _has_index(conn, _MODIFIED_INDEX):
-        conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {_MODIFIED_INDEX} "
-            "ON pastes(modified_at, id)"
-        )
-        conn.commit()
-        created.append(_MODIFIED_INDEX)
+        if progress:
+            progress(number, total, name)
     return created
 
 

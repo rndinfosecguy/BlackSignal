@@ -45,7 +45,7 @@ Search text combined with one exact indicator chooses between the indicator
 index and the first-seen walk based on the match counts, avoiding a full FTS
 match list on cold storage.
 
-The order and covering indexes are built once in a background maintenance phase after the initial index and again after a purge. On a large database this can take time and holds the SQLite write lock while it runs. The build reserves the index pipeline, so scheduled reindex runs are skipped and manual requests return 409 until it finishes. Saved-search evaluation also waits for the build. Until a covering index exists, search uses the previous plan and can be slower. Watch the logs for:
+A fast purge creates the order and covering indexes on the empty database before the initial index pass, so they are maintained during indexing instead of built again afterwards. When a populated database is missing an index, the background maintenance phase builds it while holding the SQLite write lock. The build reserves the index pipeline, so scheduled reindex runs are skipped and manual requests return 409 until it finishes. Saved-search evaluation also waits for the build. The loading screen reports index-by-index progress during this phase. Until a covering index exists, search uses the previous plan and can be slower. Watch the logs for:
 
 ```text
 Built filter order indexes: ...

@@ -923,6 +923,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const progressPct = indexStatus.total > 0
     ? Math.round((indexStatus.current / indexStatus.total) * 100)
     : 0
+  const buildingIndexes = indexStatus.phase.startsWith('building')
+  const buildingIndexName = buildingIndexes
+    && indexStatus.phase !== 'building indexes'
+    ? indexStatus.phase.replace(/^building /, '')
+    : ''
+  const indexProgressText = buildingIndexes
+    ? indexStatus.total > 0
+      ? `${indexStatus.current.toLocaleString()} of ${indexStatus.total.toLocaleString()} indexes`
+      : 'Starting...'
+    : indexStatus.total > 0
+      ? `${indexStatus.current.toLocaleString()} / ${indexStatus.total.toLocaleString()} (${progressPct}%)`
+      : 'Scanning files...'
 
   // Dashboard computed values. The Dashboard is intentionally filter-independent.
   const dashStats = dashboardStats
@@ -1007,23 +1019,19 @@ function MainApp({ username, onLogout }: MainAppProps) {
           <img src="/bs_logo.png" alt="BlackSignal" className="h-24 mb-8 opacity-60" />
           <div className="w-full max-w-md">
             <div className="flex justify-between text-body text-subtle mb-2">
-              <span>Indexing pastes...</span>
-              <span>
-                {indexStatus.current > 0
-                  ? `${indexStatus.current.toLocaleString()} / ${indexStatus.total.toLocaleString()} (${progressPct}%)`
-                  : indexStatus.total > 0
-                    ? `0 / ${indexStatus.total.toLocaleString()} (0%)`
-                    : 'Scanning files...'}
-              </span>
+              <span>{buildingIndexes ? 'Building search indexes...' : 'Indexing pastes...'}</span>
+              <span>{indexProgressText}</span>
             </div>
             <div className="w-full h-2 bg-raised rounded-full overflow-hidden">
               <div
-                className="h-full bg-accent rounded-full transition-all duration-500 ease-out"
+                className={`h-full bg-accent rounded-full transition-all duration-500 ease-out ${buildingIndexes ? 'animate-pulse' : ''}`}
                 style={{ width: `${indexStatus.total > 0 ? progressPct : 5}%` }}
               />
             </div>
             <p className="text-meta text-subtle text-center mt-3">
-              Indexing in progress — the UI will appear automatically when ready
+              {buildingIndexes
+                ? `File indexing is complete.${buildingIndexName ? ` Now building ${buildingIndexName}.` : ''} The UI will appear when ready.`
+                : 'Indexing in progress. The UI will appear automatically when ready'}
             </p>
           </div>
         </div>

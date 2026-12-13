@@ -35,7 +35,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_triage_audit_info, prune_triage_events, \
     list_saved_searches, create_saved_search, update_saved_search, \
     delete_saved_search, evaluate_next_saved_search
-from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, get_scheduler_info, reschedule_interval, is_index_running, reserve_index_run, release_index_run
+from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, set_index_progress, get_scheduler_info, reschedule_interval, is_index_running, reserve_index_run, release_index_run
 import llm
 import reports
 import auth
@@ -369,6 +369,20 @@ async def lifespan(app: FastAPI):
     _cleanup_fast_purge()
     init_db()
 
+    # A fast purge recreates an empty database. Creating the filter indexes
+    # before the first index pass is instant and lets the indexer maintain
+    # them, so a large database does not need a second full build afterwards.
+    try:
+        if get_conn().execute("SELECT COUNT(*) FROM pastes").fetchone()[0] == 0:
+            prebuilt = ensure_order_indexes()
+            if prebuilt:
+                logger.info(
+                    "Pre-created filter indexes on empty database: %s",
+                    ", ".join(prebuilt),
+                )
+    except Exception:
+        logger.exception("Pre-creating filter indexes failed (non-fatal)")
+
     # Start the initial index pass before the background helpers below. The
     # backfill used to start first and could read `running` before the index
     # thread set it, then write while the indexer held the write lock and fail
@@ -544,9 +558,17 @@ async def lifespan(app: FastAPI):
             while not reserve_index_run():
                 _wait_for_index_idle()
                 time.sleep(1)
+
+            def report(current, total, name):
+                set_index_progress(
+                    current=current,
+                    total=total,
+                    phase=f"building {name}",
+                )
+
             set_index_running(True, phase="building indexes")
             try:
-                built = ensure_order_indexes()
+                built = ensure_order_indexes(progress=report)
             finally:
                 set_index_running(False)
                 release_index_run()

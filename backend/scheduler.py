@@ -78,6 +78,19 @@ def set_index_running(running: bool, phase: str = ""):
     _index_progress.update(running=running, current=0, total=0, phase=phase)
 
 
+def set_index_progress(current=None, total=None, phase=None):
+    """Update progress fields without changing the running state."""
+    updates = {}
+    if current is not None:
+        updates["current"] = current
+    if total is not None:
+        updates["total"] = total
+    if phase is not None:
+        updates["phase"] = phase
+    if updates:
+        _index_progress.update(updates)
+
+
 def _warm_os_cache():
     """Run the queries the UI hits first so their pages are in the OS cache.
 
