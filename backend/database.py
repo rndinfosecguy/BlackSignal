@@ -799,6 +799,28 @@ _FILTER_COVER_INDEX = "idx_pastes_id_filter"
 # scans the wide paste rows just to build the file mtime map.
 _MODIFIED_INDEX = "idx_pastes_modified_id"
 
+# FTS membership test through the rowid stored in paste_meta. This lets the
+# priority, duplicate and grouped data plans stop after a page is full instead
+# of materialising the complete FTS match list. The caller must check
+# _fts_rowid_ready first.
+_FTS_EXISTS_CONDITION = (
+    "EXISTS (SELECT 1 FROM pastes_fts f "
+    "WHERE f.rowid = m.fts_rowid AND f.pastes_fts MATCH ?)"
+)
+
+
+def _fts_exists_filter(query, source, content_type, has_secrets, secret_types,
+                       date_from, date_to, triage_status, stale, indicators):
+    """Build filters with FTS membership checked through paste_meta.fts_rowid."""
+    conditions, params = build_filter_conditions(
+        None, source, content_type, has_secrets, secret_types,
+        date_from=date_from, date_to=date_to, triage_status=triage_status,
+        stale=stale, indicators=indicators,
+    )
+    conditions.append(_FTS_EXISTS_CONDITION)
+    params.append(query)
+    return (" AND ".join(conditions) if conditions else "1=1"), params
+
 
 def ensure_order_indexes(progress=None) -> list[str]:
     """Create the order indexes used by content-type/source paging and the
@@ -1076,8 +1098,26 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
     groups = _execute(conn, group_sql, params).fetchall()
 
     total = sum(g["cnt"] for g in groups)
-    matched_total = groups[0]["matched_total"] if groups else 0
+    matched_total = int(groups[0]["matched_total"]) if groups else 0
     result_groups = []
+
+    # The group count already needed one FTS pass. The per-group data query
+    # must not repeat it for broad matches, so use the stored FTS rowid while
+    # walking the source/content-type order. Rare queries keep the FTS list.
+    data_where = where
+    data_params = params
+    if query and matched_total and _fts_rowid_ready:
+        paste_count = conn.execute("SELECT COUNT(*) FROM pastes").fetchone()[0]
+        meta_count = conn.execute("SELECT COUNT(*) FROM paste_meta").fetchone()[0]
+        if (
+            paste_count > 0
+            and meta_count == paste_count
+            and matched_total * 100 >= paste_count
+        ):
+            data_where, data_params = _fts_exists_filter(
+                query, source, content_type, has_secrets, secret_types,
+                date_from, date_to, triage_status, stale, indicators,
+            )
 
     data_sql = f"""
         SELECT p.id, p.filename, p.source, p.content_type, p.size,
@@ -1093,14 +1133,14 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
         LEFT JOIN triage_suggestions s ON s.paste_id = p.id AND s.content_hash = m.content_hash
-        WHERE {where} AND {col_expr} = ?
+        WHERE {data_where} AND {col_expr} = ?
         ORDER BY p.first_seen DESC
         LIMIT ?
     """
 
     for g in groups:
         key = g["key"]
-        rows = _execute(conn, data_sql, params + [key, per_group]).fetchall()
+        rows = _execute(conn, data_sql, data_params + [key, per_group]).fetchall()
         items = []
         for row in rows:
             d = dict(row)
@@ -1319,6 +1359,7 @@ def search_pastes(query=None, source=None, content_type=None,
                 total > 0 and group_count > 0 and total * 20 >= group_count
             )
 
+        id_params = params
         if not conditions:
             id_sql = f"""
                 SELECT p.id
@@ -1326,6 +1367,22 @@ def search_pastes(query=None, source=None, content_type=None,
                 JOIN paste_meta m ON m.content_hash = g.content_hash
                 JOIN pastes p ON p.id = m.paste_id
                 WHERE {where}
+                ORDER BY g.count DESC
+                LIMIT ? OFFSET ?
+            """
+        elif use_group_first and query and _fts_rowid_ready:
+            where_exists, id_params = _fts_exists_filter(
+                query, source, content_type, has_secrets, secret_types,
+                date_from, date_to, triage_status, stale, indicators,
+            )
+            id_sql = f"""
+                SELECT p.id
+                FROM content_groups g INDEXED BY idx_groups_count
+                CROSS JOIN paste_meta m
+                CROSS JOIN pastes p
+                WHERE m.content_hash = g.content_hash
+                  AND p.id = m.paste_id
+                  AND {where_exists}
                 ORDER BY g.count DESC
                 LIMIT ? OFFSET ?
             """
@@ -1351,12 +1408,13 @@ def search_pastes(query=None, source=None, content_type=None,
                 ORDER BY g.count DESC
                 LIMIT ? OFFSET ?
             """
-        ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
+        ids = [r["id"] for r in _execute(conn, id_sql, id_params + [per_page, offset]).fetchall()]
         rows = _fetch_page_rows(conn, ids, select_columns)
     else:
         # Fetch only the page ids first; sorting the full result via the narrow
         # id query is much cheaper than sorting complete rows with snippets and
         # duplicate counts, and the row payload is fetched for one page only.
+        id_params = params
         if sort == "priority":
             # Page the priority queue from paste_meta so the covering
             # idx_meta_priority_first index supplies the order. This avoids
@@ -1371,8 +1429,22 @@ def search_pastes(query=None, source=None, content_type=None,
             broad = not conditions or total * 5 >= meta_count
             meta_index_ready = _has_index(conn, "idx_meta_priority_first")
             meta_order_ready = _meta_order_ready
+            id_params = params
             if meta_complete and broad and meta_index_ready and meta_order_ready:
-                if conditions:
+                if conditions and query and _fts_rowid_ready:
+                    where_exists, id_params = _fts_exists_filter(
+                        query, source, content_type, has_secrets, secret_types,
+                        date_from, date_to, triage_status, stale, indicators,
+                    )
+                    id_sql = f"""
+                        SELECT m.paste_id AS id
+                        FROM paste_meta m INDEXED BY idx_meta_priority_first
+                        JOIN pastes p ON p.id = m.paste_id
+                        WHERE {where_exists}
+                        ORDER BY m.priority DESC, m.first_seen DESC, m.paste_id
+                        LIMIT ? OFFSET ?
+                    """
+                elif conditions:
                     id_sql = f"""
                         SELECT m.paste_id AS id
                         FROM paste_meta m INDEXED BY idx_meta_priority_first
@@ -1632,7 +1704,7 @@ def search_pastes(query=None, source=None, content_type=None,
                     ORDER BY p.first_seen DESC
                     LIMIT ? OFFSET ?
                 """
-        ids = [r["id"] for r in _execute(conn, id_sql, params + [per_page, offset]).fetchall()]
+        ids = [r["id"] for r in _execute(conn, id_sql, id_params + [per_page, offset]).fetchall()]
         rows = _fetch_page_rows(conn, ids, select_columns)
 
     results = []

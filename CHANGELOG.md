@@ -57,6 +57,10 @@ Dates are based on commit timestamps (UTC+1).
   in first-seen order for queries matching at least about 1% of the table. This
   avoids sorting every FTS match on deep pages. Rare queries keep the
   FTS-driven plan.
+- Grouped search data queries use the stored `paste_meta.fts_rowid` to check FTS
+  membership instead of repeating the full match list for every group.
+- Broad priority and duplicate sorts stop after the page is full by checking
+  `paste_meta.fts_rowid` instead of materialising every FTS match.
 
 ### API
 - `POST /api/triage/selected` returns `409` when another triage run is active.
