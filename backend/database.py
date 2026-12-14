@@ -30,9 +30,33 @@ class QueryError(Exception):
     """Raised when a user-supplied FTS5 query is malformed."""
 
 
-def _is_fts_error(exc: sqlite3.OperationalError) -> bool:
+_FTS_INFRA_ERRORS = (
+    "locked",
+    "busy",
+    "i/o",
+    "disk",
+    "database",
+    "malformed",
+    "no such table",
+    "out of memory",
+    "readonly",
+    "unable to open",
+    "interrupted",
+)
+
+
+def _is_fts_error(exc: sqlite3.OperationalError, sql: str = "") -> bool:
+    """True for an FTS MATCH syntax error, but not for infrastructure failures.
+
+    FTS5 raises several messages that do not contain the ``fts5`` prefix, for
+    example ``unknown special query``, ``no such column`` and
+    ``expected integer``. Those must become QueryError so the API returns 400
+    instead of 500. Busy, disk and table failures must keep propagating.
+    """
+    if "match" not in sql.lower():
+        return False
     msg = str(exc).lower()
-    return "fts5" in msg or "unterminated string" in msg or ("syntax" in msg and "match" in msg)
+    return not any(marker in msg for marker in _FTS_INFRA_ERRORS)
 
 
 def _execute(conn: sqlite3.Connection, sql: str, params):
@@ -40,7 +64,7 @@ def _execute(conn: sqlite3.Connection, sql: str, params):
     try:
         return conn.execute(sql, params)
     except sqlite3.OperationalError as e:
-        if _is_fts_error(e):
+        if _is_fts_error(e, sql):
             raise QueryError("Invalid search query") from e
         raise
 

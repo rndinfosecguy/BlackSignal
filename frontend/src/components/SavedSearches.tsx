@@ -8,7 +8,7 @@ import {
   fetchSavedSearches,
 } from '../lib/savedSearches'
 import type { SavedSearch } from '../lib/savedSearches'
-import { indicatorLimitError } from '../lib/pivots'
+import { savedSearchApplyError } from '../lib/pivots'
 import Button from '../ui/Button'
 import Spinner from '../ui/Spinner'
 
@@ -30,7 +30,8 @@ function filterSummary(filters: FilterState): string[] {
     parts.push(`indicator: ${filters.indicators.map(i => `${i.type}=${i.value}`).join(', ')}`)
   }
   if (filters.triageStatuses?.length) parts.push(`status: ${filters.triageStatuses.join(', ')}`)
-  if (filters.hasSecrets) parts.push('has secrets')
+  if (filters.hasSecrets === true) parts.push('has secrets')
+  else if (filters.hasSecrets === false) parts.push('without secrets')
   if (filters.stale) parts.push('changed since triage')
   if (filters.dateFrom || filters.dateTo) {
     parts.push(`${filters.dateFrom || '...'} to ${filters.dateTo || '...'}`)
@@ -46,7 +47,7 @@ function filterCount(filters: FilterState): number {
   count += filters.secretTypes?.length || 0
   count += filters.indicators?.length || 0
   count += filters.triageStatuses?.length || 0
-  if (filters.hasSecrets) count += 1
+  if (typeof filters.hasSecrets === 'boolean') count += 1
   if (filters.stale) count += 1
   if (filters.dateFrom) count += 1
   if (filters.dateTo) count += 1
@@ -189,7 +190,7 @@ export default function SavedSearches({
   }
 
   const applySavedSearch = (filters: FilterState) => {
-    const message = indicatorLimitError(filters.indicators)
+    const message = savedSearchApplyError(filters)
     if (message) {
       setApplyError(message)
       return

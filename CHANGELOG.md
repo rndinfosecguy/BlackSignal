@@ -17,6 +17,8 @@ Dates are based on commit timestamps (UTC+1).
   same limit.
 - A saved search that fails evaluation no longer blocks other pending entries.
   Failed attempts are rotated and retried after a short window.
+- Malformed full-text queries such as `*`, `**`, `*a`, `foo:bar*` and invalid
+  `NEAR` syntax return `400` instead of `500`.
 - Changing the pivot value clears the previous row selection, so selected
   triage cannot apply to rows that are no longer visible.
 - A failed indicator pivot request now shows an error instead of an empty
@@ -43,7 +45,9 @@ Dates are based on commit timestamps (UTC+1).
 - Escape now closes the bulk triage dialog.
 - Long indicator values are truncated in filter pills with the full value in
   the hover title.
-- Saved-search evaluation now honors `hasSecrets: false`.
+- Saved-search evaluation now honors `hasSecrets: false`. Saved-search rows show
+  `without secrets`, and applying that filter in the UI is blocked with an
+  explanation because the Pastes view does not expose the no-secrets state.
 - Selected export rejects more than 500 ids with `400` instead of truncating.
 - Applying a saved search with more than 20 indicators is blocked in the UI
   before the request is sent.

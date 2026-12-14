@@ -137,6 +137,9 @@ Saved-search behavior:
 - Changing filters through `PATCH` resets the cached counts.
 - A malformed search query is rejected with `400` when the saved search is
   created or updated.
+- `hasSecrets` is honored for both `true` and `false` during evaluation. The
+  Pastes view can only apply the `true` state; a saved search with
+  `hasSecrets: false` is API-only and is blocked from Apply in the UI.
 - If SQLite is busy, saved-search writes return `503` with a `Retry-After`
   header instead of a generic server error.
 

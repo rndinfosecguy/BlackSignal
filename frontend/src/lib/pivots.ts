@@ -11,6 +11,21 @@ export function indicatorLimitError(
   )
 }
 
+export function savedSearchApplyError(filters: {
+  hasSecrets?: boolean
+  indicators?: { type: string; value: string }[]
+}): string | null {
+  const indicatorMessage = indicatorLimitError(filters.indicators)
+  if (indicatorMessage) return indicatorMessage
+  if (filters.hasSecrets === false) {
+    return (
+      'This saved search filters for pastes without secrets. ' +
+      'The Pastes view cannot apply that filter yet.'
+    )
+  }
+  return null
+}
+
 export type PivotChip =
   | { kind: 'source'; value: string }
   | { kind: 'content_type'; value: string }
