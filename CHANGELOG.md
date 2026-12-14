@@ -59,6 +59,8 @@ Dates are based on commit timestamps (UTC+1).
   FTS-driven plan.
 - Grouped search data queries use the stored `paste_meta.fts_rowid` to check FTS
   membership instead of repeating the full match list for every group.
+- Grouped counts use the covering filter index instead of reading wide paste
+  rows for every FTS match.
 - Broad priority and duplicate sorts stop after the page is full by checking
   `paste_meta.fts_rowid` instead of materialising every FTS match.
 

@@ -1084,11 +1084,18 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
 
     # Get top 10 groups by count. The window sum carries the full filtered
     # total so callers can show a match count without a second scan.
+    #
+    # With a search query, walk the covering filter index so grouping by
+    # source or content type does not read the wide paste rows for every FTS
+    # match. The index contains both grouping columns and every scalar filter.
+    group_from = "pastes p"
+    if query and _has_index(conn, _FILTER_COVER_INDEX):
+        group_from = f"pastes p INDEXED BY {_FILTER_COVER_INDEX}"
     group_sql = f"""
         SELECT key, cnt, SUM(cnt) OVER () AS matched_total
         FROM (
             SELECT {col_expr} AS key, COUNT(*) AS cnt
-            FROM pastes p
+            FROM {group_from}
             WHERE {where}
             GROUP BY key
         )

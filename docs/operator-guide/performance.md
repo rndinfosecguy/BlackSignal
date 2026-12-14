@@ -47,7 +47,8 @@ match list on cold storage.
 
 Grouped results and broad priority or duplicate sorts test FTS membership
 through `paste_meta.fts_rowid` while walking their order index. This lets them
-stop after a page instead of materialising every matching id.
+stop after a page instead of materialising every matching id. Group counts use
+the covering filter index so they do not read wide paste rows for every match.
 
 A fast purge creates the order and covering indexes on the empty database before the initial index pass, so they are maintained during indexing instead of built again afterwards. When a populated database is missing an index, the background maintenance phase builds it while holding the SQLite write lock. The build reserves the index pipeline, so scheduled reindex runs are skipped and manual requests return 409 until it finishes. Saved-search evaluation also waits for the build. The loading screen reports index-by-index progress during this phase. Until a covering index exists, search uses the previous plan and can be slower. Watch the logs for:
 
