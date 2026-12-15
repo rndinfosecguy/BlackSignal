@@ -216,6 +216,95 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;')
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+/** Extract literal terms from an FTS query for visual highlighting. */
+export function extractSearchTerms(query: string): string[] {
+  const raw = (query || '').trim()
+  if (!raw) return []
+  const terms: string[] = []
+  if (!raw.includes('"') && !/[()*]/.test(raw)) {
+    terms.push(raw)
+  } else {
+    const hasNear = /\bNEAR\b/i.test(raw)
+    const re = /"([^"]*)"|([^\s()]+)/g
+    let match: RegExpExecArray | null
+    while ((match = re.exec(raw))) {
+      let token = (match[1] ?? match[2] ?? '').trim()
+      if (!token) continue
+      if (/^(AND|OR|NOT|NEAR)$/i.test(token)) continue
+      if (hasNear && /^\d+$/.test(token)) continue
+      token = token.replace(/^[-+]+/, '').replace(/[*,]+$/, '')
+      if (!token || /^(AND|OR|NOT|NEAR)$/i.test(token)) continue
+      terms.push(token)
+    }
+  }
+  const seen = new Set<string>()
+  return terms
+    .filter(term => {
+      const key = term.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .sort((a, b) => b.length - a.length)
+}
+
+/**
+ * Wrap literal matches in highlighted HTML text segments while preserving
+ * existing highlight.js span tags.
+ */
+export function highlightSearchHtml(html: string, terms: string[]): string {
+  if (!html || terms.length === 0) return html
+  const validTerms = terms.filter(Boolean)
+  if (validTerms.length === 0) return html
+  const pattern = new RegExp(
+    validTerms.map(escapeRegExp).join('|'),
+    'gi',
+  )
+  return html.split(/(<[^>]*>)/g).map(part => {
+    if (!part) return part
+    if (part.startsWith('<') && part.endsWith('>')) return part
+    const text = decodeHtmlEntities(part)
+    pattern.lastIndex = 0
+    let out = ''
+    let last = 0
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(text))) {
+      if (!match[0]) {
+        pattern.lastIndex += 1
+        continue
+      }
+      out += escapeHtmlText(text.slice(last, match.index))
+      out += `<mark class="search-highlight">${escapeHtmlText(match[0])}</mark>`
+      last = match.index + match[0].length
+    }
+    out += escapeHtmlText(text.slice(last))
+    return out
+  }).join('')
+}
+
 /**
  * Split highlighted HTML into per-line, tag-balanced chunks so each line can be
  * rendered separately (for the gutter) without leaking open <span> tags across

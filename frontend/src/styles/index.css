@@ -176,3 +176,16 @@ input[type="search"]::-webkit-search-decoration {
 .hljs-name { color: #ff79c6; }
 .hljs-selector-class { color: #50fa7b; }
 .hljs-selector-id { color: #50fa7b; }
+
+mark.search-highlight {
+  background: rgba(217, 164, 65, 0.35);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+mark.search-highlight.active {
+  background: rgba(255, 198, 64, 0.78);
+  color: #111;
+  box-shadow: 0 0 0 1px rgba(255, 198, 64, 0.95);
+}

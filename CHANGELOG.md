@@ -6,6 +6,16 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.34.0] - 2026-12-15
+
+### Added
+- Search terms from the active search are highlighted in the paste detail
+  content, and matching line numbers are marked in the gutter. Long pastes jump
+  to the first match and show previous/next match navigation with a
+  `Match N of M` counter in the content header.
+
+---
+
 ## [1.33.1] - 2026-12-13
 
 ### Fixed

@@ -1344,6 +1344,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
         onClose={() => setDetailId(null)}
         onTriageSaved={() => applyAll({})}
         onOpenPaste={setDetailId}
+        searchQuery={query}
         pivotTray={pivotTray}
         onAddPivot={addPivot}
         onRemovePivot={removePivot}

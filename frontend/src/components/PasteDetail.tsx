@@ -13,7 +13,13 @@ import c from 'highlight.js/lib/languages/c'
 import markdown_h from 'highlight.js/lib/languages/markdown'
 import { fetchPasteDetail, updateTriage, applyTriageToIdentical, acceptTriageSuggestion, dismissTriageSuggestion, fetchTriageHistory, undoTriageEvent, undoTriageBatch, fetchRelatedPastes, fetchIndicatorPastes, fetchIndicatorStatus, triageSelected } from '../hooks/usePastes'
 import type { TriageEvent, RelatedResult } from '../hooks/usePastes'
-import { formatSize, splitHighlighted, renderMarkdown } from '../lib/utils'
+import {
+  extractSearchTerms,
+  formatSize,
+  highlightSearchHtml,
+  renderMarkdown,
+  splitHighlighted,
+} from '../lib/utils'
 import { lockScroll } from '../lib/scrollLock'
 import type { PivotChip } from '../lib/pivots'
 import { MAX_INDICATOR_CHIPS, pivotKey } from '../lib/pivots'
@@ -73,6 +79,7 @@ interface Props {
   onClose: () => void
   onTriageSaved?: () => void
   onOpenPaste?: (id: string) => void
+  searchQuery?: string
   pivotTray: PivotChip[]
   onAddPivot: (chip: PivotChip) => void
   onRemovePivot: (key: string) => void
@@ -131,8 +138,17 @@ function PinIcon({ size = 12, filled = false }: { size?: number; filled?: boolea
   )
 }
 
+function scrollMarkIntoView(container: HTMLElement, mark: HTMLElement) {
+  const containerRect = container.getBoundingClientRect()
+  const markRect = mark.getBoundingClientRect()
+  const target = container.scrollTop
+    + (markRect.top - containerRect.top)
+    - (container.clientHeight - markRect.height) / 2
+  container.scrollTop = Math.max(0, target)
+}
+
 export default function PasteDetail({
-  id, onClose, onTriageSaved, onOpenPaste,
+  id, onClose, onTriageSaved, onOpenPaste, searchQuery = '',
   pivotTray, onAddPivot, onRemovePivot, onApplyPivots, onClearPivots,
 }: Props) {
   const [paste, setPaste] = useState<PasteDetailData | null>(null)
@@ -158,6 +174,9 @@ export default function PasteDetail({
   const [pivotError, setPivotError] = useState<string | null>(null)
   const [pivotMoreError, setPivotMoreError] = useState<string | null>(null)
   const [pivotExpanded, setPivotExpanded] = useState(false)
+  const [matchCount, setMatchCount] = useState(0)
+  const [activeMatch, setActiveMatch] = useState(0)
+  const contentScrollRef = useRef<HTMLDivElement | null>(null)
   const pivotReqId = useRef(0)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkStatus, setBulkStatus] = useState('reviewed')
@@ -856,16 +875,34 @@ export default function PasteDetail({
     }
   }, [paste])
 
-  const highlightedLines = useMemo(
-    () => (highlighted ? splitHighlighted(highlighted) : []),
-    [highlighted],
+  const searchTerms = useMemo(
+    () => extractSearchTerms(searchQuery),
+    [searchQuery],
   )
+
+  const highlightedLines = useMemo(() => {
+    if (!highlighted) return []
+    const lines = splitHighlighted(highlighted)
+    if (!searchTerms.length) return lines
+    return lines.map(line => highlightSearchHtml(line, searchTerms))
+  }, [highlighted, searchTerms])
 
   // Enforce the line cap while rendering. `isTruncated` below explains it.
   const visibleLines = useMemo(
     () => highlightedLines.slice(0, RENDER_LINE_LIMIT),
     [highlightedLines],
   )
+
+  const searchMatchLines = useMemo(() => {
+    const matches = new Set<number>()
+    if (!searchTerms.length) return matches
+    visibleLines.forEach((lineHtml, index) => {
+      if (lineHtml.includes('<mark class="search-highlight">')) {
+        matches.add(index + 1)
+      }
+    })
+    return matches
+  }, [visibleLines, searchTerms])
 
   const isTruncated = useMemo(() => {
     if (!paste) return false
@@ -884,30 +921,70 @@ export default function PasteDetail({
   // Build the rendered rows once per paste. Without this every keystroke in
   // the triage note would rebuild thousands of line elements.
   const contentLines = useMemo(
-    () => visibleLines.map((lineHtml, i) => (
-      <div key={i} className="flex items-start">
-        <code
-          className="hljs block shrink-0 select-none text-right"
-          style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 13,
-            lineHeight: 1.7,
-            color: 'var(--color-subtle)',
-            paddingRight: '0.75rem',
-            marginRight: '0.75rem',
-            borderRight: '1px solid var(--color-line)',
-            ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
-          }}
-        >{i + 1}</code>
-        <code
-          className="hljs block whitespace-pre flex-1 min-w-0"
-          style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.7 }}
-          dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
-        />
-      </div>
-    )),
-    [visibleLines, secretLines],
+    () => visibleLines.map((lineHtml, i) => {
+      const isSearchLine = searchMatchLines.has(i + 1)
+      return (
+        <div key={i} className="flex items-start">
+          <code
+            className="hljs block shrink-0 select-none text-right"
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 13,
+              lineHeight: 1.7,
+              color: isSearchLine ? 'var(--color-warning)' : 'var(--color-subtle)',
+              paddingRight: '0.75rem',
+              marginRight: '0.75rem',
+              borderRight: '1px solid var(--color-line)',
+              ...(isSearchLine ? { backgroundColor: 'rgba(217,164,65,0.12)' } : {}),
+              ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
+            }}
+          >{i + 1}</code>
+          <code
+            className="hljs block whitespace-pre flex-1 min-w-0"
+            style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.7 }}
+            dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
+          />
+        </div>
+      )
+    }),
+    [visibleLines, secretLines, searchMatchLines],
   )
+
+  useEffect(() => {
+    const container = contentScrollRef.current
+    if (!container) {
+      setMatchCount(0)
+      setActiveMatch(0)
+      return
+    }
+    const marks = Array.from(
+      container.querySelectorAll<HTMLElement>('mark.search-highlight'),
+    )
+    setMatchCount(marks.length)
+    if (!marks.length) {
+      setActiveMatch(0)
+      return
+    }
+    marks.forEach((mark, index) => mark.classList.toggle('active', index === 0))
+    setActiveMatch(0)
+    scrollMarkIntoView(container, marks[0])
+  }, [highlightedLines, loading])
+
+  const moveMatch = (delta: number) => {
+    const container = contentScrollRef.current
+    if (!container) return
+    const marks = Array.from(
+      container.querySelectorAll<HTMLElement>('mark.search-highlight'),
+    )
+    if (!marks.length) return
+    const current = marks.findIndex(mark => mark.classList.contains('active'))
+    const next = current < 0
+      ? (delta > 0 ? 0 : marks.length - 1)
+      : (current + delta + marks.length) % marks.length
+    marks.forEach((mark, index) => mark.classList.toggle('active', index === next))
+    setActiveMatch(next)
+    scrollMarkIntoView(container, marks[next])
+  }
 
   const llmResponseHtml = useMemo(
     () => llmResponse ? renderMarkdown(llmResponse) : null,
@@ -1548,6 +1625,41 @@ export default function PasteDetail({
             <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-2">
               <div className="text-label tracking-[0.08em] text-subtle">CONTENT</div>
               <div className="flex items-center gap-1.5">
+                {searchTerms.length > 0 && (
+                  <div className="flex items-center gap-1 pr-1.5 border-r border-line" aria-live="polite">
+                    {matchCount > 0 ? (
+                      <>
+                        <span className="text-label text-subtle tabular-nums whitespace-nowrap"
+                          title="Search matches in the visible content">
+                          Match {activeMatch + 1} of {matchCount}
+                        </span>
+                        <button onClick={() => moveMatch(-1)}
+                          title="Previous match"
+                          aria-label="Previous match"
+                          className="flex h-7 w-7 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m18 15-6-6-6 6" />
+                          </svg>
+                        </button>
+                        <button onClick={() => moveMatch(1)}
+                          title="Next match"
+                          aria-label="Next match"
+                          className="flex h-7 w-7 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-label text-subtle whitespace-nowrap"
+                        title="No matches in the visible content. The paste may be truncated.">
+                        No matches
+                      </span>
+                    )}
+                  </div>
+                )}
                 <button onClick={handleCopy}
                   title={copied ? 'Copied' : 'Copy paste content'}
                   aria-label={copied ? 'Copied' : 'Copy paste content'}
@@ -1571,7 +1683,8 @@ export default function PasteDetail({
                 </button>
               </div>
             </div>
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-4 pt-4 pb-4" style={{ colorScheme: 'dark' }}>
+        <div ref={contentScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-4 pt-4 pb-4" style={{ colorScheme: 'dark' }}>
           {loading ? (
             <div className="flex items-center justify-center h-32 text-subtle">Loading...</div>
           ) : fetchError ? (
