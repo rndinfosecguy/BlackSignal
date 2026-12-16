@@ -338,8 +338,12 @@ export function usePastes() {
   }
 }
 
-export async function fetchPasteDetail<T = PasteResult>(id: string): Promise<T | null> {
-  return fetchJson<T>(`${API_BASE}/pastes/${encodeURIComponent(id)}`)
+export async function fetchPasteDetail<T = PasteResult>(
+  id: string,
+  query = '',
+): Promise<T | null> {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query)}` : ''
+  return fetchJson<T>(`${API_BASE}/pastes/${encodeURIComponent(id)}${qs}`)
 }
 
 export interface RelatedPaste {

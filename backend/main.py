@@ -5,6 +5,7 @@ import logging
 import shutil
 import signal
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse, Response, JSONResponse
 import uvicorn
 
-from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_sources, \
+from database import init_db, build_filter_conditions, search_pastes, search_pastes_grouped, export_pastes, get_paste_by_id, get_paste_search_terms, get_sources, \
     get_content_types, get_secret_types, get_stats, get_stats_filtered, get_triage_insights, \
     clear_all_data, DB_PATH, count_pastes, get_conn, \
     QueryError, validate_fts, update_triage, bulk_triage_batch, apply_triage_to_identical, backfill_meta, \
@@ -1038,10 +1039,19 @@ def api_pastes_export(
 
 
 @app.get("/api/pastes/{paste_id}")
-def api_paste_detail(paste_id: str):
+def api_paste_detail(
+    paste_id: str,
+    q: str = Query("", description="Active search query for highlighting"),
+):
     paste = get_paste_by_id(paste_id)
     if not paste:
         raise HTTPException(status_code=404, detail="Paste not found")
+    if q.strip():
+        normalized = normalize_fts_query(q)
+        if normalized:
+            terms = get_paste_search_terms(paste_id, normalized)
+            if terms is not None:
+                paste["search_terms"] = terms
     return paste
 
 
@@ -2260,30 +2270,58 @@ def api_report_delete(report_id: str):
 import indexer as indexer_module
 
 
-def _get_dir_size(path: str) -> int:
-    """Recursively sum file sizes in a directory."""
-    total = 0
+def _raw_directory_stats(path: str) -> tuple[int, int, int]:
+    """Return raw size, recursive file count and indexable file count.
+
+    The indexable count matches walk_pastes(): regular files directly inside a
+    top-level source folder, with symlinked files excluded. Everything is
+    collected in one directory walk instead of three.
+    """
+    if not path or not os.path.isdir(path):
+        return 0, 0, 0
+    root = os.path.abspath(path)
+    total_size = 0
+    total_count = 0
+    indexable = 0
     try:
-        for dirpath, _dirnames, filenames in os.walk(path):
+        for dirpath, _dirnames, filenames in os.walk(root):
+            is_source_dir = dirpath != root and os.path.dirname(dirpath) == root
             for fn in filenames:
+                full = os.path.join(dirpath, fn)
+                total_count += 1
                 try:
-                    total += os.path.getsize(os.path.join(dirpath, fn))
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    try:
+                        total_size += os.stat(full).st_size
+                    except OSError:
+                        pass
+                else:
+                    total_size += st.st_size
+                    if is_source_dir and stat.S_ISREG(st.st_mode):
+                        indexable += 1
+    except OSError:
+        pass
+
+    # walk_pastes() follows a symlinked top-level source directory. os.walk
+    # does not descend it, so count its direct regular files explicitly.
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not entry.is_symlink() or not entry.is_dir(follow_symlinks=True):
+                    continue
+                try:
+                    with os.scandir(entry.path) as source_entries:
+                        for source_entry in source_entries:
+                            if source_entry.is_file(follow_symlinks=False):
+                                indexable += 1
                 except OSError:
                     pass
     except OSError:
         pass
-    return total
-
-
-def _get_file_count(path: str) -> int:
-    """Count files recursively in a directory."""
-    count = 0
-    try:
-        for dirpath, _dirnames, filenames in os.walk(path):
-            count += len(filenames)
-    except OSError:
-        pass
-    return count
+    return total_size, total_count, indexable
 
 
 def _filesystem_stats(path: str) -> dict:
@@ -2318,16 +2356,7 @@ def api_db_stats():
         pass
 
     raw_path = indexer_module.RAW_PASTES_DIR
-    raw_size = _get_dir_size(raw_path)
-    raw_count = _get_file_count(raw_path)
-    # Files the indexer will actually scan: regular files directly inside each
-    # top-level source folder. Reuse walk_pastes() so this matches the indexer
-    # exactly instead of re-implementing the walk semantics.
-    try:
-        indexable_count = len(indexer_module.walk_pastes())
-    except Exception:
-        logger.exception("Failed to count indexable files")
-        indexable_count = 0
+    raw_size, raw_count, indexable_count = _raw_directory_stats(raw_path)
 
     data_dir = os.path.dirname(os.path.abspath(DB_PATH)) if DB_PATH and DB_PATH != ":memory:" else os.getcwd()
     data_disk = _filesystem_stats(data_dir)

@@ -73,6 +73,7 @@ interface PasteDetailData {
   triage_suggestion_confidence?: number
   triage_suggestion_reason?: string
   duplicate_count?: number
+  search_terms?: string[]
 }
 interface Props {
   id: string
@@ -220,7 +221,7 @@ export default function PasteDetail({
 
     // Fetch paste detail and LLM config in parallel
     Promise.all([
-      fetchPasteDetail<PasteDetailData>(id),
+      fetchPasteDetail<PasteDetailData>(id, searchQuery),
       fetch('/api/llm/config').then(r => r.json()).then(d => d.configured).catch(() => false),
     ]).then(([p, configured]) => {
       if (fetchReqId.current !== reqId) return
@@ -236,7 +237,7 @@ export default function PasteDetail({
       setLoading(false)
       setFetchError(true)
     })
-  }, [id, reloadKey])
+  }, [id, reloadKey, searchQuery])
 
   const relatedCount = paste?.id === id ? (paste.duplicate_count || 0) : 0
 
@@ -634,7 +635,7 @@ export default function PasteDetail({
   }
 
   const refreshPaste = async () => {
-    const p = await fetchPasteDetail<PasteDetailData>(id)
+    const p = await fetchPasteDetail<PasteDetailData>(id, searchQuery)
     if (!p) return
     setPaste(p)
     setTriageStatus(p.triage_status || 'new')
@@ -875,10 +876,14 @@ export default function PasteDetail({
     }
   }, [paste])
 
-  const searchTerms = useMemo(
+  const clientSearchTerms = useMemo(
     () => extractSearchTerms(searchQuery),
     [searchQuery],
   )
+  const searchTerms = useMemo(() => {
+    if (paste && Array.isArray(paste.search_terms)) return paste.search_terms
+    return clientSearchTerms
+  }, [paste, clientSearchTerms])
 
   const highlightedLines = useMemo(() => {
     if (!highlighted) return []

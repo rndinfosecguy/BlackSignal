@@ -2558,6 +2558,72 @@ def undo_triage_batch(batch_id: str, actor: str = "system") -> dict:
     }
 
 
+MAX_SEARCH_HIGHLIGHT_TERMS = 100
+
+
+def get_paste_search_terms(paste_id: str, query: str,
+                           limit: int = MAX_SEARCH_HIGHLIGHT_TERMS) -> Optional[list[str]]:
+    """Return surface forms of content tokens matched by an FTS5 query.
+
+    Uses FTS5 highlight() so Porter stemming, unicode61 normalisation and
+    phrase separators match the actual search index. Returns None when the
+    terms cannot be computed (no rowid mapping or invalid query), so callers
+    can fall back to client-side terms. An empty list means the content has
+    no match even though metadata matched the query.
+    """
+    if not query:
+        return None
+    conn = get_conn()
+    meta = conn.execute(
+        "SELECT fts_rowid FROM paste_meta WHERE paste_id = ?", (paste_id,)
+    ).fetchone()
+    if not meta or not meta["fts_rowid"]:
+        return None
+    token = uuid.uuid4().hex
+    open_marker = f"\x01HL{token}\x02"
+    close_marker = f"\x03HL{token}\x04"
+    try:
+        row = _execute(
+            conn,
+            "SELECT highlight(pastes_fts, 4, ?, ?) FROM pastes_fts "
+            "WHERE rowid = ? AND pastes_fts MATCH ?",
+            (open_marker, close_marker, meta["fts_rowid"], query),
+        ).fetchone()
+    except QueryError:
+        return None
+    if not row or not row[0]:
+        return None
+
+    highlighted = row[0]
+    terms: list[str] = []
+    seen: set[str] = set()
+    pos = 0
+    while len(terms) < limit:
+        start = highlighted.find(open_marker, pos)
+        if start < 0:
+            break
+        end = highlighted.find(close_marker, start + len(open_marker))
+        if end < 0:
+            break
+        value = highlighted[start + len(open_marker):end]
+        pos = end + len(close_marker)
+        # A phrase can span a line break; expose each line fragment so the
+        # line-based detail renderer can mark it.
+        for part in value.replace("\r", "\n").split("\n"):
+            part = part.strip()
+            if not part:
+                continue
+            key = part.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            terms.append(part)
+            if len(terms) >= limit:
+                break
+    terms.sort(key=len, reverse=True)
+    return terms
+
+
 def get_paste_by_id(paste_id):
     conn = get_conn()
     row = conn.execute(

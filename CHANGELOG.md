@@ -6,6 +6,19 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.34.1] - 2026-12-16
+
+### Fixed
+- Paste detail highlighting now uses the surface terms matched by FTS5, so
+  Porter-stemmed words, accented characters, punctuation and multi-word
+  phrases are marked where search actually matched them.
+
+### Performance
+- `/api/db-stats` collects raw size, recursive file count and indexable file
+  count in one directory walk instead of three separate walks.
+
+---
+
 ## [1.34.0] - 2026-12-15
 
 ### Added
