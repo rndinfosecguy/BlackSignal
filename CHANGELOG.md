@@ -13,9 +13,15 @@ Dates are based on commit timestamps (UTC+1).
   Porter-stemmed words, accented characters, punctuation and multi-word
   phrases are marked where search actually matched them.
 
+### Changed
+- Bulk triage now shows a spinner and preparing status while the start request
+  is in flight, and disables the form controls until the run begins.
+
 ### Performance
 - `/api/db-stats` collects raw size, recursive file count and indexable file
   count in one directory walk instead of three separate walks.
+- Bulk triage batches its paste updates, audit inserts and suggestion deletes,
+  and skips stale-flag updates that are already clear.
 
 ---
 

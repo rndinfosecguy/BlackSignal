@@ -1828,26 +1828,43 @@ def _triage_snapshot(row) -> dict:
     return {key: row[key] for key in _TRIAGE_FIELDS}
 
 
+_TRIAGE_EVENT_INSERT_SQL = """INSERT INTO triage_events
+   (paste_id, paste_source, paste_filename, content_hash, batch_id,
+    source, old_status, new_status, old_note, new_note,
+    old_reviewer, new_reviewer, old_updated_at, new_updated_at,
+    old_auto, new_auto, old_source, new_source, actor, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+
+def _triage_event_params(*, paste_id: str, paste_source: str,
+                         paste_filename: str, content_hash: Optional[str],
+                         batch_id: str, source: str, old: dict, new: dict,
+                         actor: str):
+    return (
+        paste_id, paste_source or "", paste_filename or "",
+        content_hash or "", batch_id or "", source,
+        old.get("triage_status"), new.get("triage_status"),
+        old.get("triage_note"), new.get("triage_note"),
+        old.get("triage_reviewer"), new.get("triage_reviewer"),
+        old.get("triage_updated_at"), new.get("triage_updated_at"),
+        int(old.get("triage_auto") or 0), int(new.get("triage_auto") or 0),
+        old.get("triage_source") or "", new.get("triage_source") or "",
+        actor or "system", _now_iso(),
+    )
+
+
 def _insert_triage_event(conn, *, paste_id: str, paste_source: str,
                          paste_filename: str, content_hash: Optional[str],
                          batch_id: str, source: str, old: dict, new: dict,
                          actor: str) -> None:
     conn.execute(
-        """INSERT INTO triage_events
-           (paste_id, paste_source, paste_filename, content_hash, batch_id,
-            source, old_status, new_status, old_note, new_note,
-            old_reviewer, new_reviewer, old_updated_at, new_updated_at,
-            old_auto, new_auto, old_source, new_source, actor, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (paste_id, paste_source or "", paste_filename or "",
-         content_hash or "", batch_id or "", source,
-         old.get("triage_status"), new.get("triage_status"),
-         old.get("triage_note"), new.get("triage_note"),
-         old.get("triage_reviewer"), new.get("triage_reviewer"),
-         old.get("triage_updated_at"), new.get("triage_updated_at"),
-         int(old.get("triage_auto") or 0), int(new.get("triage_auto") or 0),
-         old.get("triage_source") or "", new.get("triage_source") or "",
-         actor or "system", _now_iso()),
+        _TRIAGE_EVENT_INSERT_SQL,
+        _triage_event_params(
+            paste_id=paste_id, paste_source=paste_source,
+            paste_filename=paste_filename, content_hash=content_hash,
+            batch_id=batch_id, source=source, old=old, new=new,
+            actor=actor,
+        ),
     )
 
 
@@ -1940,7 +1957,7 @@ def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
         SELECT p.rowid AS rid, p.id, p.filename, p.source,
                p.triage_status, p.triage_note, p.triage_reviewer,
                p.triage_updated_at, p.triage_auto, p.triage_source,
-               m.content_hash
+               m.content_hash, m.triage_stale
         FROM pastes p
         LEFT JOIN paste_meta m ON m.paste_id = p.id
         WHERE {where}
@@ -1952,28 +1969,25 @@ def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
 
     if not rows:
         return 0, 0, cursor, True
+    cursor = rows[-1]["rid"]
 
+    paste_updates = []
+    meta_ids = []
+    suggestion_ids = []
+    event_rows = []
     updated = 0
     for row in rows:
-        cursor = row["rid"]
         if row["triage_status"] == status and (row["triage_note"] or "") == note:
             continue
 
         old = _triage_snapshot(row)
         updated_at = _now_iso()
-        conn.execute(
-            "UPDATE pastes SET triage_status = ?, triage_note = ?, "
-            "triage_reviewer = ?, triage_updated_at = ?, triage_auto = 0, "
-            "triage_source = '' WHERE id = ?",
-            (status, note, reviewer or "", updated_at, row["id"]),
+        paste_updates.append(
+            (status, note, reviewer or "", updated_at, row["id"])
         )
-        conn.execute(
-            "UPDATE paste_meta SET triage_stale = 0 WHERE paste_id = ?",
-            (row["id"],),
-        )
-        conn.execute(
-            "DELETE FROM triage_suggestions WHERE paste_id = ?", (row["id"],)
-        )
+        if row["triage_stale"]:
+            meta_ids.append(row["id"])
+        suggestion_ids.append(row["id"])
         new = {
             "triage_status": status,
             "triage_note": note,
@@ -1982,13 +1996,38 @@ def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
             "triage_auto": 0,
             "triage_source": "",
         }
-        _insert_triage_event(
-            conn, paste_id=row["id"], paste_source=row["source"],
+        event_rows.append(_triage_event_params(
+            paste_id=row["id"], paste_source=row["source"],
             paste_filename=row["filename"], content_hash=row["content_hash"],
             batch_id=batch_id, source="bulk", old=old, new=new,
             actor=reviewer or "system",
-        )
+        ))
         updated += 1
+
+    if paste_updates:
+        conn.executemany(
+            "UPDATE pastes SET triage_status = ?, triage_note = ?, "
+            "triage_reviewer = ?, triage_updated_at = ?, triage_auto = 0, "
+            "triage_source = '' WHERE id = ?",
+            paste_updates,
+        )
+    for start in range(0, len(meta_ids), 500):
+        chunk = meta_ids[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        conn.execute(
+            f"UPDATE paste_meta SET triage_stale = 0 "
+            f"WHERE triage_stale != 0 AND paste_id IN ({placeholders})",
+            chunk,
+        )
+    for start in range(0, len(suggestion_ids), 500):
+        chunk = suggestion_ids[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        conn.execute(
+            f"DELETE FROM triage_suggestions WHERE paste_id IN ({placeholders})",
+            chunk,
+        )
+    if event_rows:
+        conn.executemany(_TRIAGE_EVENT_INSERT_SQL, event_rows)
 
     conn.commit()
     return len(rows), updated, cursor, len(rows) < batch

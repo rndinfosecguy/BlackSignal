@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { lockScroll } from '../lib/scrollLock'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import Button from '../ui/Button'
+import Spinner from '../ui/Spinner'
 
 export interface BulkTriageFilters {
   q: string
@@ -187,6 +188,9 @@ export default function BulkTriage({
     && !toastDismissed
 
   const closePanel = () => {
+    // Keep the dialog open while the start request is in flight so the user
+    // sees the pending state and cannot accidentally start a hidden run.
+    if (starting) return
     // Closing after reading the summary should not raise the completion toast.
     // The toast is for runs that finish after the panel was closed.
     if (job && !job.running && job.batch_id) {
@@ -294,6 +298,7 @@ export default function BulkTriage({
   }
 
   const chooseStatus = (id: string) => {
+    if (starting) return
     setStatus(id)
     if (id === 'new') setNote('')
   }
@@ -331,8 +336,9 @@ export default function BulkTriage({
               </div>
               <button
                 onClick={closePanel}
+                disabled={starting}
                 aria-label="Close bulk triage"
-                className="text-lg leading-none text-subtle transition-colors hover:text-ink cursor-pointer"
+                className="text-lg leading-none text-subtle transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
               >
                 &times;
               </button>
@@ -409,7 +415,8 @@ export default function BulkTriage({
                           key={option.id}
                           type="button"
                           onClick={() => chooseStatus(option.id)}
-                          className={`rounded-panel border px-3 py-2 text-label font-medium transition-all cursor-pointer ${
+                          disabled={starting}
+                          className={`rounded-panel border px-3 py-2 text-label font-medium transition-all disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer ${
                             active ? '' : 'border-transparent text-subtle hover:bg-raised hover:text-muted'
                           }`}
                           style={active ? {
@@ -434,7 +441,7 @@ export default function BulkTriage({
                     onChange={e => setNote(e.target.value)}
                     maxLength={2000}
                     rows={2}
-                    disabled={status === 'new'}
+                    disabled={status === 'new' || starting}
                     placeholder={status === 'new' ? 'Reset clears the note' : 'Optional note applied to every selected paste'}
                     style={{ colorScheme: 'dark' }}
                     className="w-full resize-y rounded-panel border border-line bg-bg px-3 py-2 text-meta leading-relaxed text-ink outline-none transition-colors placeholder:text-subtle focus:border-accent disabled:opacity-50"
@@ -462,7 +469,8 @@ export default function BulkTriage({
                       onChange={e => setConfirmText(e.target.value)}
                       placeholder={CONFIRM_WORD}
                       aria-label={`Type ${CONFIRM_WORD} to confirm`}
-                      className="w-full rounded-control border border-line bg-bg px-3 py-2 text-meta text-ink outline-none transition-colors focus:border-accent"
+                      disabled={starting}
+                      className="w-full rounded-control border border-line bg-bg px-3 py-2 text-meta text-ink outline-none transition-colors focus:border-accent disabled:opacity-50"
                     />
                   </div>
                 )}
@@ -471,12 +479,28 @@ export default function BulkTriage({
                   <p role="alert" className="mt-2 text-label text-accent">{error}</p>
                 )}
 
+                {starting && (
+                  <div role="status" aria-live="polite"
+                    className="mt-4 flex items-start gap-2 rounded-control border border-info/25 bg-info/5 px-3 py-2 text-label leading-relaxed text-info/90">
+                    <Spinner size={14} className="mt-0.5 shrink-0" />
+                    <span>
+                      Preparing bulk triage for {matched.toLocaleString()} paste{matched === 1 ? '' : 's'}...
+                      Counting matches and creating the batch. Progress will appear when the run starts.
+                    </span>
+                  </div>
+                )}
+
                 <div className="mt-4 flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="sm" onClick={closePanel}>
+                  <Button variant="ghost" size="sm" onClick={closePanel} disabled={starting}>
                     Cancel
                   </Button>
-                  <Button variant="primary" size="sm" onClick={start} disabled={!canStart}>
-                    {starting ? 'Starting...' : `Apply to ${matched.toLocaleString()} pastes`}
+                  <Button variant="primary" size="sm" onClick={start}
+                    disabled={!canStart} aria-busy={starting}>
+                    {starting ? (
+                      <>
+                        <Spinner size={12} /> Starting...
+                      </>
+                    ) : `Apply to ${matched.toLocaleString()} pastes`}
                   </Button>
                 </div>
               </div>
