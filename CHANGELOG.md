@@ -6,6 +6,18 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.34.2] - 2026-12-19
+
+### Changed
+- Paste detail line numbers stay pinned to the left while long lines are
+  scrolled horizontally, with the opaque gutter covering scrolled text.
+- Search match navigation in paste details now also scrolls horizontally to
+  bring the active match into view beside the pinned line numbers.
+- Clicking the paste ID in paste details copies only the ID to the clipboard
+  and confirms with a toast.
+
+---
+
 ## [1.34.1] - 2026-12-16
 
 ### Fixed

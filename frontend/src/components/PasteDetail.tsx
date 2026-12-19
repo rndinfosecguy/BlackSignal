@@ -142,10 +142,23 @@ function PinIcon({ size = 12, filled = false }: { size?: number; filled?: boolea
 function scrollMarkIntoView(container: HTMLElement, mark: HTMLElement) {
   const containerRect = container.getBoundingClientRect()
   const markRect = mark.getBoundingClientRect()
-  const target = container.scrollTop
+  const targetTop = container.scrollTop
     + (markRect.top - containerRect.top)
     - (container.clientHeight - markRect.height) / 2
-  container.scrollTop = Math.max(0, target)
+  container.scrollTop = Math.max(0, targetTop)
+
+  const gutter = mark.closest('code')?.previousElementSibling
+  const gutterWidth = gutter instanceof HTMLElement
+    ? gutter.getBoundingClientRect().width
+    : 0
+  const markCenter = markRect.left - containerRect.left + markRect.width / 2
+  const visibleCenter = (container.clientWidth + gutterWidth) / 2
+  const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth)
+  const targetLeft = Math.min(
+    maxScrollLeft,
+    Math.max(0, container.scrollLeft + markCenter - visibleCenter),
+  )
+  container.scrollLeft = targetLeft
 }
 
 export default function PasteDetail({
@@ -156,6 +169,8 @@ export default function PasteDetail({
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
   const [mobileTab, setMobileTab] = useState<DetailTab>('content')
   const fetchReqId = useRef(0)
   const modalRef = useRef<HTMLDivElement | null>(null)
@@ -367,11 +382,46 @@ export default function PasteDetail({
     return () => window.removeEventListener('keydown', h)
   }, [onClose, confirmClose, llmLoading])
 
+  const showToast = (message: string) => {
+    setToastMessage(message)
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null)
+      toastTimerRef.current = null
+    }, 2500)
+  }
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+  }, [])
+
+  useEffect(() => {
+    setToastMessage(null)
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+  }, [id])
+
   const handleCopy = () => {
     if (!paste) return
     navigator.clipboard.writeText(paste.content).then(() => {
       setCopied(true); setTimeout(() => setCopied(false), 2000)
     }).catch(() => {})
+  }
+
+  const handleCopyId = () => {
+    if (!paste) return
+    if (!navigator.clipboard) {
+      showToast('Could not copy paste ID')
+      return
+    }
+    const pasteId = paste.filename || paste.id
+    navigator.clipboard.writeText(pasteId).then(() => {
+      showToast('Paste ID copied')
+    }).catch(() => {
+      showToast('Could not copy paste ID')
+    })
   }
 
   const handleDownload = () => {
@@ -929,23 +979,27 @@ export default function PasteDetail({
     () => visibleLines.map((lineHtml, i) => {
       const isSearchLine = searchMatchLines.has(i + 1)
       return (
-        <div key={i} className="flex items-start">
+        <div key={i} className="flex items-start pr-4">
+          <div
+            className="sticky left-0 z-10 flex shrink-0 self-stretch bg-bg"
+            style={{ paddingLeft: '1rem', paddingRight: '0.75rem' }}
+          >
+            <code
+              className="hljs block shrink-0 select-none text-right"
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 13,
+                lineHeight: 1.7,
+                color: isSearchLine ? 'var(--color-warning)' : 'var(--color-subtle)',
+                paddingRight: '0.75rem',
+                borderRight: '1px solid var(--color-line)',
+                ...(isSearchLine ? { backgroundColor: 'rgba(217,164,65,0.12)' } : {}),
+                ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
+              }}
+            >{i + 1}</code>
+          </div>
           <code
-            className="hljs block shrink-0 select-none text-right"
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: 13,
-              lineHeight: 1.7,
-              color: isSearchLine ? 'var(--color-warning)' : 'var(--color-subtle)',
-              paddingRight: '0.75rem',
-              marginRight: '0.75rem',
-              borderRight: '1px solid var(--color-line)',
-              ...(isSearchLine ? { backgroundColor: 'rgba(217,164,65,0.12)' } : {}),
-              ...(secretLines.has(i + 1) ? { borderLeft: '2px solid rgba(255,0,77,0.5)' } : {}),
-            }}
-          >{i + 1}</code>
-          <code
-            className="hljs block whitespace-pre flex-1 min-w-0"
+            className="hljs block whitespace-pre shrink-0"
             style={{ fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.7 }}
             dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
           />
@@ -1046,7 +1100,18 @@ export default function PasteDetail({
                 </button>
               )}
             </span>
-            <span className="text-meta text-subtle truncate max-w-[200px]" style={{ fontFamily: 'var(--font-mono)' }} title={paste?.filename}>{paste?.filename}</span>
+            {paste ? (
+              <button
+                type="button"
+                onClick={handleCopyId}
+                title={`Copy paste ID: ${paste.filename || paste.id}`}
+                aria-label={`Copy paste ID ${paste.filename || paste.id}`}
+                className="-mx-1 max-w-[220px] truncate rounded-control px-1 py-0.5 text-meta text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                {paste.filename || paste.id}
+              </button>
+            ) : null}
             {paste?.triage_status && (
               <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-label whitespace-nowrap"
                 style={{
@@ -1689,7 +1754,7 @@ export default function PasteDetail({
               </div>
             </div>
         <div ref={contentScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-4 pt-4 pb-4" style={{ colorScheme: 'dark' }}>
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-auto pt-4 pb-4" style={{ colorScheme: 'dark' }}>
           {loading ? (
             <div className="flex items-center justify-center h-32 text-subtle">Loading...</div>
           ) : fetchError ? (
@@ -1702,7 +1767,7 @@ export default function PasteDetail({
           ) : (
             <>
             {llmLoading && (
-              <div className="bg-surface border border-line rounded-panel p-4 mb-3">
+              <div className="mx-4 bg-surface border border-line rounded-panel p-4 mb-3">
                 <div className="flex items-center gap-3 text-meta text-subtle">
                   <span className="inline-block w-4 h-4 rounded-full border-2 border-transparent border-t-accent border-r-accent/60 animate-spin" />
                   Contacting LLM for analysis...
@@ -1710,12 +1775,12 @@ export default function PasteDetail({
               </div>
             )}
             {llmError && !llmLoading && (
-              <div className="bg-surface border border-line rounded-panel p-3 mb-3">
+              <div className="mx-4 bg-surface border border-line rounded-panel p-3 mb-3">
                 <div className="text-meta text-accent">LLM Error: {llmError}</div>
               </div>
             )}
             {llmResponseHtml && (
-              <div className="bg-surface border border-line rounded-panel p-4 mb-3">
+              <div className="mx-4 bg-surface border border-line rounded-panel p-4 mb-3">
                 <div className="flex items-center justify-between mb-2">
                   <div className="text-body font-medium text-ink">LLM analysis</div>
                   <Button variant="ghost" size="sm" onClick={handleDownloadSummary}>
@@ -1734,12 +1799,12 @@ export default function PasteDetail({
             {paste && (
               <div className="flex-1 min-w-0">
                 {isTruncated && (
-                  <div className="text-meta text-warning/80 px-3 py-2 mb-2 bg-surface rounded-control">
+                  <div className="mx-4 text-meta text-warning/80 px-3 py-2 mb-2 bg-surface rounded-control">
                     File is large - only first 2,000 lines or 200KB are shown.
                     Use the Download button to view the full content.
                   </div>
                 )}
-                {contentLines}
+                <div className="w-max min-w-full">{contentLines}</div>
               </div>
             )}
             </>
@@ -1748,6 +1813,13 @@ export default function PasteDetail({
 
           </div>
         </div>
+
+        {toastMessage && (
+          <div role="status" aria-live="polite"
+            className="fixed bottom-4 right-4 z-[60] rounded-panel border border-line bg-raised px-3 py-2 text-meta text-ink shadow-2xl">
+            {toastMessage}
+          </div>
+        )}
 
         {confirmClose && (
           <div className="absolute inset-0 z-30 flex items-center justify-center rounded-modal bg-bg/75 p-6"
