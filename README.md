@@ -24,13 +24,13 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 ## Features
 
 ### Dashboard
-![image](assets/example.jpg)
+![image](assets/example.png)
 
 ### Analyze Pastes
-![image](assets/example2.jpg)
+![image](assets/example2.png)
 
 ### Paste Details
-![image](assets/example3.jpg)
+![image](assets/example3.png)
 
 - **Search and browse** - FTS5 full-text search, source/type/secret/triage/date filters, grouping, priority and duplicate sorting, detailed paste view and CSV/JSON export.
 - **Sensitive-data detection** - regex and keyword scanning for technical and personal data, with finding details and inline content highlighting. See [Detection](docs/user-guide/detection.md).
