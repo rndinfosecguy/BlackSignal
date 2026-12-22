@@ -24,13 +24,19 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 ## Features
 
 ### Dashboard
-![image](assets/example.png)
+<a href="assets/example.png?raw=true">
+  <img src="assets/example.png" alt="Dashboard screenshot" width="720">
+</a>
 
 ### Analyze Pastes
-![image](assets/example2.png)
+<a href="assets/example2.png?raw=true">
+  <img src="assets/example2.png" alt="Analyze Pastes screenshot" width="720">
+</a>
 
 ### Paste Details
-![image](assets/example3.png)
+<a href="assets/example3.png?raw=true">
+  <img src="assets/example3.png" alt="Paste Details screenshot" width="720">
+</a>
 
 - **Search and browse** - FTS5 full-text search, source/type/secret/triage/date filters, grouping, priority and duplicate sorting, detailed paste view and CSV/JSON export.
 - **Sensitive-data detection** - regex and keyword scanning for technical and personal data, with finding details and inline content highlighting. See [Detection](docs/user-guide/detection.md).
