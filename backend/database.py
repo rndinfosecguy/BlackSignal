@@ -2357,19 +2357,35 @@ def _audit_cutoff(since_days: int) -> Optional[str]:
     ).replace("+00:00", "Z")
 
 
-def get_triage_activity(limit: int = 100, source: Optional[str] = None,
-                        since_days: int = 0) -> list[dict]:
-    """Recent triage events across all pastes, newest first."""
-    conn = get_conn()
+def _triage_activity_where(prefix: str, source: Optional[str],
+                           since_days: int, before_id: Optional[int] = None):
+    """Shared WHERE fragments/params for Activity queries."""
+    col = f"{prefix}." if prefix else ""
     where = []
     params: list = []
     cutoff = _audit_cutoff(since_days)
     if cutoff:
-        where.append("e.created_at >= ?")
+        where.append(f"{col}created_at >= ?")
         params.append(cutoff)
     if source:
-        where.append("e.source = ?")
+        where.append(f"{col}source = ?")
         params.append(source)
+    if before_id is not None:
+        where.append(f"{col}id < ?")
+        params.append(int(before_id))
+    return where, params
+
+
+def get_triage_activity(limit: int = 100, source: Optional[str] = None,
+                        since_days: int = 0,
+                        before_id: Optional[int] = None) -> list[dict]:
+    """Recent triage events across all pastes, newest first.
+
+    ``before_id`` pages strictly older events without creating gaps or
+    repeats when new events arrive.
+    """
+    conn = get_conn()
+    where, params = _triage_activity_where("e", source, since_days, before_id)
     sql = _EVENT_SELECT
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -2379,40 +2395,55 @@ def get_triage_activity(limit: int = 100, source: Optional[str] = None,
     return [_event_dict(r) for r in rows]
 
 
+def get_triage_activity_snapshot() -> int:
+    row = get_conn().execute(
+        "SELECT COALESCE(MAX(id), 0) FROM triage_events"
+    ).fetchone()
+    return int(row[0] or 0)
+
+
 def get_triage_activity_grouped(limit: int = 100,
                                 source: Optional[str] = None,
-                                since_days: int = 0) -> list[dict]:
+                                since_days: int = 0,
+                                before_id: Optional[int] = None,
+                                snapshot_id: Optional[int] = None) -> list[dict]:
     """Latest event per paste plus a change count, newest group first.
 
-    Group selection is bounded by ``since_days`` (0 = all time). Exact counts
-    are then looked up only for the selected pastes, so the whole audit table
-    does not need to be aggregated on every Activity load.
+    Group selection is bounded by ``since_days`` (0 = all time) and the
+    snapshot event id. Paging then keeps only groups whose latest event is
+    older than ``before_id``, so new events and older events of pastes already
+    shown cannot move, hide or duplicate a group between pages. Exact counts
+    are looked up only for the selected pastes.
     """
     conn = get_conn()
     limit = max(1, min(int(limit or 100), 1000))
-    where = []
-    params: list = []
-    cutoff = _audit_cutoff(since_days)
-    if cutoff:
-        where.append("created_at >= ?")
-        params.append(cutoff)
-    if source:
-        where.append("source = ?")
-        params.append(source)
-    where_sql = " WHERE " + " AND ".join(where) if where else ""
+    if snapshot_id is None:
+        snapshot_id = get_triage_activity_snapshot()
+    snapshot_id = int(snapshot_id)
 
+    where, params = _triage_activity_where("", source, since_days)
+    where.append("id <= ?")
+    params.append(snapshot_id)
+    where_sql = " WHERE " + " AND ".join(where)
+    having_sql = " HAVING MAX(id) < ?" if before_id is not None else ""
+    group_params = list(params)
+    if before_id is not None:
+        group_params.append(int(before_id))
+    group_params.append(limit)
     window_groups = conn.execute(
         "SELECT paste_id, MAX(id) AS latest_id FROM triage_events" + where_sql +
-        " GROUP BY paste_id ORDER BY latest_id DESC LIMIT ?",
-        params + [limit],
+        " GROUP BY paste_id" + having_sql +
+        " ORDER BY latest_id DESC LIMIT ?",
+        group_params,
     ).fetchall()
     if not window_groups:
         return []
 
     paste_ids = [g["paste_id"] for g in window_groups]
     placeholders = ",".join("?" for _ in paste_ids)
-    stats_where = [f"paste_id IN ({placeholders})"]
-    stats_params: list = list(paste_ids)
+    stats_where = [f"paste_id IN ({placeholders})", "id <= ?"]
+    stats_params: list = list(paste_ids) + [snapshot_id]
+    cutoff = _audit_cutoff(since_days)
     if cutoff:
         stats_where.append("created_at >= ?")
         stats_params.append(cutoff)
@@ -2446,6 +2477,20 @@ def get_triage_activity_grouped(limit: int = 100,
         event["last_at"] = stat["last_at"]
         out.append(event)
     return out
+
+
+def count_triage_activity(group_by: str = "paste",
+                          source: Optional[str] = None,
+                          since_days: int = 0) -> int:
+    """Total rows for the Activity view, ignoring pagination cursors."""
+    conn = get_conn()
+    where, params = _triage_activity_where("", source, since_days)
+    where_sql = " WHERE " + " AND ".join(where) if where else ""
+    expr = "COUNT(DISTINCT paste_id)" if group_by == "paste" else "COUNT(*)"
+    row = conn.execute(
+        f"SELECT {expr} FROM triage_events" + where_sql, params
+    ).fetchone()
+    return int(row[0] or 0)
 
 
 def get_triage_audit_info() -> dict:

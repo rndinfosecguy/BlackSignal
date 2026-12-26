@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fetchTriageActivity, fetchTriageHistory, undoTriageEvent } from '../hooks/usePastes'
 import type { TriageEvent } from '../hooks/usePastes'
 import Button from '../ui/Button'
@@ -158,6 +158,12 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   const [events, setEvents] = useState<TriageEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [total, setTotal] = useState<number | null>(null)
+  const [nextCursor, setNextCursor] = useState<number | null>(null)
+  const [snapshotId, setSnapshotId] = useState<number | null>(null)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const [moreError, setMoreError] = useState<string | null>(null)
+  const activityReqId = useRef(0)
   const [source, setSource] = useState('')
   const [grouped, setGrouped] = useState(true)
   const [windowDays, setWindowDays] = useState(90)
@@ -167,20 +173,61 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   const [historyById, setHistoryById] = useState<Record<string, TriageEvent[]>>({})
   const [historyLoading, setHistoryLoading] = useState<string | null>(null)
 
-  const load = (silent = false) => {
+  const load = async (silent = false) => {
+    const reqId = ++activityReqId.current
     if (!silent) setLoading(true)
     setError(null)
-    fetchTriageActivity(
-      100, source || undefined, grouped ? 'paste' : 'event', windowDays,
-    )
-      .then(setEvents)
-      .catch(() => setError('Failed to load triage activity'))
-      .finally(() => { if (!silent) setLoading(false) })
+    setMoreError(null)
+    setMoreLoading(false)
+    try {
+      const page = await fetchTriageActivity(
+        100, source || undefined, grouped ? 'paste' : 'event', windowDays,
+      )
+      if (reqId !== activityReqId.current) return
+      setEvents(page.events)
+      setTotal(page.total)
+      setNextCursor(page.next_before_id)
+      setSnapshotId(page.snapshot_id)
+    } catch {
+      if (reqId !== activityReqId.current) return
+      setError('Failed to load triage activity')
+    } finally {
+      if (reqId === activityReqId.current && !silent) setLoading(false)
+    }
+  }
+
+  const loadMore = async () => {
+    if (moreLoading || nextCursor === null) return
+    const reqId = activityReqId.current
+    setMoreLoading(true)
+    setMoreError(null)
+    try {
+      const page = await fetchTriageActivity(
+        100, source || undefined, grouped ? 'paste' : 'event', windowDays,
+        nextCursor, snapshotId,
+      )
+      if (reqId !== activityReqId.current) return
+      setEvents(prev => {
+        const seen = new Set(prev.map(ev => grouped ? ev.paste_id : ev.id))
+        return [
+          ...prev,
+          ...page.events.filter(ev => !seen.has(grouped ? ev.paste_id : ev.id)),
+        ]
+      })
+      if (page.total !== null) setTotal(page.total)
+      setNextCursor(page.next_before_id)
+      if (page.snapshot_id !== null) setSnapshotId(page.snapshot_id)
+    } catch {
+      if (reqId !== activityReqId.current) return
+      setMoreError('Failed to load more triage activity')
+    } finally {
+      if (reqId === activityReqId.current) setMoreLoading(false)
+    }
   }
 
   useEffect(() => {
     setExpanded(null)
-    load()
+    void load()
   }, [source, grouped, windowDays])
 
   const toggleHistory = async (pasteId: string) => {
@@ -239,13 +286,17 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     }
   }
 
+  const totalCount = total ?? events.length
+  const moreAvailable = nextCursor !== null &&
+    (total === null || events.length < totalCount)
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-meta text-subtle">
           {loading
             ? 'Loading activity...'
-            : `${events.length.toLocaleString()} ${grouped ? 'paste' : 'event'}${events.length === 1 ? '' : 's'} with triage activity ${windowDays === 0 ? 'of all time' : `in the last ${windowDays} days`}`}
+            : `Showing ${events.length.toLocaleString()} of ${totalCount.toLocaleString()} ${grouped ? 'paste' : 'event'}${totalCount === 1 ? '' : 's'} with triage activity ${windowDays === 0 ? 'of all time' : `in the last ${windowDays} days`}`}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-control border border-line p-0.5">
@@ -289,7 +340,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
               </optgroup>
             ))}
           </select>
-          <Button variant="ghost" size="sm" onClick={() => load()}>Refresh</Button>
+          <Button variant="ghost" size="sm" onClick={() => void load()}>Refresh</Button>
         </div>
       </div>
 
@@ -311,6 +362,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
           description="Manual decisions and automatic triage events will appear here."
         />
       ) : (
+        <>
         <div className="divide-y divide-line rounded-panel border border-line bg-surface">
           {events.map(ev => {
             const groupCount = ev.event_count ?? 1
@@ -349,6 +401,18 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             )
           })}
         </div>
+        {moreAvailable && (
+          <div className="flex flex-col items-center gap-2 pt-1">
+            <Button variant="secondary" size="sm" onClick={() => void loadMore()}
+              disabled={moreLoading}>
+              {moreLoading ? 'Loading...' : 'Load more'}
+            </Button>
+            {moreError && (
+              <div role="alert" className="text-label text-accent">{moreError}</div>
+            )}
+          </div>
+        )}
+        </>
       )}
     </div>
   )

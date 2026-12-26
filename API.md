@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **1.34.2**
+Current version: **1.35.0**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -30,7 +30,7 @@ Terms such as detection type, indicator and pivot are defined in the [glossary](
 | GET | `/api/triage/bulk/status` | Bulk triage progress: `{ running, current, total, updated, batch_id, status, note, error, cancelled, started_at, finished_at }` |
 | POST | `/api/triage/bulk/cancel` | Stop the current bulk run after the batch in progress. Applied changes remain undoable |
 | GET | `/api/pastes/{id}/triage/history` | Triage audit events for one paste, newest first. Optional `?limit=` (default 100, max 1000). Returns `{ events: [...] }` with old/new state, actor, source, `undoable`, `historical` and `content_changed` |
-| GET | `/api/triage/activity` | Recent triage activity. Optional `?limit=` (default 100, max 1000), `?source=` (`manual`, `reset`, `identical`, `auto_identical`, `llm_accept`, `auto_llm`, `undo`, `bulk`), `?group_by=paste\|event` (default `paste`) and `?since_days=` (default 90, `0` = all time). In `paste` mode returns the latest event per paste plus `event_count`, `first_at`, `last_at`; in `event` mode returns one row per event. Events that predate the current paste row (for example after a purge) or whose paste no longer exists have `historical: true` and are not undoable |
+| GET | `/api/triage/activity` | Recent triage activity. Optional `?limit=` (default 100, max 1000), `?source=` (`manual`, `reset`, `identical`, `auto_identical`, `llm_accept`, `auto_llm`, `undo`, `bulk`), `?group_by=paste\|event` (default `paste`), `?since_days=` (default 90, `0` = all time), `?before_id=` (next-page cursor from `next_before_id`) and `?snapshot_id=` (grouped paging snapshot from the first page). Returns `total`, the full matching count (distinct pastes in `paste` mode, events in `event` mode) on the first page and `null` when `before_id` is supplied, plus `next_before_id` for loading older rows and `snapshot_id` for grouped paging. In `paste` mode returns the latest event per paste plus `event_count`, `first_at`, `last_at`; in `event` mode returns one row per event. Events that predate the current paste row (for example after a purge) or whose paste no longer exists have `historical: true` and are not undoable |
 | POST | `/api/triage/events/{id}/undo` | Undo one event when it is still the latest decision for its paste. Returns `{ event_id, paste_id, restored, content_changed }` |
 | POST | `/api/triage/batches/{batch_id}/undo` | Undo every still-applicable event in a batch. Returns `{ batch_id, undone, skipped, content_changed }` |
 | GET | `/api/triage/audit` | Audit trail info: `{ events, oldest, newest, retention_days }`. `retention_days: 0` means keep forever |
@@ -48,7 +48,7 @@ Terms such as detection type, indicator and pivot are defined in the [glossary](
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear DB + full reindex). Returns 409 when an index run is active |
 | POST | `/api/purge/fast` | Fast purge for large databases. Deletes the database file and restarts the backend, then reindexes. Requires Docker (or `FAST_PURGE=1`). Returns `{ status, mode }`; 403 when unavailable and 409 while an index run is active |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "1.34.2" }` |
+| GET | `/api/version` | App version: `{ version: "1.35.0" }` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie |
 | GET | `/api/auth/session` | Session state: `{ authenticated: bool, username }` |

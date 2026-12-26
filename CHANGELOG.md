@@ -6,6 +6,25 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.35.0] - 2026-12-22
+
+### Added
+- Paste details now warn before discarding unsaved triage changes, with
+  options to keep editing, discard, or save and continue. Refreshing or
+  closing the tab with unsaved changes also triggers the browser warning.
+- Paste details now have previous/next navigation with position in the loaded
+  list, `J`/`K` shortcuts, and a Save and next action that saves triage and
+  moves on, staying put on the last paste.
+- Triage Activity now shows the real matching paste or event total and a
+  Load more button for older rows. Paging uses a stable cursor and snapshot,
+  and resets to the first page after filter changes, refresh or undo.
+
+### Performance
+- Activity totals are calculated only on the first page, and grouped paging
+  is bounded to the first-page snapshot.
+
+---
+
 ## [1.34.2] - 2026-12-19
 
 ### Changed

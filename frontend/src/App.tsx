@@ -173,6 +173,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [hasSecrets, setHasSecrets] = useState(false)
   const [groupBy, setGroupBy] = useState('')
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailNav, setDetailNav] = useState<{ ids: string[]; index: number } | null>(null)
   const [pivotTray, setPivotTray] = useState<PivotChip[]>([])
   const [savedOpen, setSavedOpen] = useState(false)
   const [dateFrom, setDateFrom] = useState('')
@@ -482,6 +483,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     setActiveIndicators(nextIndicators)
     setCurrentTab('pastes')
     setDetailId(null)
+    setDetailNav(null)
     setPivotTray([])
     applyAll({
       sources: nextSources,
@@ -572,6 +574,34 @@ function MainApp({ username, onLogout }: MainAppProps) {
     applyAll({ page: p })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [applyAll])
+
+  const closeDetail = useCallback(() => {
+    setDetailId(null)
+    setDetailNav(null)
+  }, [])
+
+  const openPasteFromList = useCallback((pasteId: string) => {
+    const ids = groupedData
+      ? groupedData.groups.flatMap(g => g.results.map(p => p.id))
+      : pastes.map(p => p.id)
+    const index = ids.indexOf(pasteId)
+    setDetailNav(index >= 0 ? { ids, index } : null)
+    setDetailId(pasteId)
+  }, [groupedData, pastes])
+
+  const openPasteFromActivity = useCallback((pasteId: string) => {
+    setDetailNav(null)
+    setDetailId(pasteId)
+  }, [])
+
+  const openRelatedFromDetail = useCallback((pasteId: string) => {
+    setDetailNav(prev => {
+      if (!prev) return prev
+      const index = prev.ids.indexOf(pasteId)
+      return index >= 0 ? { ids: prev.ids, index } : prev
+    })
+    setDetailId(pasteId)
+  }, [])
 
   const handleLlmReport = async () => {
     if (llmReportRunning) return
@@ -1232,7 +1262,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                         <span className="text-subtle">({g.total.toLocaleString()})</span>
                       </summary>
                       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {g.results.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={setDetailId} />)}
+                        {g.results.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={openPasteFromList} />)}
                       </div>
                       {g.total > g.results.length && (
                         <button onClick={() => {
@@ -1282,7 +1312,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                           first_seen={p.first_seen}
                           triage_status={p.triage_status}
                           duplicate_count={p.duplicate_count}
-                          onClick={setDetailId}
+                          onClick={openPasteFromList}
                         />
                       ))}
                     </tbody>
@@ -1290,7 +1320,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {pastes.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={setDetailId} />)}
+                  {pastes.map(p => <PasteCard key={`${p.source}:${p.id}`} {...p} onClick={openPasteFromList} />)}
                 </div>
               )}
               </div>
@@ -1320,7 +1350,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           )}
 
           {currentTab === 'reports' && <ReportArchive />}
-          {currentTab === 'activity' && <TriageActivity onOpenPaste={setDetailId} />}
+          {currentTab === 'activity' && <TriageActivity onOpenPaste={openPasteFromActivity} />}
           {currentTab === 'config' && (
             <ConfigTab
               onReindex={triggerReindex}
@@ -1341,9 +1371,15 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {detailId && <PasteDetail
         id={detailId}
-        onClose={() => setDetailId(null)}
+        navigation={detailNav ? {
+          position: detailNav.index + 1,
+          total: detailNav.ids.length,
+          previousId: detailNav.index > 0 ? detailNav.ids[detailNav.index - 1] : null,
+          nextId: detailNav.index < detailNav.ids.length - 1 ? detailNav.ids[detailNav.index + 1] : null,
+        } : null}
+        onClose={closeDetail}
         onTriageSaved={() => applyAll({})}
-        onOpenPaste={setDetailId}
+        onOpenPaste={openRelatedFromDetail}
         searchQuery={query}
         pivotTray={pivotTray}
         onAddPivot={addPivot}

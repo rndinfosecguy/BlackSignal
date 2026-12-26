@@ -75,11 +75,18 @@ interface PasteDetailData {
   duplicate_count?: number
   search_terms?: string[]
 }
+interface PasteNavigation {
+  position: number
+  total: number
+  previousId: string | null
+  nextId: string | null
+}
 interface Props {
   id: string
   onClose: () => void
   onTriageSaved?: () => void
   onOpenPaste?: (id: string) => void
+  navigation?: PasteNavigation | null
   searchQuery?: string
   pivotTray: PivotChip[]
   onAddPivot: (chip: PivotChip) => void
@@ -162,7 +169,7 @@ function scrollMarkIntoView(container: HTMLElement, mark: HTMLElement) {
 }
 
 export default function PasteDetail({
-  id, onClose, onTriageSaved, onOpenPaste, searchQuery = '',
+  id, onClose, onTriageSaved, onOpenPaste, navigation = null, searchQuery = '',
   pivotTray, onAddPivot, onRemovePivot, onApplyPivots, onClearPivots,
 }: Props) {
   const [paste, setPaste] = useState<PasteDetailData | null>(null)
@@ -224,8 +231,12 @@ export default function PasteDetail({
   const [llmLoading, setLlmLoading] = useState(false)
   const [llmResponse, setLlmResponse] = useState<string | null>(null)
   const [llmError, setLlmError] = useState<string | null>(null)
-  const [confirmClose, setConfirmClose] = useState(false)
   const llmAbortRef = useRef<AbortController | null>(null)
+  const [leaveRequest, setLeaveRequest] = useState<{ action: () => void } | null>(null)
+  const [leaveError, setLeaveError] = useState<string | null>(null)
+  const triageDirty = !!paste &&
+    (triageStatus !== (paste.triage_status || 'new') ||
+     triageNote !== (paste.triage_note || ''))
 
   useEffect(() => {
     const reqId = ++fetchReqId.current
@@ -348,19 +359,58 @@ export default function PasteDetail({
   // Drop the in-flight analysis request when the modal unmounts.
   useEffect(() => () => llmAbortRef.current?.abort(), [])
 
-  // If the analysis finishes or fails while the warning is open, dismiss it.
-  useEffect(() => {
-    if (!llmLoading) setConfirmClose(false)
-  }, [llmLoading])
-
-  // Closing while a single-paste analysis is running discards the result.
-  const handleCloseRequest = () => {
-    if (llmLoading) {
-      setConfirmClose(true)
+  const requestLeave = (action: () => void) => {
+    if (llmLoading || triageDirty) {
+      setLeaveError(null)
+      setLeaveRequest({ action })
       return
     }
-    onClose()
+    action()
   }
+
+  const cancelLeave = () => {
+    if (triageSaving) return
+    setLeaveRequest(null)
+    setLeaveError(null)
+  }
+
+  const discardAndLeave = () => {
+    if (!leaveRequest || triageSaving) return
+    const action = leaveRequest.action
+    if (llmLoading) llmAbortRef.current?.abort()
+    setLeaveRequest(null)
+    setLeaveError(null)
+    action()
+  }
+
+  const requestOpenPaste = (pasteId: string | null | undefined) => {
+    if (!pasteId || triageSaving || !onOpenPaste) return
+    const open = onOpenPaste
+    requestLeave(() => open(pasteId))
+  }
+
+  // If the analysis finishes or fails while the warning is open and there is
+  // no unsaved triage work, dismiss it.
+  useEffect(() => {
+    if (!llmLoading && !triageDirty) {
+      setLeaveRequest(null)
+      setLeaveError(null)
+    }
+  }, [llmLoading, triageDirty])
+
+  // Warn on refresh or tab close while triage changes are unsaved.
+  useEffect(() => {
+    if (!triageDirty) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [triageDirty])
+
+  // Closing, navigating away or applying the tray goes through one guard.
+  const handleCloseRequest = () => requestLeave(onClose)
 
   // Auto-grow the note composer.
   useEffect(() => {
@@ -370,17 +420,39 @@ export default function PasteDetail({
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`
   }, [triageNote, paste])
 
-  // Close the modal on Escape.
+  // Close the modal (or dismiss the leave warning) on Escape.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (confirmClose) { setConfirmClose(false); return }
-      if (llmLoading) { setConfirmClose(true); return }
-      onClose()
+      if (leaveRequest) {
+        cancelLeave()
+        return
+      }
+      requestLeave(onClose)
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [onClose, confirmClose, llmLoading])
+  }, [onClose, leaveRequest, llmLoading, triageDirty, triageSaving])
+
+  // J / K move to the next / previous paste in the loaded list.
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (leaveRequest || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (key !== 'j' && key !== 'k') return
+      const target = e.target
+      if (target instanceof HTMLElement &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
+           target.tagName === 'SELECT' || target.isContentEditable)) return
+      if (!navigation) return
+      const targetId = key === 'j' ? navigation.nextId : navigation.previousId
+      if (!targetId) return
+      e.preventDefault()
+      requestOpenPaste(targetId)
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [navigation, leaveRequest, llmLoading, triageDirty, triageSaving, onOpenPaste])
 
   const showToast = (message: string) => {
     setToastMessage(message)
@@ -645,7 +717,7 @@ export default function PasteDetail({
   }
 
   const openRelatedPaste = (pasteId: string) => {
-    if (onOpenPaste) onOpenPaste(pasteId)
+    requestOpenPaste(pasteId)
   }
 
   const handleRelatedMore = () => {
@@ -732,8 +804,11 @@ export default function PasteDetail({
     }
   }
 
-  const performSave = async (reset: boolean, applyAll: boolean) => {
-    if (!paste || triageSaving) return
+  const performSave = async (
+    reset: boolean,
+    applyAll: boolean,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!paste || triageSaving) return { ok: false, error: 'Save already in progress' }
     const status = reset ? 'new' : triageStatus
     const note = reset ? '' : triageNote
     setTriageSaving(true)
@@ -768,8 +843,11 @@ export default function PasteDetail({
       }
       if (historyOpen) void loadHistory()
       onTriageSaved?.()
+      return { ok: true }
     } catch (e: unknown) {
-      setTriageMsg(e instanceof Error ? e.message : 'Save failed')
+      const message = e instanceof Error ? e.message : 'Save failed'
+      setTriageMsg(message)
+      return { ok: false, error: message }
     } finally {
       setTriageSaving(false)
     }
@@ -779,6 +857,36 @@ export default function PasteDetail({
     if (!paste || triageSaving) return
     const applyAll = applyToIdentical && (paste.duplicate_count || 0) > 0
     performSave(false, applyAll)
+  }
+
+  const saveAndLeave = async () => {
+    if (!leaveRequest || !triageDirty || triageSaving) return
+    setLeaveError(null)
+    const action = leaveRequest.action
+    const applyAll = applyToIdentical && (paste?.duplicate_count || 0) > 0
+    const result = await performSave(false, applyAll)
+    if (!result.ok) {
+      setLeaveError(result.error || 'Save failed')
+      return
+    }
+    if (llmLoading) llmAbortRef.current?.abort()
+    setLeaveRequest(null)
+    setLeaveError(null)
+    action()
+  }
+
+  const handleSaveAndNext = async () => {
+    if (!paste || triageSaving || !triageDirty || !navigation) return
+    const nextId = navigation.nextId
+    const open = onOpenPaste
+    const applyAll = applyToIdentical && (paste.duplicate_count || 0) > 0
+    const result = await performSave(false, applyAll)
+    if (!result.ok) return
+    if (!nextId || !open) return
+    if (llmLoading) llmAbortRef.current?.abort()
+    setLeaveRequest(null)
+    setLeaveError(null)
+    open(nextId)
   }
 
   const handleAcceptSuggestion = async () => {
@@ -902,9 +1010,6 @@ export default function PasteDetail({
       : paste.triage_suggestion === 'escalated' ? '#ff004d' : '#3ecf7a',
     pct: Math.round((paste.triage_suggestion_confidence ?? 0) * 100),
   } : null
-  const triageDirty = !!paste &&
-    (triageStatus !== (paste.triage_status || 'new') ||
-     triageNote !== (paste.triage_note || ''))
   const canReset = triageStatus !== 'new' || triageNote !== ''
 
   const highlighted = useMemo(() => {
@@ -1133,6 +1238,32 @@ export default function PasteDetail({
             )}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {navigation && (
+              <div className="flex items-center gap-1" role="group" aria-label="Paste navigation">
+                <span className="px-1 text-label text-subtle tabular-nums whitespace-nowrap"
+                  title="Position in the loaded results">
+                  {navigation.position} of {navigation.total}
+                </span>
+                <IconButton
+                  label={navigation.previousId ? 'Previous paste (K)' : 'Previous paste'}
+                  onClick={() => requestOpenPaste(navigation.previousId)}
+                  disabled={!navigation.previousId || triageSaving}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m15 18-6-6 6-6" />
+                  </svg>
+                </IconButton>
+                <IconButton
+                  label={navigation.nextId ? 'Next paste (J)' : 'Next paste'}
+                  onClick={() => requestOpenPaste(navigation.nextId)}
+                  disabled={!navigation.nextId || triageSaving}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </IconButton>
+              </div>
+            )}
             <Button variant="secondary" size="sm"
               onClick={handleLlmSummarize}
               disabled={llmLoading || !llmConfigured}
@@ -1310,6 +1441,12 @@ export default function PasteDetail({
                   disabled={triageSaving || !triageDirty}>
                   {triageSaving ? 'Saving...' : 'Save'}
                 </Button>
+                {navigation && (
+                  <Button variant="secondary" size="sm" onClick={() => void handleSaveAndNext()}
+                    disabled={triageSaving || !triageDirty}>
+                    {triageSaving ? 'Saving...' : 'Save and next'}
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -1400,7 +1537,7 @@ export default function PasteDetail({
               chips={pivotTray}
               onRemove={onRemovePivot}
               onClear={onClearPivots}
-              onApply={onApplyPivots}
+              onApply={() => requestLeave(onApplyPivots)}
               onViewIndicator={handlePivot}
             />
           </div>
@@ -1821,28 +1958,44 @@ export default function PasteDetail({
           </div>
         )}
 
-        {confirmClose && (
+        {leaveRequest && (
           <div className="absolute inset-0 z-30 flex items-center justify-center rounded-modal bg-bg/75 p-6"
-            onClick={() => setConfirmClose(false)}>
-            <div role="dialog" aria-modal="true" aria-labelledby="close-analyzing-title"
+            onClick={cancelLeave}>
+            <div role="dialog" aria-modal="true" aria-labelledby="leave-paste-title"
               onClick={e => e.stopPropagation()}
               className="w-full max-w-sm rounded-modal border border-line-strong bg-raised p-5 shadow-2xl">
-              <div id="close-analyzing-title" className="text-body-lg font-medium text-accent">
-                Close while analyzing?
+              <div id="leave-paste-title" className="text-body-lg font-medium text-accent">
+                {triageDirty && llmLoading
+                  ? 'Leave with unsaved changes?'
+                  : triageDirty
+                    ? 'Discard unsaved triage changes?'
+                    : 'Close while analyzing?'}
               </div>
               <p className="mt-1.5 text-meta leading-relaxed text-muted">
-                The LLM analysis is still running. Closing this paste will discard the result
-                when it finishes.
+                {triageDirty && llmLoading
+                  ? 'This paste has unsaved triage changes, and the LLM analysis is still running. Leaving now will discard both.'
+                  : triageDirty
+                    ? 'This paste has unsaved triage changes. Leaving now will discard your decisions and note.'
+                    : 'The LLM analysis is still running. Closing this paste will discard the result when it finishes.'}
               </p>
-              <div className="mt-4 flex items-center justify-end gap-2">
-                <button onClick={() => setConfirmClose(false)}
-                  className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink cursor-pointer">
-                  Keep analyzing
+              {leaveError && (
+                <div role="alert" className="mt-2 text-meta text-accent">{leaveError}</div>
+              )}
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button autoFocus onClick={cancelLeave} disabled={triageSaving}
+                  className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  {llmLoading && !triageDirty ? 'Keep analyzing' : 'Keep editing'}
                 </button>
-                <button onClick={() => { llmAbortRef.current?.abort(); onClose() }}
-                  className="rounded-control border border-accent px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 cursor-pointer">
-                  Close anyway
+                <button onClick={discardAndLeave} disabled={triageSaving}
+                  className="rounded-control border border-accent px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  {triageDirty ? 'Discard' : 'Close anyway'}
                 </button>
+                {triageDirty && (
+                  <button onClick={() => void saveAndLeave()} disabled={triageSaving}
+                    className="rounded-control bg-accent px-3 py-1.5 text-meta text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                    {triageSaving ? 'Saving...' : 'Save and continue'}
+                  </button>
+                )}
               </div>
             </div>
           </div>

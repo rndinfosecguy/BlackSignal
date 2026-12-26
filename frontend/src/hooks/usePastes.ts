@@ -479,21 +479,50 @@ export async function fetchTriageHistory(id: string, limit = 100): Promise<Triag
   return data.events || []
 }
 
+export interface TriageActivityPage {
+  events: TriageEvent[]
+  total: number | null
+  next_before_id: number | null
+  snapshot_id: number | null
+}
+
 export async function fetchTriageActivity(
   limit = 100,
   source?: string,
   groupBy: 'paste' | 'event' = 'paste',
   sinceDays = 90,
-): Promise<TriageEvent[]> {
+  beforeId?: number | null,
+  snapshotId?: number | null,
+): Promise<TriageActivityPage> {
   const qp = new URLSearchParams({
     limit: String(limit),
     group_by: groupBy,
     since_days: String(sinceDays),
   })
   if (source) qp.set('source', source)
+  if (beforeId !== undefined && beforeId !== null) {
+    qp.set('before_id', String(beforeId))
+  }
+  if (snapshotId !== undefined && snapshotId !== null) {
+    qp.set('snapshot_id', String(snapshotId))
+  }
   const res = await fetch(`${API_BASE}/triage/activity?${qp.toString()}`)
-  const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
-  return data.events || []
+  const data = await readJsonResponse<{
+    events?: TriageEvent[]
+    total?: number | null
+    next_before_id?: number | null
+    snapshot_id?: number | null
+  }>(res)
+  return {
+    events: data.events || [],
+    total: typeof data.total === 'number' ? data.total : null,
+    next_before_id: typeof data.next_before_id === 'number'
+      ? data.next_before_id
+      : null,
+    snapshot_id: typeof data.snapshot_id === 'number'
+      ? data.snapshot_id
+      : null,
+  }
 }
 
 export async function undoTriageEvent(eventId: number): Promise<{

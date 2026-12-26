@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from functools import lru_cache
+from typing import Optional
 from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, Query, HTTPException, Body, Request
@@ -32,6 +33,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     get_triage_suggestion, delete_triage_suggestion, \
     ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
     get_triage_history, get_triage_activity, get_triage_activity_grouped, \
+    get_triage_activity_snapshot, count_triage_activity, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events, \
     list_saved_searches, create_saved_search, update_saved_search, \
@@ -1302,16 +1304,45 @@ def api_triage_activity(
     source: str = Query(None, description="Filter by event source"),
     group_by: str = Query("paste", description="'paste' (latest per paste) or 'event'"),
     since_days: int = Query(90, ge=0, le=3650, description="Activity window; 0 = all time"),
+    before_id: Optional[int] = Query(
+        None, ge=1, description="Return rows with id older than this cursor",
+    ),
+    snapshot_id: Optional[int] = Query(
+        None, ge=0,
+        description="Grouped paging snapshot from the first page response",
+    ),
 ):
     if group_by not in ("paste", "event"):
         raise HTTPException(status_code=400, detail="group_by must be 'paste' or 'event'")
+    snapshot = None
     if group_by == "paste":
+        snapshot = snapshot_id
+        if snapshot is None:
+            snapshot = get_triage_activity_snapshot()
         events = get_triage_activity_grouped(
-            limit=limit, source=source, since_days=since_days
+            limit=limit, source=source, since_days=since_days,
+            before_id=before_id, snapshot_id=snapshot,
         )
     else:
-        events = get_triage_activity(limit=limit, source=source, since_days=since_days)
-    return {"events": events, "group_by": group_by, "since_days": since_days}
+        events = get_triage_activity(
+            limit=limit, source=source, since_days=since_days, before_id=before_id
+        )
+    total = None
+    if before_id is None:
+        total = count_triage_activity(
+            group_by=group_by, source=source, since_days=since_days,
+        )
+    next_before_id = None
+    if events and len(events) == limit and (total is None or len(events) < total):
+        next_before_id = int(events[-1]["id"])
+    return {
+        "events": events,
+        "group_by": group_by,
+        "since_days": since_days,
+        "total": total,
+        "next_before_id": next_before_id,
+        "snapshot_id": snapshot,
+    }
 
 
 @app.post("/api/triage/events/{event_id}/undo")
