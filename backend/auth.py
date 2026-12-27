@@ -35,6 +35,10 @@ _rate_lock = threading.Lock()
 _failures: dict[str, list] = {}  # ip -> [count, first_ts]
 
 
+class ThrottledAuthError(Exception):
+    """Raised when a credential attempt hits the brute-force limiter."""
+
+
 # ── configuration ────────────────────────────────────────────────────────────
 
 def session_days() -> int:
@@ -46,6 +50,17 @@ def session_days() -> int:
 
 def cookie_secure() -> bool:
     return os.environ.get("AUTH_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
+
+
+def client_ip(request) -> str:
+    """Best-effort client IP for rate limiting and audit logs.
+
+    uvicorn rewrites ``request.client`` from ``X-Forwarded-For`` when the peer
+    is trusted (the bundled nginx). Without that rewrite, fall back to the
+    socket peer.
+    """
+    client = request.client
+    return client.host if client else "unknown"
 
 
 def _path(name: str) -> str:
@@ -212,8 +227,12 @@ def verify_session_token(token: str | None) -> str | None:
         return None
 
 
-def verify_basic(authorization: str | None) -> str | None:
-    """Verify an ``Authorization: Basic ...`` header. Returns username or None."""
+def verify_basic(authorization: str | None, ip: str = "unknown") -> str | None:
+    """Verify an ``Authorization: Basic ...`` header through the limiter.
+
+    Returns the username on success, or None for a missing/invalid/failed
+    attempt. Raises ThrottledAuthError when this IP is locked out.
+    """
     if not authorization:
         return None
     parts = authorization.split(None, 1)
@@ -226,7 +245,7 @@ def verify_basic(authorization: str | None) -> str | None:
     if ":" not in decoded:
         return None
     username, password = decoded.split(":", 1)
-    return verify_credentials(username, password)
+    return check_credentials_throttled(username, password, ip)
 
 
 # ── login throttling ─────────────────────────────────────────────────────────
@@ -262,3 +281,20 @@ def reset_failures(ip: str) -> None:
 def reset_rate_limits() -> None:
     with _rate_lock:
         _failures.clear()
+
+
+def check_credentials_throttled(username: str, password: str, ip: str) -> str | None:
+    """Verify credentials through the failure limiter.
+
+    Returns the username on success (and clears the failure counter), None on
+    failure (registering a failure). Raises ThrottledAuthError when the caller
+    must return 429 instead of attempting verification.
+    """
+    if is_rate_limited(ip):
+        raise ThrottledAuthError()
+    user = verify_credentials(username, password)
+    if user:
+        reset_failures(ip)
+        return user
+    register_failure(ip)
+    return None

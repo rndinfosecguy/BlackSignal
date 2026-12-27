@@ -705,7 +705,15 @@ async def auth_middleware(request: Request, call_next):
     token = request.cookies.get(auth.SESSION_COOKIE)
     user = auth.verify_session_token(token)
     if not user:
-        user = auth.verify_basic(request.headers.get("authorization"))
+        ip = auth.client_ip(request)
+        try:
+            user = auth.verify_basic(request.headers.get("authorization"), ip)
+        except auth.ThrottledAuthError:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many failed attempts — try again later"},
+                headers={"Retry-After": "60"},
+            )
     if not user:
         # JSON 401 without WWW-Authenticate — never trigger a browser popup.
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
@@ -715,17 +723,15 @@ async def auth_middleware(request: Request, call_next):
 
 @app.post("/api/auth/login")
 def api_auth_login(request: Request, body: dict = Body(...)):
-    ip = request.client.host if request.client else "unknown"
-    if auth.is_rate_limited(ip):
-        raise HTTPException(status_code=429, detail="Too many failed attempts — try again later")
-
+    ip = auth.client_ip(request)
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "")
-    user = auth.verify_credentials(username, password)
+    try:
+        user = auth.check_credentials_throttled(username, password, ip)
+    except auth.ThrottledAuthError:
+        raise HTTPException(status_code=429, detail="Too many failed attempts — try again later")
     if not user:
-        auth.register_failure(ip)
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    auth.reset_failures(ip)
 
     token = auth.create_session_token(user)
     resp = JSONResponse({"ok": True, "username": user})
@@ -747,7 +753,15 @@ def api_auth_session(request: Request):
     token = request.cookies.get(auth.SESSION_COOKIE)
     user = auth.verify_session_token(token)
     if not user:
-        user = auth.verify_basic(request.headers.get("authorization"))
+        ip = auth.client_ip(request)
+        try:
+            user = auth.verify_basic(request.headers.get("authorization"), ip)
+        except auth.ThrottledAuthError:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many failed attempts — try again later"},
+                headers={"Retry-After": "60", "Cache-Control": "no-store"},
+            )
     return JSONResponse(
         {"authenticated": bool(user), "username": user},
         headers={"Cache-Control": "no-store"},
@@ -2449,4 +2463,14 @@ if STATIC_DIR and os.path.exists(STATIC_DIR):
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, log_level="info")
+    # The bundled nginx proxies /api/ to 127.0.0.1:8000 and sets
+    # X-Forwarded-For / X-Forwarded-Proto. Trust them only from loopback so a
+    # direct client cannot spoof its IP (for example, to evade the limiter).
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=8000,
+        log_level="info",
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
+    )

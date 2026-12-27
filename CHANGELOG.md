@@ -6,6 +6,20 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.36.1] - 2026-12-27
+
+### Security
+- HTTP Basic authentication now shares the per-client-IP failed-attempt
+  limiter with login, returning 429 with Retry-After when throttled and
+  resetting failures after successful authentication.
+- Uvicorn now trusts proxy headers only from loopback, so rate limits use the
+  real client IP supplied by nginx while direct clients cannot spoof it.
+- nginx now sends a strict Content Security Policy and Permissions-Policy on
+  all responses, alongside the existing security headers. Google Fonts are
+  explicitly allowed in the font and style sources.
+
+---
+
 ## [1.36.0] - 2026-12-27
 
 ### Added
