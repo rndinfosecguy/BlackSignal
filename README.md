@@ -28,7 +28,7 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
   <img src="assets/example.png" alt="Dashboard screenshot" width="720">
 </a>
 
-### Analyze Pastes
+### Analyse Pastes
 <a href="assets/example2.png?raw=true">
   <img src="assets/example2.png" alt="Analyze Pastes screenshot" width="720">
 </a>
