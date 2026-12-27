@@ -31,17 +31,18 @@ const COLORS = {
   escalated: 'var(--color-accent)',
 }
 
-function MiniBar({ segments, total }: {
+function MiniBar({ segments, total, scaleTotal }: {
   segments: { label: string; value: number; color: string }[]
   total: number
+  scaleTotal: number
 }) {
-  if (total <= 0) {
+  if (total <= 0 || scaleTotal <= 0) {
     return <div className="h-1.5 rounded-full bg-line" />
   }
   return (
     <div className="flex h-1.5 overflow-hidden rounded-full bg-line">
       {segments.map(segment => {
-        const share = (segment.value / total) * 100
+        const share = (segment.value / scaleTotal) * 100
         if (share <= 0) return null
         return (
           <div key={segment.label}
@@ -101,6 +102,9 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
     )
   }
 
+  const maxSourceTotal = Math.max(0, ...data.sources.map(s => s.total))
+  const maxTypeTotal = Math.max(0, ...data.types.map(item => item.total))
+
   return (
     <Panel>
       <div className="p-4 lg:p-5">
@@ -123,7 +127,7 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
                   title={`${s.source}: ${s.total.toLocaleString()} total, ${s.reviewed.toLocaleString()} reviewed, ${s.false_positive.toLocaleString()} false positive, ${s.escalated.toLocaleString()} needs action, ${s.untriaged.toLocaleString()} needs triage`}>
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: sourceColor(s.source) }} />
                   <span className="w-24 shrink-0 truncate text-meta text-muted">{s.source}</span>
-                  <span className="min-w-0 flex-1"><MiniBar segments={segments} total={s.total} /></span>
+                  <span className="min-w-0 flex-1"><MiniBar segments={segments} total={s.total} scaleTotal={maxSourceTotal} /></span>
                   <span className="w-12 shrink-0 text-right text-meta text-subtle tabular-nums">{s.total.toLocaleString()}</span>
                 </button>
               )
@@ -146,7 +150,7 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
                   title={`${item.type}: ${item.total.toLocaleString()} triaged pastes, ${item.reviewed.toLocaleString()} reviewed, ${item.false_positive.toLocaleString()} false positive, ${item.escalated.toLocaleString()} needs action`}>
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-subtle" />
                   <span className="w-28 shrink-0 truncate text-meta text-muted">{item.type}</span>
-                  <span className="min-w-0 flex-1"><MiniBar segments={segments} total={item.total} /></span>
+                  <span className="min-w-0 flex-1"><MiniBar segments={segments} total={item.total} scaleTotal={maxTypeTotal} /></span>
                   <span className="w-12 shrink-0 text-right text-meta text-subtle tabular-nums">{item.total.toLocaleString()}</span>
                 </button>
               )

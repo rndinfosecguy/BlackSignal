@@ -33,7 +33,7 @@ export interface PasteResult {
   has_passwords: boolean; has_secrets: boolean
   secret_types: string[]
   secrets_detail: { type: string; line: number; match: string }[] | null
-  first_seen: string; snippet: string
+  first_seen: string; snippet: string; snippet_terms?: string[]
   triage_status?: string
   triage_note?: string
   triage_reviewer?: string
@@ -112,10 +112,10 @@ async function readJsonResponse<T>(res: Response): Promise<T> {
   return await res.json() as T
 }
 
-export function usePastes() {
+export function usePastes(initialFilters: FilterState = {}) {
   const [pastes, setPastes] = useState<PasteResult[]>([])
   const [total, setTotal] = useState(0)
-  const [page, setPage] = useState(1)
+  const [page, setPage] = useState(initialFilters.page || 1)
   const [totalPages, setTotalPages] = useState(1)
   const [loading, setLoading] = useState(false)
   const [sources, setSources] = useState<SourceCount[]>([])
@@ -139,7 +139,7 @@ export function usePastes() {
   const reindexTriggeredRef = useRef(false)
   // Last applied filter state, so background refreshes (e.g. after an index
   // run) keep the active filters instead of silently resetting the counters.
-  const lastFilterRef = useRef<FilterState>({ page: 1 })
+  const lastFilterRef = useRef<FilterState>({ page: 1, ...initialFilters })
 
   const fetchPastes = useCallback(async (state: FilterState) => {
     const reqId = ++pastesReqId.current
@@ -278,13 +278,21 @@ export function usePastes() {
           ])
           if (!cancelled) {
             if (v) setVersion(v.version)
-            fetchPastes({ ...current, page: 1 })
+            if (current.groupBy) {
+              fetchGroupedPastes(current)
+            } else {
+              fetchPastes({ ...current, page: current.page || 1 })
+            }
           }
         }
         // Index just completed — refresh data and show result
         if (justFinished && dataLoaded) {
           const current = lastFilterRef.current
-          fetchPastes({ ...current, page: 1 })
+          if (current.groupBy) {
+            fetchGroupedPastes(current)
+          } else {
+            fetchPastes({ ...current, page: 1 })
+          }
           Promise.all([
             fetchSources(current.types),
             fetchTypes(current.sources),
@@ -313,7 +321,7 @@ export function usePastes() {
       cancelled = true
       if (timeout) clearTimeout(timeout)
     }
-  }, [fetchPastes, fetchSources, fetchTypes, fetchSecretTypes])
+  }, [fetchPastes, fetchGroupedPastes, fetchSources, fetchTypes, fetchSecretTypes])
 
   const triggerReindex = useCallback(async (mode: string = 'standard') => {
     reindexTriggeredRef.current = true
@@ -469,11 +477,27 @@ export interface TriageEvent {
   event_count?: number
   first_at?: string
   last_at?: string
+  paste_count?: number
+  actor_count?: number
+  old_status_count?: number
+  new_status_count?: number
+  active_event_count?: number
 }
 
 export async function fetchTriageHistory(id: string, limit = 100): Promise<TriageEvent[]> {
   const res = await fetch(
     `${API_BASE}/pastes/${encodeURIComponent(id)}/triage/history?limit=${limit}`,
+  )
+  const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
+  return data.events || []
+}
+
+export async function fetchTriageBatchEvents(
+  batchId: string,
+  limit = 1000,
+): Promise<TriageEvent[]> {
+  const res = await fetch(
+    `${API_BASE}/triage/batches/${encodeURIComponent(batchId)}/events?limit=${limit}`,
   )
   const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
   return data.events || []
@@ -489,7 +513,7 @@ export interface TriageActivityPage {
 export async function fetchTriageActivity(
   limit = 100,
   source?: string,
-  groupBy: 'paste' | 'event' = 'paste',
+  groupBy: 'run' | 'paste' | 'event' = 'paste',
   sinceDays = 90,
   beforeId?: number | null,
   snapshotId?: number | null,

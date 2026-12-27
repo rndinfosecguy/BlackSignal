@@ -6,6 +6,43 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.36.0] - 2026-12-27
+
+### Added
+- Paste details now show an unsaved triage changes indicator and summarize the
+  exact status and note edits in the leave warning, including when an LLM
+  analysis is still running.
+- Search results now use centered FTS5 snippets for the matching terms, with
+  matched surface words, accents, stems and phrases highlighted in cards and
+  list view. Grouped results receive the same snippets and `snippet_terms`.
+- Triage Activity now defaults to a Runs view that collapses batch operations
+  into one row with paste/event counts, time range, actor and status summary,
+  expandable event details and batch Undo. One row per paste and Every event
+  remain available. Added `GET /api/triage/batches/{batch_id}/events`.
+- Workspace state now lives in URLs for tabs, search, filters, sorting,
+  grouping, dates, page and open paste. Refreshing or sharing a URL restores
+  the view, and browser Back/Forward navigate the workspace.
+
+### Changed
+- Save, Save and next, Reset and Save and continue now show progress only on
+  the active control while other actions remain disabled with their normal
+  labels.
+- Dashboard percentages use decimal or `<0.1%` formatting for small nonzero
+  values and `<100%` for near-complete values. Triage outcome bars share a
+  common scale per column.
+- Paste detail navigation now says `X of Y on this page`, labels loaded-page
+  boundaries, shows a Related copy state with Back to list for copies outside
+  the loaded list, and hides list-only actions there.
+- Disabled controls have slightly higher contrast, subtle labels are brighter,
+  mobile touch targets are larger, and the mobile tab strip has a scroll fade.
+
+### Performance
+- Search snippet generation runs only for query results on the current page,
+  and Activity totals are still calculated only on the first page. Run paging
+  is bounded by the first-page snapshot.
+
+---
+
 ## [1.35.0] - 2026-12-22
 
 ### Added

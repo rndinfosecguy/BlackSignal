@@ -221,11 +221,11 @@ export default function ReportArchive() {
             </p>
             <div className="mt-4 flex items-center justify-end gap-2">
               <button onClick={() => setConfirmPurgeAll(false)} disabled={purging}
-                className="rounded-control px-2.5 py-1.5 text-xs text-subtle transition-colors hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                className="rounded-control px-2.5 py-1.5 text-xs text-subtle transition-colors hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 Cancel
               </button>
               <button onClick={handlePurgeAll} disabled={purging}
-                className="rounded-control bg-accent px-3.5 py-1.5 text-xs font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                className="rounded-control bg-accent px-3.5 py-1.5 text-xs font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 {purging ? 'Purging...' : 'Purge all'}
               </button>
             </div>

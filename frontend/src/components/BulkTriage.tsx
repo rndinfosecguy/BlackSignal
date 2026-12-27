@@ -338,7 +338,7 @@ export default function BulkTriage({
                 onClick={closePanel}
                 disabled={starting}
                 aria-label="Close bulk triage"
-                className="text-lg leading-none text-subtle transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                className="text-lg leading-none text-subtle transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
               >
                 &times;
               </button>

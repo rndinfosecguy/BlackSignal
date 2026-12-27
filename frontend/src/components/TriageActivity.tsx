@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchTriageActivity, fetchTriageHistory, undoTriageEvent } from '../hooks/usePastes'
+import { fetchTriageActivity, fetchTriageHistory, fetchTriageBatchEvents, undoTriageEvent, undoTriageBatch } from '../hooks/usePastes'
 import type { TriageEvent } from '../hooks/usePastes'
 import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
@@ -57,6 +57,7 @@ interface EventCardProps {
   groupCount?: number
   expanded?: boolean
   nested?: boolean
+  showPaste?: boolean
   hideUndo?: boolean
   filtered?: boolean
   undoBusy: number | null
@@ -67,7 +68,8 @@ interface EventCardProps {
 
 function EventCard({
   ev, grouped, groupCount = 1, expanded = false, nested = false,
-  hideUndo = false, filtered = false, undoBusy, onUndo, onToggleHistory, onOpenPaste,
+  showPaste = false, hideUndo = false, filtered = false, undoBusy, onUndo,
+  onToggleHistory, onOpenPaste,
 }: EventCardProps) {
   const oldOpt = statusOf(ev.old_status)
   const newOpt = statusOf(ev.new_status)
@@ -81,7 +83,7 @@ function EventCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-label text-subtle">
           <span className="text-muted">{SOURCE_LABELS[ev.source] || ev.source}</span>
-          {!nested && (
+          {(!nested || showPaste) && (
             ev.historical ? (
               <span className="max-w-[320px] truncate text-body text-ink"
                 style={{ fontFamily: 'var(--font-mono)' }}
@@ -97,7 +99,7 @@ function EventCard({
               </button>
             )
           )}
-          {!nested && ev.historical && (
+          {(!nested || showPaste) && ev.historical && (
             <span className="text-warning"
               title="This event predates the current paste row or index generation. It is kept as historical audit data.">
               historical
@@ -150,6 +152,129 @@ function EventCard({
   )
 }
 
+
+function runTimeRange(ev: TriageEvent): string {
+  const start = ev.first_at || ev.created_at
+  const end = ev.last_at || ev.created_at
+  const startText = new Date(start).toLocaleString()
+  const endText = new Date(end).toLocaleString()
+  return startText === endText ? startText : `${startText} – ${endText}`
+}
+
+interface RunCardProps {
+  ev: TriageEvent
+  expanded: boolean
+  events: TriageEvent[]
+  eventsLoading: boolean
+  undoBusy: boolean
+  onToggle: (batchId: string) => void
+  onUndo: (batchId: string) => void
+  onOpenPaste?: (id: string) => void
+}
+
+function RunCard({
+  ev, expanded, events, eventsLoading, undoBusy, onToggle, onUndo, onOpenPaste,
+}: RunCardProps) {
+  const batchId = ev.batch_id
+  const pasteCount = ev.paste_count ?? 1
+  const eventCount = ev.event_count ?? 1
+  const actorCount = ev.actor_count ?? 1
+  const activeCount = ev.active_event_count ?? 0
+  const allUndone = activeCount === 0
+  const newMixed = (ev.new_status_count ?? 1) > 1
+  const oldMixed = (ev.old_status_count ?? 1) > 1
+  const oldOpt = statusOf(ev.old_status)
+  const newOpt = statusOf(ev.new_status)
+  const countText = pasteCount === eventCount
+    ? `${pasteCount.toLocaleString()} paste${pasteCount === 1 ? '' : 's'}`
+    : `${pasteCount.toLocaleString()} paste${pasteCount === 1 ? '' : 's'} · ${eventCount.toLocaleString()} event${eventCount === 1 ? '' : 's'}`
+
+  return (
+    <div className={`${allUndone ? 'opacity-60' : ''} px-4 py-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-label text-subtle">
+          <span className="text-muted">{SOURCE_LABELS[ev.source] || ev.source}</span>
+          <span className="rounded bg-raised px-1.5 py-0.5 text-label text-subtle"
+            style={{ fontFamily: 'var(--font-mono)' }} title={`Batch ${batchId}`}>
+            batch {batchId.slice(0, 8)}
+          </span>
+          <span className="text-body text-ink" title={`${pasteCount.toLocaleString()} pastes, ${eventCount.toLocaleString()} events`}>
+            {countText}
+          </span>
+          <span>{runTimeRange(ev)}</span>
+          {ev.actor && (
+            <span title={actorCount > 1 ? `${actorCount.toLocaleString()} actors` : ev.actor}>
+              · {ev.actor}{actorCount > 1 ? ` +${(actorCount - 1).toLocaleString()} more` : ''}
+            </span>
+          )}
+          {allUndone && <span className="text-subtle">undone</span>}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => onToggle(batchId)}>
+            {expanded ? 'Hide events' : 'Show events'}
+          </Button>
+          {activeCount > 0 && (
+            <Button variant="danger" size="sm" onClick={() => onUndo(batchId)}
+              disabled={undoBusy}>
+              {undoBusy ? 'Undoing...' : 'Undo'}
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-meta">
+        {newMixed ? (
+          <span className="text-muted">Multiple outcomes across {eventCount.toLocaleString()} events</span>
+        ) : (
+          <>
+            {oldMixed ? (
+              <span className="text-muted">Mixed previous statuses</span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: oldOpt.color }} />
+                <span className="text-muted">{oldOpt.label}</span>
+              </span>
+            )}
+            <span className="text-subtle">→</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: newOpt.color }} />
+              <span className="text-ink">{newOpt.label}</span>
+            </span>
+          </>
+        )}
+        {ev.new_note && ev.new_note !== ev.old_note && (
+          <span className="truncate text-subtle" title={ev.new_note}>· {ev.new_note}</span>
+        )}
+      </div>
+      {expanded && (
+        <div className="ml-2 mt-2 space-y-1 border-l border-line pb-3 pl-3">
+          {eventsLoading ? (
+            <div className="py-1 text-label text-subtle">Loading events...</div>
+          ) : events.length === 0 ? (
+            <div className="py-1 text-label text-subtle">No events found.</div>
+          ) : events.map(h => (
+            <EventCard
+              key={h.id}
+              ev={h}
+              grouped={false}
+              nested
+              showPaste
+              hideUndo
+              undoBusy={0}
+              onUndo={() => {}}
+              onOpenPaste={onOpenPaste}
+            />
+          ))}
+          {!eventsLoading && events.length > 0 && eventCount > events.length && (
+            <div className="pt-1 text-label text-subtle">
+              Showing first {events.length.toLocaleString()} of {eventCount.toLocaleString()} events.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface Props {
   onOpenPaste?: (id: string) => void
 }
@@ -165,13 +290,16 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   const [moreError, setMoreError] = useState<string | null>(null)
   const activityReqId = useRef(0)
   const [source, setSource] = useState('')
-  const [grouped, setGrouped] = useState(true)
+  const [view, setView] = useState<'run' | 'paste' | 'event'>('run')
   const [windowDays, setWindowDays] = useState(90)
   const [undoBusy, setUndoBusy] = useState<number | null>(null)
+  const [undoBatchBusy, setUndoBatchBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [historyById, setHistoryById] = useState<Record<string, TriageEvent[]>>({})
   const [historyLoading, setHistoryLoading] = useState<string | null>(null)
+
+  const apiGroupBy = view === 'paste' ? 'paste' : view === 'event' ? 'event' : 'run'
 
   const load = async (silent = false) => {
     const reqId = ++activityReqId.current
@@ -181,7 +309,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     setMoreLoading(false)
     try {
       const page = await fetchTriageActivity(
-        100, source || undefined, grouped ? 'paste' : 'event', windowDays,
+        100, source || undefined, apiGroupBy, windowDays,
       )
       if (reqId !== activityReqId.current) return
       setEvents(page.events)
@@ -196,6 +324,12 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     }
   }
 
+  const activityKey = (ev: TriageEvent) => {
+    if (view === 'paste') return `paste:${ev.paste_id}`
+    if (view === 'run' && ev.batch_id) return `batch:${ev.batch_id}`
+    return `event:${ev.id}`
+  }
+
   const loadMore = async () => {
     if (moreLoading || nextCursor === null) return
     const reqId = activityReqId.current
@@ -203,15 +337,15 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     setMoreError(null)
     try {
       const page = await fetchTriageActivity(
-        100, source || undefined, grouped ? 'paste' : 'event', windowDays,
+        100, source || undefined, apiGroupBy, windowDays,
         nextCursor, snapshotId,
       )
       if (reqId !== activityReqId.current) return
       setEvents(prev => {
-        const seen = new Set(prev.map(ev => grouped ? ev.paste_id : ev.id))
+        const seen = new Set(prev.map(activityKey))
         return [
           ...prev,
-          ...page.events.filter(ev => !seen.has(grouped ? ev.paste_id : ev.id)),
+          ...page.events.filter(ev => !seen.has(activityKey(ev))),
         ]
       })
       if (page.total !== null) setTotal(page.total)
@@ -228,40 +362,66 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   useEffect(() => {
     setExpanded(null)
     void load()
-  }, [source, grouped, windowDays])
+  }, [source, view, windowDays])
 
-  const toggleHistory = async (pasteId: string) => {
-    if (expanded === pasteId) {
+  const toggleExpanded = async (
+    key: string,
+    loader: () => Promise<TriageEvent[]>,
+    errorFallback: string,
+  ) => {
+    if (expanded === key) {
       setExpanded(null)
       return
     }
-    setExpanded(pasteId)
-    if (historyById[pasteId]) return
-    setHistoryLoading(pasteId)
+    setExpanded(key)
+    if (historyById[key]) return
+    setHistoryLoading(key)
     setMsg(null)
     try {
-      const rows = await fetchTriageHistory(pasteId, 1000)
-      setHistoryById(prev => ({ ...prev, [pasteId]: rows }))
+      const rows = await loader()
+      setHistoryById(prev => ({ ...prev, [key]: rows }))
     } catch (e: unknown) {
-      setMsg(e instanceof Error ? e.message : 'Failed to load history')
+      setMsg(e instanceof Error ? e.message : errorFallback)
     } finally {
       setHistoryLoading(null)
     }
   }
 
-  const reloadHistory = async (pasteId: string) => {
-    if (expanded !== pasteId) {
+  const togglePasteHistory = (pasteId: string) => {
+    const key = `paste:${pasteId}`
+    void toggleExpanded(
+      key,
+      () => fetchTriageHistory(pasteId, 1000),
+      'Failed to load history',
+    )
+  }
+
+  const toggleBatchEvents = (batchId: string) => {
+    const key = `batch:${batchId}`
+    void toggleExpanded(
+      key,
+      () => fetchTriageBatchEvents(batchId, 1000),
+      'Failed to load batch events',
+    )
+  }
+
+  const reloadExpanded = async (
+    key: string,
+    loader: () => Promise<TriageEvent[]>,
+  ) => {
+    if (expanded !== key) {
       setHistoryById(prev => {
+        if (!(key in prev)) return prev
         const next = { ...prev }
-        delete next[pasteId]
+        delete next[key]
         return next
       })
       return
     }
-    setHistoryLoading(pasteId)
+    setHistoryLoading(key)
     try {
-      const rows = await fetchTriageHistory(pasteId, 1000)
-      setHistoryById(prev => ({ ...prev, [pasteId]: rows }))
+      const rows = await loader()
+      setHistoryById(prev => ({ ...prev, [key]: rows }))
     } catch {
       /* the feed refresh below is enough */
     } finally {
@@ -277,8 +437,11 @@ export default function TriageActivity({ onOpenPaste }: Props) {
       setMsg(res.content_changed
         ? 'Change undone. Content changed since that decision.'
         : 'Change undone.')
-      load(true)
-      await reloadHistory(pasteId)
+      await load(true)
+      await reloadExpanded(
+        `paste:${pasteId}`,
+        () => fetchTriageHistory(pasteId, 1000),
+      )
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : 'Undo failed')
     } finally {
@@ -286,38 +449,68 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     }
   }
 
+  const handleUndoBatch = async (batchId: string) => {
+    setUndoBatchBusy(batchId)
+    setMsg(null)
+    try {
+      const res = await undoTriageBatch(batchId)
+      setMsg(
+        `Undid ${res.undone} change${res.undone === 1 ? '' : 's'}`
+        + (res.skipped > 0 ? `, skipped ${res.skipped}` : '')
+        + (res.content_changed > 0 ? ', content changed since review' : ''),
+      )
+      await load(true)
+      await reloadExpanded(
+        `batch:${batchId}`,
+        () => fetchTriageBatchEvents(batchId, 1000),
+      )
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : 'Undo failed')
+    } finally {
+      setUndoBatchBusy(null)
+    }
+  }
+
   const totalCount = total ?? events.length
   const moreAvailable = nextCursor !== null &&
     (total === null || events.length < totalCount)
+  const windowText = windowDays === 0
+    ? 'of all time'
+    : `in the last ${windowDays} days`
+  const noun = view === 'run'
+    ? (totalCount === 1 ? 'activity entry' : 'activity entries')
+    : `${view === 'paste' ? 'paste' : 'event'}${totalCount === 1 ? '' : 's'}`
+  const summary = view === 'run'
+    ? `Showing ${events.length.toLocaleString()} of ${totalCount.toLocaleString()} ${noun} ${windowText}`
+    : `Showing ${events.length.toLocaleString()} of ${totalCount.toLocaleString()} ${noun} with triage activity ${windowText}`
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-meta text-subtle">
-          {loading
-            ? 'Loading activity...'
-            : `Showing ${events.length.toLocaleString()} of ${totalCount.toLocaleString()} ${grouped ? 'paste' : 'event'}${totalCount === 1 ? '' : 's'} with triage activity ${windowDays === 0 ? 'of all time' : `in the last ${windowDays} days`}`}
+          {loading ? 'Loading activity...' : summary}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-control border border-line p-0.5">
-            <button onClick={() => setGrouped(true)}
-              className={`rounded px-2 py-1 text-label transition-all cursor-pointer ${
-                grouped ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
-              }`}>
-              One row per paste
-            </button>
-            <button onClick={() => setGrouped(false)}
-              className={`rounded px-2 py-1 text-label transition-all cursor-pointer ${
-                !grouped ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
-              }`}>
-              Every event
-            </button>
+          <div className="flex rounded-control border border-line p-0.5" role="group" aria-label="Activity view">
+            {([
+              { id: 'run', label: 'Runs', title: 'Collapse batch operations into one row' },
+              { id: 'paste', label: 'One row per paste', title: 'Latest event per paste' },
+              { id: 'event', label: 'Every event', title: 'One row per event' },
+            ] as const).map(option => (
+              <button key={option.id} onClick={() => setView(option.id)}
+                title={option.title}
+                className={`inline-flex min-h-9 items-center rounded px-2 py-1 text-label transition-all cursor-pointer sm:min-h-0 ${
+                  view === option.id ? 'bg-raised text-ink' : 'text-muted hover:text-ink'
+                }`}>
+                {option.label}
+              </button>
+            ))}
           </div>
           <select
             value={windowDays}
             onChange={e => setWindowDays(Number(e.target.value))}
             style={{ colorScheme: 'dark' }}
-            className="h-8 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none"
+            className="h-9 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none sm:h-8"
           >
             <option value={7}>Last 7 days</option>
             <option value={30}>Last 30 days</option>
@@ -329,7 +522,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             value={source}
             onChange={e => setSource(e.target.value)}
             style={{ colorScheme: 'dark' }}
-            className="h-8 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none"
+            className="h-9 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none sm:h-8"
           >
             <option value="">All sources</option>
             {FILTER_GROUPS.map(group => (
@@ -359,32 +552,63 @@ export default function TriageActivity({ onOpenPaste }: Props) {
       ) : events.length === 0 ? (
         <EmptyState
           title="No triage activity yet"
-          description="Manual decisions and automatic triage events will appear here."
+          description="Manual decisions, batch runs, and automatic triage events will appear here."
         />
       ) : (
         <>
         <div className="divide-y divide-line rounded-panel border border-line bg-surface">
-          {events.map(ev => {
-            const groupCount = ev.event_count ?? 1
-            const isExpanded = grouped && expanded === ev.paste_id
+          {view === 'run' ? events.map(ev => {
+            const key = activityKey(ev)
+            if (ev.batch_id) {
+              return (
+                <div key={key}>
+                  <RunCard
+                    ev={ev}
+                    expanded={expanded === key}
+                    events={historyById[key] || []}
+                    eventsLoading={historyLoading === key}
+                    undoBusy={undoBatchBusy === ev.batch_id}
+                    onToggle={batchId => toggleBatchEvents(batchId)}
+                    onUndo={batchId => void handleUndoBatch(batchId)}
+                    onOpenPaste={onOpenPaste}
+                  />
+                </div>
+              )
+            }
             return (
-              <div key={grouped ? `group-${ev.paste_id}` : `event-${ev.id}`}>
+              <div key={key}>
                 <EventCard
                   ev={ev}
-                  grouped={grouped}
+                  grouped={false}
+                  undoBusy={undoBusy}
+                  onUndo={handleUndo}
+                  onOpenPaste={onOpenPaste}
+                />
+              </div>
+            )
+          }) : events.map(ev => {
+            const groupCount = ev.event_count ?? 1
+            const isPasteView = view === 'paste'
+            const expandKey = `paste:${ev.paste_id}`
+            const isExpanded = isPasteView && expanded === expandKey
+            return (
+              <div key={isPasteView ? `group-${ev.paste_id}` : `event-${ev.id}`}>
+                <EventCard
+                  ev={ev}
+                  grouped={isPasteView}
                   groupCount={groupCount}
                   expanded={isExpanded}
                   filtered={!!source}
                   undoBusy={undoBusy}
                   onUndo={handleUndo}
-                  onToggleHistory={toggleHistory}
+                  onToggleHistory={togglePasteHistory}
                   onOpenPaste={onOpenPaste}
                 />
                 {isExpanded && (
                   <div className="ml-2 mt-2 space-y-1 border-l border-line pb-3 pl-3">
-                    {historyLoading === ev.paste_id ? (
+                    {historyLoading === expandKey ? (
                       <div className="py-1 text-label text-subtle">Loading history...</div>
-                    ) : (historyById[ev.paste_id] || []).map(h => (
+                    ) : (historyById[expandKey] || []).map(h => (
                       <EventCard
                         key={h.id}
                         ev={h}

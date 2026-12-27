@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { sourceColor, formatSize } from '../lib/utils'
+import { sourceColor, formatSize, highlightSearchText } from '../lib/utils'
 import StatusBadge from '../ui/StatusBadge'
 
 interface PasteRowProps {
@@ -9,6 +9,7 @@ interface PasteRowProps {
   size: number
   secret_types: string[]
   snippet: string
+  snippet_terms?: string[]
   first_seen: string
   triage_status?: string
   duplicate_count?: number
@@ -23,7 +24,7 @@ const TRIAGE: Record<string, { label: string; tone: 'neutral' | 'success' | 'war
 }
 
 export default memo(function PasteRow({
-  id, filename, source, size, secret_types, snippet, first_seen,
+  id, filename, source, size, secret_types, snippet, snippet_terms, first_seen,
   triage_status, duplicate_count, onClick,
 }: PasteRowProps) {
   const status = TRIAGE[triage_status || 'new'] || TRIAGE.new
@@ -62,7 +63,9 @@ export default memo(function PasteRow({
       </td>
       <td className="px-3 py-2 align-middle">
         <span className="block max-w-[420px] truncate text-meta text-muted" style={{ fontFamily: 'var(--font-mono)' }}>
-          {snippet || '--'}
+          {snippet && snippet_terms && snippet_terms.length > 0 ? (
+            <span dangerouslySetInnerHTML={{ __html: highlightSearchText(snippet, snippet_terms) }} />
+          ) : (snippet || '--')}
         </span>
       </td>
       <td className="px-3 py-2 align-middle">

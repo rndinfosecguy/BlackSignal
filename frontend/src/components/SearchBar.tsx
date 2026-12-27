@@ -5,12 +5,15 @@ interface Props {
   /** Active search term from the parent (persists across tab switches). */
   value: string
   onSearch: (q: string) => void
+  /** Changes on browser history navigation so focused inputs resync. */
+  syncToken?: number
 }
 
-export default function SearchBar({ value, onSearch }: Props) {
+export default function SearchBar({ value, onSearch, syncToken = 0 }: Props) {
   const [text, setText] = useState(value)
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   const inputRef = useRef<HTMLInputElement>(null)
+  const syncTokenRef = useRef(syncToken)
 
   useEffect(() => {
     if (inputRef.current) inputRef.current.focus()
@@ -18,12 +21,15 @@ export default function SearchBar({ value, onSearch }: Props) {
 
   // The component is unmounted when switching tabs; initialise from the parent
   // term and re-sync when it changes externally. Skip while the user is typing
-  // so a debounced echo never overwrites newer input.
+  // so a debounced echo never overwrites newer input, unless history navigation
+  // explicitly requested a sync.
   useEffect(() => {
-    if (document.activeElement !== inputRef.current && text !== value) {
+    const tokenChanged = syncTokenRef.current !== syncToken
+    syncTokenRef.current = syncToken
+    if ((tokenChanged || document.activeElement !== inputRef.current) && text !== value) {
       setText(value)
     }
-  }, [value, text])
+  }, [value, text, syncToken])
 
   // Do not let a pending debounce run after leaving the Pastes tab.
   useEffect(() => () => clearTimeout(timerRef.current), [])

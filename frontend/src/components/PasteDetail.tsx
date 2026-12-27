@@ -54,6 +54,7 @@ const INDICATOR_VALUE_MAX = 512   // must match backend/database.py
 const PREVIEW_COUNT = 3
 
 type DetailTab = 'content' | 'findings' | 'triage'
+type TriageSavingAction = 'save' | 'reset' | 'next' | 'leave' | 'accept' | 'dismiss'
 
 interface Secret { type: string; line: number; match: string }
 interface PasteDetailData {
@@ -80,6 +81,8 @@ interface PasteNavigation {
   total: number
   previousId: string | null
   nextId: string | null
+  inList?: boolean
+  returnId?: string | null
 }
 interface Props {
   id: string
@@ -215,7 +218,8 @@ export default function PasteDetail({
   // Triage state
   const [triageStatus, setTriageStatus] = useState('new')
   const [triageNote, setTriageNote] = useState('')
-  const [triageSaving, setTriageSaving] = useState(false)
+  const [savingAction, setSavingAction] = useState<TriageSavingAction | null>(null)
+  const triageSaving = savingAction !== null
   const [triageMsg, setTriageMsg] = useState<string | null>(null)
   const [applyToIdentical, setApplyToIdentical] = useState(true)
   const [undoBatchId, setUndoBatchId] = useState<string | null>(null)
@@ -444,7 +448,7 @@ export default function PasteDetail({
       if (target instanceof HTMLElement &&
           (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
            target.tagName === 'SELECT' || target.isContentEditable)) return
-      if (!navigation) return
+      if (!navigation || navigation.inList === false) return
       const targetId = key === 'j' ? navigation.nextId : navigation.previousId
       if (!targetId) return
       e.preventDefault()
@@ -807,11 +811,12 @@ export default function PasteDetail({
   const performSave = async (
     reset: boolean,
     applyAll: boolean,
+    action: 'save' | 'reset' | 'next' | 'leave',
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!paste || triageSaving) return { ok: false, error: 'Save already in progress' }
     const status = reset ? 'new' : triageStatus
     const note = reset ? '' : triageNote
-    setTriageSaving(true)
+    setSavingAction(action)
     setTriageMsg(null)
     setUndoBatchId(null)
     try {
@@ -849,14 +854,14 @@ export default function PasteDetail({
       setTriageMsg(message)
       return { ok: false, error: message }
     } finally {
-      setTriageSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handleSaveClick = () => {
     if (!paste || triageSaving) return
     const applyAll = applyToIdentical && (paste.duplicate_count || 0) > 0
-    performSave(false, applyAll)
+    void performSave(false, applyAll, 'save')
   }
 
   const saveAndLeave = async () => {
@@ -864,7 +869,7 @@ export default function PasteDetail({
     setLeaveError(null)
     const action = leaveRequest.action
     const applyAll = applyToIdentical && (paste?.duplicate_count || 0) > 0
-    const result = await performSave(false, applyAll)
+    const result = await performSave(false, applyAll, 'leave')
     if (!result.ok) {
       setLeaveError(result.error || 'Save failed')
       return
@@ -876,11 +881,11 @@ export default function PasteDetail({
   }
 
   const handleSaveAndNext = async () => {
-    if (!paste || triageSaving || !triageDirty || !navigation) return
+    if (!paste || triageSaving || !triageDirty || !navigation || navigation.inList === false) return
     const nextId = navigation.nextId
     const open = onOpenPaste
     const applyAll = applyToIdentical && (paste.duplicate_count || 0) > 0
-    const result = await performSave(false, applyAll)
+    const result = await performSave(false, applyAll, 'next')
     if (!result.ok) return
     if (!nextId || !open) return
     if (llmLoading) llmAbortRef.current?.abort()
@@ -891,7 +896,7 @@ export default function PasteDetail({
 
   const handleAcceptSuggestion = async () => {
     if (!paste || triageSaving) return
-    setTriageSaving(true)
+    setSavingAction('accept')
     setTriageMsg(null)
     setUndoBatchId(null)
     try {
@@ -910,13 +915,13 @@ export default function PasteDetail({
     } catch (e: unknown) {
       setTriageMsg(e instanceof Error ? e.message : 'Failed to accept suggestion')
     } finally {
-      setTriageSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handleDismissSuggestion = async () => {
     if (!paste || triageSaving) return
-    setTriageSaving(true)
+    setSavingAction('dismiss')
     setTriageMsg(null)
     try {
       await dismissTriageSuggestion(id)
@@ -931,7 +936,7 @@ export default function PasteDetail({
     } catch (e: unknown) {
       setTriageMsg(e instanceof Error ? e.message : 'Failed to dismiss suggestion')
     } finally {
-      setTriageSaving(false)
+      setSavingAction(null)
     }
   }
 
@@ -946,6 +951,22 @@ export default function PasteDetail({
 
   const currentTriage = TRIAGE_OPTIONS.find(o => o.id === triageStatus) || TRIAGE_OPTIONS[0]
   const savedTriage = TRIAGE_OPTIONS.find(o => o.id === (paste?.triage_status || 'new')) || TRIAGE_OPTIONS[0]
+  const unsavedChanges: { label: string; value: string }[] = []
+  if (paste) {
+    if (triageStatus !== (paste.triage_status || 'new')) {
+      unsavedChanges.push({
+        label: 'Status',
+        value: `${savedTriage.label} → ${currentTriage.label}`,
+      })
+    }
+    const savedNote = paste.triage_note || ''
+    if (triageNote !== savedNote) {
+      unsavedChanges.push({
+        label: 'Note',
+        value: !savedNote ? 'added' : !triageNote ? 'cleared' : 'edited',
+      })
+    }
+  }
   const relatedTotal = related?.total ?? relatedCount
   const canExpandRelated = relatedTotal > PREVIEW_COUNT
   const relatedVisible = related
@@ -1211,7 +1232,7 @@ export default function PasteDetail({
                 onClick={handleCopyId}
                 title={`Copy paste ID: ${paste.filename || paste.id}`}
                 aria-label={`Copy paste ID ${paste.filename || paste.id}`}
-                className="-mx-1 max-w-[220px] truncate rounded-control px-1 py-0.5 text-meta text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer"
+                className="-mx-1 inline-flex min-h-9 max-w-[220px] items-center truncate rounded-control px-1 py-0.5 text-meta text-subtle transition-colors hover:bg-raised hover:text-ink cursor-pointer sm:min-h-0"
                 style={{ fontFamily: 'var(--font-mono)' }}
               >
                 {paste.filename || paste.id}
@@ -1240,28 +1261,47 @@ export default function PasteDetail({
           <div className="flex flex-wrap items-center justify-end gap-2">
             {navigation && (
               <div className="flex items-center gap-1" role="group" aria-label="Paste navigation">
-                <span className="px-1 text-label text-subtle tabular-nums whitespace-nowrap"
-                  title="Position in the loaded results">
-                  {navigation.position} of {navigation.total}
-                </span>
-                <IconButton
-                  label={navigation.previousId ? 'Previous paste (K)' : 'Previous paste'}
-                  onClick={() => requestOpenPaste(navigation.previousId)}
-                  disabled={!navigation.previousId || triageSaving}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m15 18-6-6 6-6" />
-                  </svg>
-                </IconButton>
-                <IconButton
-                  label={navigation.nextId ? 'Next paste (J)' : 'Next paste'}
-                  onClick={() => requestOpenPaste(navigation.nextId)}
-                  disabled={!navigation.nextId || triageSaving}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m9 18 6-6-6-6" />
-                  </svg>
-                </IconButton>
+                {navigation.inList === false ? (
+                  <>
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full border border-line bg-surface px-2 py-0.5 text-label text-muted"
+                      title="This paste is a related copy and is not part of the loaded list">
+                      Related copy
+                    </span>
+                    {navigation.returnId && (
+                      <Button variant="ghost" size="sm"
+                        onClick={() => requestOpenPaste(navigation.returnId)}
+                        disabled={triageSaving}
+                        title={`Return to paste ${navigation.position} of ${navigation.total} in the loaded list`}>
+                        Back to list
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="px-1 text-label text-subtle tabular-nums whitespace-nowrap"
+                      title="Position on this loaded page only; use Pastes pagination for other pages">
+                      {navigation.position} of {navigation.total} on this page
+                    </span>
+                    <IconButton
+                      label={navigation.previousId ? 'Previous paste (K)' : 'Start of loaded page'}
+                      onClick={() => requestOpenPaste(navigation.previousId)}
+                      disabled={!navigation.previousId || triageSaving}>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </IconButton>
+                    <IconButton
+                      label={navigation.nextId ? 'Next paste (J)' : 'End of loaded page'}
+                      onClick={() => requestOpenPaste(navigation.nextId)}
+                      disabled={!navigation.nextId || triageSaving}>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m9 18 6-6-6-6" />
+                      </svg>
+                    </IconButton>
+                  </>
+                )}
               </div>
             )}
             <Button variant="secondary" size="sm"
@@ -1340,11 +1380,11 @@ export default function PasteDetail({
                   </div>
                   <div className="flex items-center gap-2">
                     <button onClick={handleAcceptSuggestion} disabled={triageSaving}
-                      className="rounded-control border border-success/40 px-2.5 py-1 text-label text-success transition-all hover:bg-success/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                      className="rounded-control border border-success/40 px-2.5 py-1 text-label text-success transition-all hover:bg-success/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                       Accept
                     </button>
                     <button onClick={handleDismissSuggestion} disabled={triageSaving}
-                      className="rounded-control px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                      className="rounded-control px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                       Dismiss
                     </button>
                   </div>
@@ -1361,10 +1401,19 @@ export default function PasteDetail({
                   style={{ backgroundColor: currentTriage.color }} />
                 <span className="text-label font-medium tracking-[0.08em] text-subtle">TRIAGE</span>
               </div>
-              <div className="truncate text-label text-subtle">
-                {paste.triage_status && paste.triage_status !== 'new' && paste.triage_reviewer
-                  ? `${paste.triage_reviewer} · ${paste.triage_updated_at ? new Date(paste.triage_updated_at).toLocaleString() : 'just now'}`
-                  : 'Not reviewed'}
+              <div className="flex min-w-0 items-center justify-end gap-2">
+                {triageDirty && (
+                  <span role="status" aria-live="polite"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/[0.08] px-1.5 py-0.5 text-label text-warning/90 whitespace-nowrap">
+                    <span className="h-1 w-1 rounded-full bg-warning" />
+                    Unsaved changes
+                  </span>
+                )}
+                <div className="truncate text-label text-subtle">
+                  {paste.triage_status && paste.triage_status !== 'new' && paste.triage_reviewer
+                    ? `${paste.triage_reviewer} · ${paste.triage_updated_at ? new Date(paste.triage_updated_at).toLocaleString() : 'just now'}`
+                    : 'Not reviewed'}
+                </div>
               </div>
             </div>
 
@@ -1433,18 +1482,25 @@ export default function PasteDetail({
               </div>
 
               <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={() => performSave(true, false)}
-                  disabled={triageSaving || !canReset}>
-                  Reset
+                <Button variant="ghost" size="sm" onClick={() => void performSave(true, false, 'reset')}
+                  disabled={triageSaving || !canReset}
+                  style={savingAction === 'reset' ? { opacity: 1 } : undefined}>
+                  {savingAction === 'reset' ? 'Resetting...' : 'Reset'}
                 </Button>
                 <Button variant="primary" size="sm" onClick={handleSaveClick}
-                  disabled={triageSaving || !triageDirty}>
-                  {triageSaving ? 'Saving...' : 'Save'}
+                  disabled={triageSaving || !triageDirty}
+                  style={savingAction === 'save' ? { opacity: 1 } : undefined}>
+                  {savingAction === 'save' ? (
+                    <><Spinner size={11} className="border-t-bg border-r-bg/60" /> Saving...</>
+                  ) : 'Save'}
                 </Button>
-                {navigation && (
+                {navigation && navigation.inList !== false && (
                   <Button variant="secondary" size="sm" onClick={() => void handleSaveAndNext()}
-                    disabled={triageSaving || !triageDirty}>
-                    {triageSaving ? 'Saving...' : 'Save and next'}
+                    disabled={triageSaving || !triageDirty}
+                    style={savingAction === 'next' ? { opacity: 1 } : undefined}>
+                    {savingAction === 'next' ? (
+                      <><Spinner size={11} /> Saving...</>
+                    ) : 'Save and next'}
                   </Button>
                 )}
               </div>
@@ -1455,7 +1511,7 @@ export default function PasteDetail({
                 <span className="text-label text-info/90">Applied to identical pastes.</span>
                 <div className="flex items-center gap-2">
                   <button onClick={handleUndoBatch} disabled={undoBusy === 'batch'}
-                    className="rounded border border-info/40 px-2 py-0.5 text-label text-info transition-all hover:bg-info/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                    className="inline-flex min-h-9 items-center rounded border border-info/40 px-2 py-0.5 text-label text-info transition-all hover:bg-info/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer sm:min-h-0">
                     {undoBusy === 'batch' ? 'Undoing...' : 'Undo'}
                   </button>
                   <button onClick={() => { setUndoBatchId(null); setTriageMsg(null) }}
@@ -1500,7 +1556,7 @@ export default function PasteDetail({
                           </div>
                           {ev.undoable && (
                             <button onClick={() => handleUndoEvent(ev.id)} disabled={undoBusy === ev.id}
-                              className="rounded border border-accent/30 px-1.5 py-0.5 text-label text-accent/90 transition-all hover:bg-accent/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                              className="inline-flex min-h-9 items-center rounded border border-accent/30 px-1.5 py-0.5 text-label text-accent/90 transition-all hover:bg-accent/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer sm:min-h-0">
                               {undoBusy === ev.id ? '...' : 'Undo'}
                             </button>
                           )}
@@ -1618,7 +1674,7 @@ export default function PasteDetail({
                           ? 'Remove this value from the investigation tray'
                           : 'Pin this value to the investigation tray'}
                         aria-pressed={valuePinned}
-                        className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer ${
+                        className={`flex h-9 w-9 items-center justify-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:h-7 sm:w-7 ${
                           valuePinned
                             ? 'bg-warning/10 text-warning'
                             : 'text-subtle hover:bg-warning/10 hover:text-warning'
@@ -1630,7 +1686,7 @@ export default function PasteDetail({
                           ? 'Find other pastes with this exact value'
                           : 'Value is too long to pivot'}
                         aria-label="Find other pastes with this value"
-                        className="flex h-7 w-7 items-center justify-center rounded-control text-subtle transition-colors hover:bg-info/10 hover:text-info disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer">
+                        className="flex h-9 w-9 items-center justify-center rounded-control text-subtle transition-colors hover:bg-info/10 hover:text-info disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer sm:h-7 sm:w-7">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                           strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <circle cx="11" cy="11" r="7" />
@@ -1748,7 +1804,7 @@ export default function PasteDetail({
                         <button
                           onClick={undoSelectedBatch}
                           disabled={bulkUndoBusy}
-                          className="rounded-control border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer"
+                          className="rounded-control border border-line px-2 py-0.5 text-label text-subtle transition-colors hover:text-ink disabled:opacity-40 cursor-pointer"
                         >
                           {bulkUndoBusy ? 'Undoing...' : 'Undo this batch'}
                         </button>
@@ -1779,7 +1835,7 @@ export default function PasteDetail({
                         )}
                         {pivotExpanded && pivotData && pivotData.page < pivotData.total_pages && (
                           <button onClick={handlePivotMore} disabled={pivotLoading}
-                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-40 cursor-pointer">
                             {pivotLoading ? 'Loading...' : 'Load more'}
                           </button>
                         )}
@@ -1807,7 +1863,7 @@ export default function PasteDetail({
                         </div>
                         {relatedExpanded && related.page < related.total_pages && (
                           <button onClick={handleRelatedMore} disabled={relatedMoreLoading}
-                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-30 cursor-pointer">
+                            className="mt-2 w-full rounded-control border border-line px-2 py-1 text-label text-subtle transition-colors hover:text-ink disabled:opacity-40 cursor-pointer">
                             {relatedMoreLoading ? 'Loading...' : 'Load more'}
                           </button>
                         )}
@@ -1843,7 +1899,7 @@ export default function PasteDetail({
                         <button onClick={() => moveMatch(-1)}
                           title="Previous match"
                           aria-label="Previous match"
-                          className="flex h-7 w-7 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                          className="flex h-9 w-9 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer sm:h-7 sm:w-7">
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="m18 15-6-6-6 6" />
@@ -1852,7 +1908,7 @@ export default function PasteDetail({
                         <button onClick={() => moveMatch(1)}
                           title="Next match"
                           aria-label="Next match"
-                          className="flex h-7 w-7 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer">
+                          className="flex h-9 w-9 items-center justify-center rounded-control border border-line text-subtle transition-colors hover:border-line-strong hover:text-ink cursor-pointer sm:h-7 sm:w-7">
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="m6 9 6 6 6-6" />
@@ -1870,7 +1926,7 @@ export default function PasteDetail({
                 <button onClick={handleCopy}
                   title={copied ? 'Copied' : 'Copy paste content'}
                   aria-label={copied ? 'Copied' : 'Copy paste content'}
-                  className={`flex h-7 w-7 items-center justify-center rounded-control border transition-colors cursor-pointer ${
+                  className={`flex h-9 w-9 items-center justify-center rounded-control border transition-colors cursor-pointer sm:h-7 sm:w-7 ${
                     copied
                       ? 'border-info/50 text-info'
                       : 'border-line text-subtle hover:border-info hover:text-info'
@@ -1978,22 +2034,43 @@ export default function PasteDetail({
                     ? 'This paste has unsaved triage changes. Leaving now will discard your decisions and note.'
                     : 'The LLM analysis is still running. Closing this paste will discard the result when it finishes.'}
               </p>
+              {triageDirty && unsavedChanges.length > 0 && (
+                <div className="mt-3 rounded-panel border border-line bg-surface px-3 py-2">
+                  <div className="text-label font-medium uppercase tracking-[0.08em] text-subtle">
+                    Unsaved changes
+                  </div>
+                  <ul className="mt-1.5 space-y-1 text-meta text-muted">
+                    {unsavedChanges.map(change => (
+                      <li key={change.label} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-warning" />
+                        <span>
+                          <span className="text-subtle">{change.label}:</span>{' '}
+                          <span className="text-ink">{change.value}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {leaveError && (
                 <div role="alert" className="mt-2 text-meta text-accent">{leaveError}</div>
               )}
               <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
                 <button autoFocus onClick={cancelLeave} disabled={triageSaving}
-                  className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                   {llmLoading && !triageDirty ? 'Keep analyzing' : 'Keep editing'}
                 </button>
                 <button onClick={discardAndLeave} disabled={triageSaving}
-                  className="rounded-control border border-accent px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="rounded-control border border-accent px-3 py-1.5 text-meta text-accent transition-all hover:bg-accent/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                   {triageDirty ? 'Discard' : 'Close anyway'}
                 </button>
                 {triageDirty && (
                   <button onClick={() => void saveAndLeave()} disabled={triageSaving}
-                    className="rounded-control bg-accent px-3 py-1.5 text-meta text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
-                    {triageSaving ? 'Saving...' : 'Save and continue'}
+                    style={savingAction === 'leave' ? { opacity: 1 } : undefined}
+                    className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-meta text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+                    {savingAction === 'leave' ? (
+                      <><Spinner size={11} className="border-t-bg border-r-bg/60" /> Saving...</>
+                    ) : 'Save and continue'}
                   </button>
                 )}
               </div>

@@ -1,7 +1,7 @@
 import StatsDashboard from './StatsDashboard'
 import TriageInsights from './TriageInsights'
 import { Panel, SectionHeader } from '../ui/Panel'
-import { sourceColor } from '../lib/utils'
+import { sourceColor, formatPercent } from '../lib/utils'
 
 interface DashboardStats {
   total: number
@@ -65,9 +65,10 @@ function DistributionList({
     <div className="space-y-0.5">
       {rows.map(row => {
         const pct = total > 0 ? (row.count / total) * 100 : 0
+        const pctLabel = formatPercent(row.count, total)
         return (
           <button key={row.key} onClick={() => onSelect(row.key)}
-            title={`${row.label}: ${row.count.toLocaleString()} (${Math.round(pct)}%)`}
+            title={`${row.label}: ${row.count.toLocaleString()} (${pctLabel})`}
             className="group flex w-full items-center gap-2 rounded-control px-1 py-1 text-left transition-colors hover:bg-raised cursor-pointer">
             <span className={`${labelWidth} flex shrink-0 items-center gap-1.5 truncate text-meta text-muted`}>
               {row.dot && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: row.dot }} />}
@@ -77,7 +78,7 @@ function DistributionList({
               <span className="block h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
             </span>
             <span className="w-12 shrink-0 text-right text-meta text-subtle tabular-nums">{row.count.toLocaleString()}</span>
-            <span className="w-9 shrink-0 text-right text-label text-subtle tabular-nums">{Math.round(pct)}%</span>
+            <span className="w-10 shrink-0 text-right text-label text-subtle tabular-nums">{pctLabel}</span>
           </button>
         )
       })}
@@ -101,7 +102,7 @@ export default function Dashboard({
   const escalated = stats.escalated_all ?? stats.escalated ?? 0
   const unreviewed = stats.unreviewed_all ?? stats.unreviewed ?? 0
   const done = reviewed + falsePositive + escalated
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0
+  const progressLabel = formatPercent(done, total)
 
   const statuses = [
     { id: 'new', label: 'Needs triage', value: unreviewed, color: STATUS_COLORS.new },
@@ -145,10 +146,10 @@ export default function Dashboard({
           <div className="mt-4">
             <div className="mb-1 flex items-center justify-between text-meta text-subtle tabular-nums">
               <span>{done.toLocaleString()} of {total.toLocaleString()} triaged</span>
-              <span>{pct}%</span>
+              <span>{progressLabel}</span>
             </div>
             <div className="flex h-2 overflow-hidden rounded-full bg-line" role="img"
-              aria-label={`Triage progress, ${pct}% triaged`}>
+              aria-label={`Triage progress, ${progressLabel} triaged`}>
               {statuses.filter(s => s.id !== 'new').map(status => {
                 const share = total > 0 ? (status.value / total) * 100 : 0
                 if (share <= 0) return null

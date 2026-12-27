@@ -89,24 +89,29 @@ export default function AppHeader({
             <UserMenu username={username} onLogout={onLogout} />
           </div>
         </div>
-        <nav role="tablist" aria-label="Primary" className="-mb-px flex gap-1 overflow-x-auto">
-          {TABS.map((tab, index) => {
-            const active = currentTab === tab.id
-            return (
-              <button key={tab.id} role="tab" aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                onClick={() => onTabChange(tab.id)}
-                onKeyDown={e => handleKeyDown(e, index)}
-                className={`shrink-0 border-b-2 px-3 py-2 text-body transition-colors cursor-pointer ${
-                  active
-                    ? 'border-accent text-ink'
-                    : 'border-transparent text-muted hover:text-ink'
-                }`}>
-                {tab.label}
-              </button>
-            )
-          })}
-        </nav>
+        <div className="relative">
+          <nav role="tablist" aria-label="Primary"
+            className="-mb-px flex gap-1 overflow-x-auto scroll-px-4 pr-8 sm:pr-0">
+            {TABS.map((tab, index) => {
+              const active = currentTab === tab.id
+              return (
+                <button key={tab.id} role="tab" aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => onTabChange(tab.id)}
+                  onKeyDown={e => handleKeyDown(e, index)}
+                  className={`min-h-9 shrink-0 snap-start border-b-2 px-3 py-2 text-body transition-colors cursor-pointer sm:min-h-0 ${
+                    active
+                      ? 'border-accent text-ink'
+                      : 'border-transparent text-muted hover:text-ink'
+                  }`}>
+                  {tab.label}
+                </button>
+              )
+            })}
+          </nav>
+          <div aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-bg via-bg/80 to-transparent sm:hidden" />
+        </div>
       </div>
     </header>
   )

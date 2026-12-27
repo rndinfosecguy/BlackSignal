@@ -26,6 +26,8 @@ import { useDelayedLoading } from './lib/useDelayedLoading'
 import type { PivotChip } from './lib/pivots'
 import { MAX_INDICATOR_CHIPS, pivotKey } from './lib/pivots'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
+import { buildUrlSearch, parseUrlState, sameFilterUrlState } from './lib/urlState'
+import type { UrlState } from './lib/urlState'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
@@ -144,6 +146,22 @@ interface MainAppProps {
 }
 
 function MainApp({ username, onLogout }: MainAppProps) {
+  const [initialUrl] = useState<UrlState>(() => parseUrlState(window.location.search))
+  const [initialFilters] = useState<FilterState>(() => ({
+    q: initialUrl.query || undefined,
+    sources: initialUrl.sources.length ? initialUrl.sources : undefined,
+    types: initialUrl.types.length ? initialUrl.types : undefined,
+    secretTypes: initialUrl.secretTypes.length ? initialUrl.secretTypes : undefined,
+    indicators: initialUrl.indicators.length ? initialUrl.indicators : undefined,
+    triageStatuses: initialUrl.triageStatuses.length ? initialUrl.triageStatuses : undefined,
+    stale: initialUrl.stale || undefined,
+    sort: initialUrl.sort || undefined,
+    hasSecrets: initialUrl.hasSecrets || undefined,
+    groupBy: initialUrl.groupBy || undefined,
+    dateFrom: initialUrl.dateFrom || undefined,
+    dateTo: initialUrl.dateTo || undefined,
+    page: initialUrl.page,
+  }))
   const {
     pastes, total, page, totalPages, loading, error,
     sources, types, secretTypes, indexStatus, version,
@@ -151,18 +169,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
     dashboardSources, dashboardTypes, dashboardSecretTypes, dashboardStats,
     applyFilters, refreshPastes, fetchDashboardData,
     triggerReindex, fetchSources, fetchTypes, fetchSecretTypes,
-  } = usePastes()
+  } = usePastes(initialFilters)
 
   const showSearchLoading = useDelayedLoading(loading)
 
-  const [query, setQuery] = useState('')
-  const [activeSources, setActiveSources] = useState<string[]>([])
-  const [activeTypes, setActiveTypes] = useState<string[]>([])
-  const [activeSecretTypes, setActiveSecretTypes] = useState<string[]>([])
-  const [activeIndicators, setActiveIndicators] = useState<{ type: string; value: string }[]>([])
-  const [activeTriageStatuses, setActiveTriageStatuses] = useState<string[]>([])
-  const [staleOnly, setStaleOnly] = useState(false)
-  const [sortBy, setSortBy] = useState('')
+  const [query, setQuery] = useState(initialUrl.query)
+  const [activeSources, setActiveSources] = useState<string[]>(initialUrl.sources)
+  const [activeTypes, setActiveTypes] = useState<string[]>(initialUrl.types)
+  const [activeSecretTypes, setActiveSecretTypes] = useState<string[]>(initialUrl.secretTypes)
+  const [activeIndicators, setActiveIndicators] = useState<{ type: string; value: string }[]>(initialUrl.indicators)
+  const [activeTriageStatuses, setActiveTriageStatuses] = useState<string[]>(initialUrl.triageStatuses)
+  const [staleOnly, setStaleOnly] = useState(initialUrl.stale)
+  const [sortBy, setSortBy] = useState(initialUrl.sort)
   const [viewMode, setViewMode] = useState<'cards' | 'list'>(() => {
     try {
       return localStorage.getItem('bs-paste-view') === 'list' ? 'list' : 'cards'
@@ -170,17 +188,18 @@ function MainApp({ username, onLogout }: MainAppProps) {
       return 'cards'
     }
   })
-  const [hasSecrets, setHasSecrets] = useState(false)
-  const [groupBy, setGroupBy] = useState('')
-  const [detailId, setDetailId] = useState<string | null>(null)
+  const [hasSecrets, setHasSecrets] = useState(initialUrl.hasSecrets)
+  const [groupBy, setGroupBy] = useState(initialUrl.groupBy)
+  const [detailId, setDetailId] = useState<string | null>(initialUrl.paste)
   const [detailNav, setDetailNav] = useState<{ ids: string[]; index: number } | null>(null)
   const [pivotTray, setPivotTray] = useState<PivotChip[]>([])
   const [savedOpen, setSavedOpen] = useState(false)
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const [dateFrom, setDateFrom] = useState(initialUrl.dateFrom)
+  const [dateTo, setDateTo] = useState(initialUrl.dateTo)
+  const [urlSyncTick, setUrlSyncTick] = useState(0)
 
   // Computed filter state flags (used before the dashboard section)
-  const [currentTab, setCurrentTab] = useState('dashboard')
+  const [currentTab, setCurrentTab] = useState(initialUrl.tab)
   const [reindexToast, setReindexToast] = useState<string | null>(null)
   const [restartCountdown, setRestartCountdown] = useState<number | null>(null)
   const [bulkTriageOpen, setBulkTriageOpen] = useState(false)
@@ -313,7 +332,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
       groupBy: nextGroupBy,
       dateFrom: nextDateFrom,
       dateTo: nextDateTo,
-      page: filterChanged ? 1 : (overrides.page ?? page),
+      page: overrides.page !== undefined
+        ? overrides.page
+        : (filterChanged ? 1 : page),
     })
     if (nextGroupBy !== groupBy) setGroupBy(nextGroupBy)
 
@@ -332,6 +353,112 @@ function MainApp({ username, onLogout }: MainAppProps) {
       }
     }
   }, [applyFilters, fetchSources, fetchTypes, fetchSecretTypes, query, activeSources, activeTypes, activeSecretTypes, activeIndicators, activeTriageStatuses, staleOnly, sortBy, hasSecrets, groupBy, dateFrom, dateTo, page])
+
+  const urlState: UrlState = {
+    tab: currentTab,
+    query,
+    sources: activeSources,
+    types: activeTypes,
+    secretTypes: activeSecretTypes,
+    indicators: activeIndicators,
+    triageStatuses: activeTriageStatuses,
+    stale: staleOnly,
+    sort: sortBy,
+    hasSecrets,
+    groupBy,
+    dateFrom,
+    dateTo,
+    page,
+    paste: detailId,
+  }
+  const urlStateRef = useRef<UrlState>(urlState)
+  urlStateRef.current = urlState
+  const urlSearch = buildUrlSearch(urlState)
+  const urlReadyRef = useRef(false)
+  const suppressUrlPushRef = useRef(false)
+  const restoreNavFromUrlRef = useRef(initialUrl.tab === 'pastes' && !!initialUrl.paste)
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseUrlState(window.location.search)
+      suppressUrlPushRef.current = true
+      const current = urlStateRef.current
+      setQuery(next.query)
+      setActiveSources(next.sources)
+      setActiveTypes(next.types)
+      setActiveSecretTypes(next.secretTypes)
+      setActiveIndicators(next.indicators)
+      setActiveTriageStatuses(next.triageStatuses)
+      setStaleOnly(next.stale)
+      setSortBy(next.sort)
+      setHasSecrets(next.hasSecrets)
+      setGroupBy(next.groupBy)
+      setDateFrom(next.dateFrom)
+      setDateTo(next.dateTo)
+      setCurrentTab(next.tab)
+      setDetailId(next.paste)
+      setDetailNav(null)
+      restoreNavFromUrlRef.current = next.tab === 'pastes' && !!next.paste
+      if (restoreNavFromUrlRef.current) setUrlSyncTick(v => v + 1)
+      if (!sameFilterUrlState(current, next)) {
+        applyAll({
+          q: next.query,
+          sources: next.sources,
+          types: next.types,
+          secretTypes: next.secretTypes,
+          indicators: next.indicators,
+          triageStatuses: next.triageStatuses,
+          stale: next.stale,
+          sort: next.sort,
+          hasSecrets: next.hasSecrets,
+          groupBy: next.groupBy,
+          dateFrom: next.dateFrom,
+          dateTo: next.dateTo,
+          page: next.page,
+        })
+      }
+      setUrlSyncTick(v => v + 1)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [applyAll])
+
+  useEffect(() => {
+    const nextUrl = window.location.pathname + urlSearch
+    const currentUrl = window.location.pathname + window.location.search
+    if (!urlReadyRef.current) {
+      urlReadyRef.current = true
+      window.history.replaceState(null, '', nextUrl)
+      return
+    }
+    if (suppressUrlPushRef.current) {
+      if (!loading) {
+        suppressUrlPushRef.current = false
+        if (nextUrl !== currentUrl) window.history.replaceState(null, '', nextUrl)
+      }
+      return
+    }
+    if (loading) return
+    if (nextUrl === currentUrl) return
+    window.history.pushState(null, '', nextUrl)
+  }, [urlSearch, loading, urlSyncTick, page])
+
+  useEffect(() => {
+    if (!restoreNavFromUrlRef.current || !detailId || loading) return
+    if (groupBy) {
+      if (!groupedData) return
+      const ids = groupedData.groups.flatMap(g => g.results.map(p => p.id))
+      const index = ids.indexOf(detailId)
+      if (index >= 0) setDetailNav({ ids, index })
+      restoreNavFromUrlRef.current = false
+    } else {
+      if (pastes.length === 0 && !error) return
+      const ids = pastes.map(p => p.id)
+      const index = ids.indexOf(detailId)
+      if (index >= 0) setDetailNav({ ids, index })
+      restoreNavFromUrlRef.current = false
+    }
+  }, [detailId, loading, pastes, groupedData, groupBy, currentTab, urlSyncTick, error])
 
   const handleSearch = useCallback((q: string) => {
     setQuery(q)
@@ -576,11 +703,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
   }, [applyAll])
 
   const closeDetail = useCallback(() => {
+    restoreNavFromUrlRef.current = false
     setDetailId(null)
     setDetailNav(null)
   }, [])
 
   const openPasteFromList = useCallback((pasteId: string) => {
+    restoreNavFromUrlRef.current = false
     const ids = groupedData
       ? groupedData.groups.flatMap(g => g.results.map(p => p.id))
       : pastes.map(p => p.id)
@@ -590,11 +719,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
   }, [groupedData, pastes])
 
   const openPasteFromActivity = useCallback((pasteId: string) => {
+    restoreNavFromUrlRef.current = false
     setDetailNav(null)
     setDetailId(pasteId)
   }, [])
 
   const openRelatedFromDetail = useCallback((pasteId: string) => {
+    restoreNavFromUrlRef.current = false
     setDetailNav(prev => {
       if (!prev) return prev
       const index = prev.ids.indexOf(pasteId)
@@ -972,6 +1103,16 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const dashTypes = dashboardTypes ?? []
   const dashSecretTypes = dashboardSecretTypes ?? []
   const matchedCount = groupedData?.matched_total ?? total
+  const detailInList = !!detailNav && !!detailId &&
+    detailNav.ids[detailNav.index] === detailId
+  const detailNavigation = detailNav ? {
+    position: detailNav.index + 1,
+    total: detailNav.ids.length,
+    previousId: detailNav.index > 0 ? detailNav.ids[detailNav.index - 1] : null,
+    nextId: detailNav.index < detailNav.ids.length - 1 ? detailNav.ids[detailNav.index + 1] : null,
+    inList: detailInList,
+    returnId: detailInList ? null : (detailNav.ids[detailNav.index] ?? null),
+  } : null
 
   const handleTabChange = (tab: string) => {
     if (tab === 'pastes') {
@@ -1085,7 +1226,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
           {currentTab === 'pastes' && (
             <>
             <div className="mb-6 space-y-4">
-              <SearchBar value={query} onSearch={handleSearch} />
+              <SearchBar value={query} onSearch={handleSearch} syncToken={urlSyncTick} />
               {pivotTray.length > 0 && (
                 <PivotTray
                   chips={pivotTray}
@@ -1309,6 +1450,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
                           size={p.size}
                           secret_types={p.secret_types}
                           snippet={p.snippet}
+                          snippet_terms={p.snippet_terms}
                           first_seen={p.first_seen}
                           triage_status={p.triage_status}
                           duplicate_count={p.duplicate_count}
@@ -1371,12 +1513,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {detailId && <PasteDetail
         id={detailId}
-        navigation={detailNav ? {
-          position: detailNav.index + 1,
-          total: detailNav.ids.length,
-          previousId: detailNav.index > 0 ? detailNav.ids[detailNav.index - 1] : null,
-          nextId: detailNav.index < detailNav.ids.length - 1 ? detailNav.ids[detailNav.index + 1] : null,
-        } : null}
+        navigation={detailNavigation}
         onClose={closeDetail}
         onTriageSaved={() => applyAll({})}
         onOpenPaste={openRelatedFromDetail}
@@ -1660,11 +1797,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
                             <div className="mt-2 flex items-center gap-2">
                               <button onClick={handleApplyAuto}
                                 disabled={autoApplyBusy || autoPreviewLoading || autoSelected.length === 0 || autoSelectedPastes === 0}
-                                className="rounded-control bg-accent px-3 py-1 text-label font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                className="rounded-control bg-accent px-3 py-1 text-label font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                                 {autoApplyBusy ? 'Applying...' : autoPreviewLoading ? 'Checking...' : 'Apply selected'}
                               </button>
                               <button onClick={handleSkipAuto} disabled={autoApplyBusy}
-                                className="rounded-control border border-line px-2.5 py-1 text-label text-subtle transition-all hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                                className="rounded-control border border-line px-2.5 py-1 text-label text-subtle transition-all hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                                 Skip
                               </button>
                             </div>

@@ -1160,12 +1160,99 @@ def search_pastes_grouped(group_by, query=None, source=None, content_type=None,
             "results": items,
         })
 
+    if query:
+        _attach_search_snippets(
+            conn,
+            [item for group in result_groups for item in group["results"]],
+            query,
+        )
+
     return {
         "total": total,
         "matched_total": matched_total,
         "group_by": group_by,
         "groups": result_groups,
     }
+
+
+_SEARCH_SNIPPET_TOKENS = 16
+
+
+def _attach_search_snippets(conn, rows, query):
+    """Replace page snippets with FTS5 context around the actual match.
+
+    Uses the FTS rowid mapping for the returned page only. Surface terms come
+    from FTS5 snippet markers so stemming, accents and phrases match exactly.
+    Results without a content match keep their normal snippet.
+    """
+    if not query or not rows:
+        return rows
+    ids = [row["id"] for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    try:
+        meta_rows = conn.execute(
+            f"SELECT paste_id, fts_rowid FROM paste_meta "
+            f"WHERE paste_id IN ({placeholders})",
+            ids,
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return rows
+    rowids = {
+        r["paste_id"]: r["fts_rowid"]
+        for r in meta_rows if r["fts_rowid"]
+    }
+    if not rowids:
+        return rows
+
+    token = uuid.uuid4().hex
+    start = f"\x01S{token}\x02"
+    end = f"\x02E{token}\x01"
+    for row in rows:
+        rowid = rowids.get(row["id"])
+        if not rowid:
+            continue
+        try:
+            snip = _execute(
+                conn,
+                "SELECT snippet(pastes_fts, 4, ?, ?, ' … ', ?) "
+                "FROM pastes_fts WHERE rowid = ? AND pastes_fts MATCH ?",
+                (start, end, _SEARCH_SNIPPET_TOKENS, rowid, query),
+            ).fetchone()
+        except QueryError:
+            return rows
+        if not snip or not snip[0] or start not in snip[0]:
+            continue
+        raw = snip[0]
+        terms: list[str] = []
+        seen: set[str] = set()
+        parts: list[str] = []
+        pos = 0
+        while True:
+            begin = raw.find(start, pos)
+            if begin < 0:
+                parts.append(raw[pos:])
+                break
+            finish = raw.find(end, begin + len(start))
+            if finish < 0:
+                parts.append(raw[pos:])
+                break
+            parts.append(raw[pos:begin])
+            matched = raw[begin + len(start):finish]
+            parts.append(matched)
+            for segment in matched.replace("\r", "\n").split("\n"):
+                term = " ".join(segment.split())
+                if not term:
+                    continue
+                key = term.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    terms.append(term)
+            pos = finish + len(end)
+        if not terms:
+            continue
+        row["snippet"] = " ".join("".join(parts).split())
+        row["snippet_terms"] = sorted(terms, key=len, reverse=True)
+    return rows
 
 
 def _fetch_page_rows(conn, ids, select_columns):
@@ -1720,6 +1807,9 @@ def search_pastes(query=None, source=None, content_type=None,
         st = d.get("secret_types") or ""
         d["secret_types"] = [x for x in st.split(",") if x] if st else []
         results.append(d)
+
+    if query:
+        _attach_search_snippets(conn, results, query)
 
     return {
         "total": total,
@@ -2348,6 +2438,18 @@ def get_triage_history(paste_id: str, limit: int = 100) -> list[dict]:
     return [_event_dict(r) for r in rows]
 
 
+def get_triage_batch_events(batch_id: str, limit: int = 1000) -> list[dict]:
+    """Events belonging to one triage batch, newest first."""
+    if not batch_id:
+        return []
+    conn = get_conn()
+    rows = conn.execute(
+        _EVENT_SELECT + " WHERE e.batch_id = ? ORDER BY e.id DESC LIMIT ?",
+        (batch_id, max(1, min(int(limit or 1000), 2000))),
+    ).fetchall()
+    return [_event_dict(r) for r in rows]
+
+
 def _audit_cutoff(since_days: int) -> Optional[str]:
     """UTC ISO cutoff for an audit window, or None for all time."""
     if not since_days or int(since_days) <= 0:
@@ -2479,6 +2581,87 @@ def get_triage_activity_grouped(limit: int = 100,
     return out
 
 
+_TRIAGE_RUN_GROUP = (
+    "CASE WHEN batch_id != '' THEN 'b:' || batch_id ELSE 'e:' || id END"
+)
+
+
+def get_triage_activity_runs(limit: int = 100,
+                             source: Optional[str] = None,
+                             since_days: int = 0,
+                             before_id: Optional[int] = None,
+                             snapshot_id: Optional[int] = None) -> list[dict]:
+    """Activity rows where a nonempty batch_id collapses into one run.
+
+    Events without a batch_id remain individual rows. ``snapshot_id`` and
+    ``before_id`` mirror the paste-grouped mode so new events cannot move,
+    hide or duplicate runs while paging. Each run carries its latest event
+    plus counts and time range; ``event_count``/``paste_count`` distinguish
+    pastes touched from audit events written.
+    """
+    conn = get_conn()
+    limit = max(1, min(int(limit or 100), 1000))
+    if snapshot_id is None:
+        snapshot_id = get_triage_activity_snapshot()
+    snapshot_id = int(snapshot_id)
+
+    where, params = _triage_activity_where("", source, since_days)
+    where.append("id <= ?")
+    params.append(snapshot_id)
+    where_sql = " WHERE " + " AND ".join(where)
+    having_sql = " HAVING MAX(id) < ?" if before_id is not None else ""
+    group_params = list(params)
+    if before_id is not None:
+        group_params.append(int(before_id))
+    group_params.append(limit)
+    run_rows = conn.execute(
+        f"""
+        SELECT MAX(batch_id) AS batch_id,
+               MAX(id) AS latest_id,
+               COUNT(*) AS event_count,
+               COUNT(DISTINCT paste_id) AS paste_count,
+               MIN(created_at) AS first_at,
+               MAX(created_at) AS last_at,
+               COUNT(DISTINCT actor) AS actor_count,
+               COUNT(DISTINCT COALESCE(old_status, '')) AS old_status_count,
+               COUNT(DISTINCT COALESCE(new_status, '')) AS new_status_count,
+               SUM(CASE WHEN undone = 0 THEN 1 ELSE 0 END) AS active_event_count
+        FROM triage_events
+        {where_sql}
+        GROUP BY {_TRIAGE_RUN_GROUP}
+        {having_sql}
+        ORDER BY latest_id DESC
+        LIMIT ?
+        """,
+        group_params,
+    ).fetchall()
+    if not run_rows:
+        return []
+
+    latest_ids = [int(r["latest_id"]) for r in run_rows]
+    placeholders = ",".join("?" for _ in latest_ids)
+    rows = conn.execute(
+        _EVENT_SELECT + f" WHERE e.id IN ({placeholders})", latest_ids
+    ).fetchall()
+    by_id = {r["id"]: _event_dict(r) for r in rows}
+    out = []
+    for run in run_rows:
+        event = by_id.get(run["latest_id"])
+        if event is None:
+            continue
+        event["batch_id"] = run["batch_id"] or ""
+        event["event_count"] = int(run["event_count"] or 0)
+        event["paste_count"] = int(run["paste_count"] or 0)
+        event["first_at"] = run["first_at"]
+        event["last_at"] = run["last_at"]
+        event["actor_count"] = int(run["actor_count"] or 0)
+        event["old_status_count"] = int(run["old_status_count"] or 0)
+        event["new_status_count"] = int(run["new_status_count"] or 0)
+        event["active_event_count"] = int(run["active_event_count"] or 0)
+        out.append(event)
+    return out
+
+
 def count_triage_activity(group_by: str = "paste",
                           source: Optional[str] = None,
                           since_days: int = 0) -> int:
@@ -2486,6 +2669,13 @@ def count_triage_activity(group_by: str = "paste",
     conn = get_conn()
     where, params = _triage_activity_where("", source, since_days)
     where_sql = " WHERE " + " AND ".join(where) if where else ""
+    if group_by == "run":
+        row = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM triage_events" + where_sql +
+            " GROUP BY " + _TRIAGE_RUN_GROUP + ")",
+            params,
+        ).fetchone()
+        return int(row[0] or 0)
     expr = "COUNT(DISTINCT paste_id)" if group_by == "paste" else "COUNT(*)"
     row = conn.execute(
         f"SELECT {expr} FROM triage_events" + where_sql, params

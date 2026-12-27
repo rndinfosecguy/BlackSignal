@@ -1,9 +1,9 @@
 import { memo } from 'react'
-import { sourceColor, formatSize } from '../lib/utils'
+import { sourceColor, formatSize, highlightSearchText } from '../lib/utils'
 
 interface Props {
   id: string; filename: string; source: string; content_type: string; size: number
-  has_passwords: boolean; has_secrets: boolean; secret_types: string[]; snippet: string
+  has_passwords: boolean; has_secrets: boolean; secret_types: string[]; snippet: string; snippet_terms?: string[]
   first_seen: string
   triage_status?: string; triage_note?: string; triage_auto?: number
   triage_suggestion?: string; triage_suggestion_confidence?: number; triage_suggestion_reason?: string
@@ -25,7 +25,7 @@ const TRIAGE_BADGES: Record<string, { label: string; color: string }> = {
 }
 
 export default memo(function PasteCard(props: Props) {
-  const { id, filename, source, content_type, size, has_passwords, has_secrets, secret_types, snippet, first_seen, triage_status, triage_note, triage_auto, triage_suggestion, triage_suggestion_confidence, triage_suggestion_reason, duplicate_count, onClick } = props
+  const { id, filename, source, content_type, size, has_passwords, has_secrets, secret_types, snippet, snippet_terms, first_seen, triage_status, triage_note, triage_auto, triage_suggestion, triage_suggestion_confidence, triage_suggestion_reason, duplicate_count, onClick } = props
   const secretTypes = (secret_types || []).slice(0, 3)
   const badge = TRIAGE_BADGES[triage_status || ''] || null
   const suggestion = triage_suggestion ? {
@@ -84,7 +84,9 @@ export default memo(function PasteCard(props: Props) {
       </div>
 
       <div className="text-body text-muted line-clamp-2 break-words leading-relaxed mb-0" style={{ fontFamily: 'var(--font-mono)' }}>
-        {snippet}
+        {snippet && snippet_terms && snippet_terms.length > 0 ? (
+          <span dangerouslySetInnerHTML={{ __html: highlightSearchText(snippet, snippet_terms) }} />
+        ) : snippet}
       </div>
 
       <div className="mt-2 flex items-end justify-between gap-2 min-w-0">

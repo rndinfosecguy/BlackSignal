@@ -17,8 +17,8 @@ const tones: Record<Tone, string> = {
 }
 
 const sizes: Record<Size, string> = {
-  sm: 'h-7 w-7',
-  md: 'h-8 w-8',
+  sm: 'h-9 w-9 sm:h-7 sm:w-7',
+  md: 'h-10 w-10 sm:h-8 sm:w-8',
 }
 
 export default function IconButton({
@@ -35,7 +35,7 @@ export default function IconButton({
       type={type}
       aria-label={label}
       title={label}
-      className={`inline-flex items-center justify-center rounded-control transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer ${tones[tone]} ${sizes[size]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-control transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${tones[tone]} ${sizes[size]} ${className}`}
       {...rest}
     >
       {children}

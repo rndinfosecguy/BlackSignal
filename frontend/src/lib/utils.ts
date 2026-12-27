@@ -216,6 +216,21 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`
 }
 
+export function formatPercent(value: number, total: number): string {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || value <= 0 || total <= 0) {
+    return '0%'
+  }
+  const pct = (value / total) * 100
+  if (pct >= 100) return '100%'
+  if (pct < 0.1) return '<0.1%'
+  if (pct < 1) return `${pct.toFixed(1)}%`
+  if (pct > 99) {
+    const label = pct.toFixed(1)
+    return label === '100.0' ? '<100%' : `${label}%`
+  }
+  return `${Math.round(pct)}%`
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -275,6 +290,11 @@ export function extractSearchTerms(query: string): string[] {
  * Wrap literal matches in highlighted HTML text segments while preserving
  * existing highlight.js span tags.
  */
+export function highlightSearchText(text: string, terms: string[]): string {
+  if (!text || terms.length === 0) return escapeHtmlText(text || '')
+  return highlightSearchHtml(escapeHtmlText(text), terms)
+}
+
 export function highlightSearchHtml(html: string, terms: string[]): string {
   if (!html || terms.length === 0) return html
   const validTerms = terms.filter(Boolean)

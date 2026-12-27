@@ -854,7 +854,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
                 />
                 <span className="text-xs text-subtle">days</span>
                 <button onClick={handleSaveRetention} disabled={savingRetention}
-                  className="text-label px-2.5 py-1 rounded-control border border-info/40 text-info hover:bg-info/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="text-label px-2.5 py-1 rounded-control border border-info/40 text-info hover:bg-info/10 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                   {savingRetention ? 'Saving...' : 'Save'}
                 </button>
               </div>
@@ -900,7 +900,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
             </div>
             <div className="flex items-center gap-2">
               <button onClick={handleSave} disabled={saving || !editValue.trim()}
-                className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info hover:bg-info/10 hover:border-info transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info hover:bg-info/10 hover:border-info transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 {saving ? 'Saving...' : 'Save'}
               </button>
               <button onClick={handleCancel}
@@ -990,7 +990,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
             <button
               onClick={handleSaveModels}
               disabled={savingModels || !reportModel.trim() || !triageModel.trim()}
-              className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info transition-all hover:border-info hover:bg-info/10 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+              className="text-xs px-4 py-1.5 rounded-control border border-info/40 text-info transition-all hover:border-info hover:bg-info/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
               {savingModels ? 'Saving...' : 'Save models'}
             </button>
             <span className="text-label text-subtle">
@@ -1067,7 +1067,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
                   className="w-28 bg-bg border border-line rounded-control px-2 py-1 text-meta text-ink outline-none focus:border-accent transition-colors"
                 />
                 <button onClick={handleSaveBudget} disabled={savingBudget}
-                  className="text-label px-2.5 py-1 rounded-control border border-warning/40 text-warning hover:bg-warning/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                  className="text-label px-2.5 py-1 rounded-control border border-warning/40 text-warning hover:bg-warning/10 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                   {savingBudget ? 'Saving...' : 'Save'}
                 </button>
                 <span className="text-label text-subtle">
@@ -1203,7 +1203,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
               </button>
               <button onClick={handleFastPurge}
                 disabled={fastPurgeInput !== 'PURGE' || fastPurging}
-                className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+                className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 {fastPurging ? 'Restarting...' : 'Delete and restart'}
               </button>
             </div>

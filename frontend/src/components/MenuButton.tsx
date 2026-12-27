@@ -49,7 +49,7 @@ export default function MenuButton({
     <div className="relative" ref={ref}>
       <button type="button" onClick={() => setOpen(v => !v)} disabled={disabled}
         aria-haspopup="menu" aria-expanded={open} title={title}
-        className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-body transition-colors hover:border-line-strong hover:bg-raised disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+        className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-body transition-colors hover:border-line-strong hover:bg-raised disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
         {icon && <span className="text-subtle">{icon}</span>}
         <span className="text-label uppercase tracking-[0.08em] text-subtle">{label}</span>
         {value && (

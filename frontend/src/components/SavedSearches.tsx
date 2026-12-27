@@ -304,7 +304,7 @@ export default function SavedSearches({
                     {confirmDelete === item.id ? (
                       <>
                         <button onClick={() => void remove(item.id)} disabled={deleting === item.id}
-                          className="rounded-control px-1.5 py-1 text-label text-accent transition-colors hover:underline disabled:opacity-30 cursor-pointer">
+                          className="rounded-control px-1.5 py-1 text-label text-accent transition-colors hover:underline disabled:opacity-40 cursor-pointer">
                           {deleting === item.id ? '...' : 'Confirm'}
                         </button>
                         <button onClick={() => setConfirmDelete(null)}

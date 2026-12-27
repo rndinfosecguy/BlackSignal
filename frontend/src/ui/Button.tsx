@@ -10,7 +10,7 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const base =
-  'inline-flex items-center justify-center gap-1.5 rounded-control font-medium transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer'
+  'inline-flex items-center justify-center gap-1.5 rounded-control font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer'
 
 const variants: Record<Variant, string> = {
   primary: 'bg-accent text-bg hover:bg-accent/90',
@@ -20,8 +20,8 @@ const variants: Record<Variant, string> = {
 }
 
 const sizes: Record<Size, string> = {
-  sm: 'h-7 px-2.5 text-meta',
-  md: 'h-8 px-3 text-body',
+  sm: 'h-9 px-2.5 text-meta sm:h-7',
+  md: 'h-10 px-3 text-body sm:h-8',
 }
 
 export default function Button({

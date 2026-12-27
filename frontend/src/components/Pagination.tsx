@@ -18,7 +18,7 @@ export default function Pagination({ page, totalPages, total, onChange }: Props)
       <div className="text-meta text-subtle tabular-nums">{total.toLocaleString()} results &middot; Page {page} of {totalPages}</div>
       <div className="flex items-center gap-1.5">
         <button onClick={() => onChange(page - 1)} disabled={page <= 1} aria-label="Previous page"
-          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
           &larr;
         </button>
         {pages.map((p, i) =>
@@ -32,7 +32,7 @@ export default function Pagination({ page, totalPages, total, onChange }: Props)
           ) : <span key={i} className="text-subtle text-meta">&hellip;</span>
         )}
         <button onClick={() => onChange(page + 1)} disabled={page >= totalPages} aria-label="Next page"
-          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
+          className="text-body px-2 py-1 rounded-control border border-line text-muted hover:text-ink hover:border-line-strong transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
           &rarr;
         </button>
       </div>

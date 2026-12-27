@@ -32,7 +32,8 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
-    get_triage_history, get_triage_activity, get_triage_activity_grouped, \
+    get_triage_history, get_triage_batch_events, get_triage_activity, \
+    get_triage_activity_grouped, get_triage_activity_runs, \
     get_triage_activity_snapshot, count_triage_activity, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events, \
@@ -1302,7 +1303,9 @@ def api_triage_history(paste_id: str, limit: int = Query(100, ge=1, le=1000)):
 def api_triage_activity(
     limit: int = Query(100, ge=1, le=1000),
     source: str = Query(None, description="Filter by event source"),
-    group_by: str = Query("paste", description="'paste' (latest per paste) or 'event'"),
+    group_by: str = Query(
+        "paste", description="'run' (batch runs), 'paste' (latest per paste) or 'event'",
+    ),
     since_days: int = Query(90, ge=0, le=3650, description="Activity window; 0 = all time"),
     before_id: Optional[int] = Query(
         None, ge=1, description="Return rows with id older than this cursor",
@@ -1312,14 +1315,24 @@ def api_triage_activity(
         description="Grouped paging snapshot from the first page response",
     ),
 ):
-    if group_by not in ("paste", "event"):
-        raise HTTPException(status_code=400, detail="group_by must be 'paste' or 'event'")
+    if group_by not in ("run", "paste", "event"):
+        raise HTTPException(
+            status_code=400, detail="group_by must be 'run', 'paste' or 'event'",
+        )
     snapshot = None
     if group_by == "paste":
         snapshot = snapshot_id
         if snapshot is None:
             snapshot = get_triage_activity_snapshot()
         events = get_triage_activity_grouped(
+            limit=limit, source=source, since_days=since_days,
+            before_id=before_id, snapshot_id=snapshot,
+        )
+    elif group_by == "run":
+        snapshot = snapshot_id
+        if snapshot is None:
+            snapshot = get_triage_activity_snapshot()
+        events = get_triage_activity_runs(
             limit=limit, source=source, since_days=since_days,
             before_id=before_id, snapshot_id=snapshot,
         )
@@ -1355,6 +1368,14 @@ def api_triage_event_undo(event_id: int, request: Request):
         raise HTTPException(status_code=status_code, detail=str(e))
     clear_stats_cache()
     return result
+
+
+@app.get("/api/triage/batches/{batch_id}/events")
+def api_triage_batch_events(
+    batch_id: str,
+    limit: int = Query(1000, ge=1, le=2000),
+):
+    return {"events": get_triage_batch_events(batch_id, limit=limit)}
 
 
 @app.post("/api/triage/batches/{batch_id}/undo")
