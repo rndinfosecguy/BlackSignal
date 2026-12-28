@@ -6,6 +6,23 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.36.3] - 2026-12-28
+
+### Added
+- Added an unauthenticated `GET /api/health` probe for Docker and monitoring.
+  It checks SQLite with a lightweight query, returns `200` with
+  `{"status":"ok"}` or `503` with `{"status":"error"}`, and sets
+  `Cache-Control: no-store`.
+- Added a Docker `HEALTHCHECK` that probes `/api/health` through nginx.
+
+### Changed
+- Updated the operator guide with health-check commands and corrected backup
+  wording.
+- Updated the Triage Activity guide for the Runs view, batch event paging and
+  stale-row loading.
+
+---
+
 ## [1.36.2] - 2026-12-28
 
 ### Changed

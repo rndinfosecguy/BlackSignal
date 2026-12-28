@@ -658,6 +658,7 @@ _PUBLIC_AUTH_PATHS = frozenset({
     "/api/auth/login",
     "/api/auth/session",
     "/api/auth/logout",
+    "/api/health",
 })
 
 
@@ -719,6 +720,24 @@ async def auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     request.state.user = user
     return await call_next(request)
+
+
+@app.get("/api/health")
+def api_health():
+    """Lightweight unauthenticated health probe for Docker and monitoring."""
+    try:
+        get_conn().execute("SELECT 1 FROM pastes LIMIT 1").fetchone()
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("Health check failed: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error"},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content={"status": "ok"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/auth/login")

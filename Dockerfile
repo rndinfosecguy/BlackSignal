@@ -32,4 +32,7 @@ RUN chmod +x /docker-entrypoint.sh
 
 EXPOSE 80
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1/api/health', timeout=3).read()"
+
 ENTRYPOINT ["/docker-entrypoint.sh"]

@@ -1,13 +1,24 @@
 # Triage Activity and undo
 
-The **Triage Activity** tab shows audit events for triage changes.
+The **Triage Activity** tab shows audit events for triage changes. The feed loads in pages of 100 rows, with **Load more** at the bottom for older rows.
 
-## One row per paste
+## Views
 
-By default, events are grouped into one row per paste with the latest change
-shown and a change count. Use **History** to expand the full timeline.
+### Runs (default)
 
-Switch to **Every event** to see a flat chronological feed.
+Batch operations sharing the same batch ID collapse into one row. Events that do not belong to a batch remain individual rows.
+
+A batch row shows the source, short batch ID, paste and event counts, time range, actor summary, outcome summary and whether the batch has been undone. Use **Show events** to expand its audit events and **Hide events** to collapse them. Batch events load 100 at a time; use **Load more events** to load older events in the batch. While more events remain, the expanded row shows how many events are currently loaded out of the batch total.
+
+Use **Undo** on an active batch row to undo every still-applicable event in that batch.
+
+### One row per paste
+
+Each row shows the latest event for one paste plus a change count. Use **History** to expand the paste's timeline. The change count respects the selected time window and source filter.
+
+### Every event
+
+Shows one flat chronological feed with a row for every audit event.
 
 ## Time window
 
@@ -19,7 +30,7 @@ The feed defaults to the last 90 days. Use the selector to show:
 - last year
 - all time
 
-The `N changes` count respects the selected window.
+The summary and change counts respect the selected window.
 
 ## Sources
 
