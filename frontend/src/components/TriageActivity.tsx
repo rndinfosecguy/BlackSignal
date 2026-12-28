@@ -40,6 +40,8 @@ const FILTER_DESCRIPTIONS: Record<string, string> = Object.fromEntries(
   FILTER_GROUPS.flatMap(group => group.options.map(option => [option.id, option.description])),
 )
 
+const BATCH_EVENTS_PAGE_SIZE = 100
+
 const STATUS: Record<string, { label: string; color: string }> = {
   new: { label: 'New', color: '#8a8a8a' },
   reviewed: { label: 'Reviewed', color: '#3ecf7a' },
@@ -166,14 +168,19 @@ interface RunCardProps {
   expanded: boolean
   events: TriageEvent[]
   eventsLoading: boolean
+  eventsHasMore: boolean
+  eventsMoreLoading: boolean
+  eventsMoreError: string | null
   undoBusy: boolean
   onToggle: (batchId: string) => void
+  onLoadMore: (batchId: string) => void
   onUndo: (batchId: string) => void
   onOpenPaste?: (id: string) => void
 }
 
 function RunCard({
-  ev, expanded, events, eventsLoading, undoBusy, onToggle, onUndo, onOpenPaste,
+  ev, expanded, events, eventsLoading, eventsHasMore, eventsMoreLoading,
+  eventsMoreError, undoBusy, onToggle, onLoadMore, onUndo, onOpenPaste,
 }: RunCardProps) {
   const batchId = ev.batch_id
   const pasteCount = ev.paste_count ?? 1
@@ -264,9 +271,27 @@ function RunCard({
               onOpenPaste={onOpenPaste}
             />
           ))}
-          {!eventsLoading && events.length > 0 && eventCount > events.length && (
-            <div className="pt-1 text-label text-subtle">
-              Showing first {events.length.toLocaleString()} of {eventCount.toLocaleString()} events.
+          {!eventsLoading && events.length > 0 && (
+            eventCount > events.length || eventsHasMore || eventsMoreError
+          ) && (
+            <div className="flex flex-col items-start gap-2 pt-1">
+              {eventCount > events.length && (
+                <div className="text-label text-subtle">
+                  Showing {events.length.toLocaleString()} of {eventCount.toLocaleString()} events.
+                </div>
+              )}
+              {eventsHasMore && (
+                <Button variant="secondary" size="sm"
+                  onClick={() => onLoadMore(batchId)}
+                  disabled={eventsMoreLoading}>
+                  {eventsMoreLoading ? 'Loading...' : 'Load more events'}
+                </Button>
+              )}
+              {eventsMoreError && (
+                <div role="alert" className="text-label text-accent">
+                  {eventsMoreError}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -277,6 +302,12 @@ function RunCard({
 
 interface Props {
   onOpenPaste?: (id: string) => void
+}
+
+interface BatchPageState {
+  nextBeforeId: number | null
+  loadingMore: boolean
+  error: string | null
 }
 
 export default function TriageActivity({ onOpenPaste }: Props) {
@@ -291,18 +322,21 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   const activityReqId = useRef(0)
   const [source, setSource] = useState('')
   const [view, setView] = useState<'run' | 'paste' | 'event'>('run')
+  const [loadedView, setLoadedView] = useState<'run' | 'paste' | 'event'>('run')
   const [windowDays, setWindowDays] = useState(90)
   const [undoBusy, setUndoBusy] = useState<number | null>(null)
   const [undoBatchBusy, setUndoBatchBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [historyById, setHistoryById] = useState<Record<string, TriageEvent[]>>({})
+  const [batchPages, setBatchPages] = useState<Record<string, BatchPageState>>({})
   const [historyLoading, setHistoryLoading] = useState<string | null>(null)
 
   const apiGroupBy = view === 'paste' ? 'paste' : view === 'event' ? 'event' : 'run'
 
   const load = async (silent = false) => {
     const reqId = ++activityReqId.current
+    const requestedView = view
     if (!silent) setLoading(true)
     setError(null)
     setMoreError(null)
@@ -313,6 +347,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
       )
       if (reqId !== activityReqId.current) return
       setEvents(page.events)
+      setLoadedView(requestedView)
       setTotal(page.total)
       setNextCursor(page.next_before_id)
       setSnapshotId(page.snapshot_id)
@@ -325,13 +360,13 @@ export default function TriageActivity({ onOpenPaste }: Props) {
   }
 
   const activityKey = (ev: TriageEvent) => {
-    if (view === 'paste') return `paste:${ev.paste_id}`
-    if (view === 'run' && ev.batch_id) return `batch:${ev.batch_id}`
+    if (loadedView === 'paste') return `paste:${ev.paste_id}`
+    if (loadedView === 'run' && ev.batch_id) return `batch:${ev.batch_id}`
     return `event:${ev.id}`
   }
 
   const loadMore = async () => {
-    if (moreLoading || nextCursor === null) return
+    if (loading || moreLoading || nextCursor === null) return
     const reqId = activityReqId.current
     setMoreLoading(true)
     setMoreError(null)
@@ -396,13 +431,80 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     )
   }
 
+  const loadBatchEvents = async (batchId: string) => {
+    const key = `batch:${batchId}`
+    setHistoryLoading(key)
+    setMsg(null)
+    try {
+      const page = await fetchTriageBatchEvents(batchId, BATCH_EVENTS_PAGE_SIZE)
+      setHistoryById(prev => ({ ...prev, [key]: page.events }))
+      setBatchPages(prev => ({
+        ...prev,
+        [key]: {
+          nextBeforeId: page.next_before_id,
+          loadingMore: false,
+          error: null,
+        },
+      }))
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : 'Failed to load batch events')
+    } finally {
+      setHistoryLoading(null)
+    }
+  }
+
   const toggleBatchEvents = (batchId: string) => {
     const key = `batch:${batchId}`
-    void toggleExpanded(
-      key,
-      () => fetchTriageBatchEvents(batchId, 1000),
-      'Failed to load batch events',
-    )
+    if (expanded === key) {
+      setExpanded(null)
+      return
+    }
+    setExpanded(key)
+    if (historyById[key]) return
+    void loadBatchEvents(batchId)
+  }
+
+  const loadMoreBatchEvents = async (batchId: string) => {
+    const key = `batch:${batchId}`
+    const current = batchPages[key]
+    if (!current || current.nextBeforeId === null || current.loadingMore) return
+    setBatchPages(prev => prev[key] ? {
+      ...prev,
+      [key]: { ...prev[key], loadingMore: true, error: null },
+    } : prev)
+    try {
+      const page = await fetchTriageBatchEvents(
+        batchId, BATCH_EVENTS_PAGE_SIZE, current.nextBeforeId,
+      )
+      setHistoryById(prev => {
+        const existing = prev[key] || []
+        const seen = new Set(existing.map(ev => ev.id))
+        return {
+          ...prev,
+          [key]: [
+            ...existing,
+            ...page.events.filter(ev => !seen.has(ev.id)),
+          ],
+        }
+      })
+      setBatchPages(prev => prev[key] ? {
+        ...prev,
+        [key]: {
+          nextBeforeId: page.next_before_id,
+          loadingMore: false,
+          error: null,
+        },
+      } : prev)
+    } catch (e: unknown) {
+      setBatchPages(prev => prev[key] ? {
+        ...prev,
+        [key]: {
+          ...prev[key],
+          loadingMore: false,
+          error: e instanceof Error ? e.message : 'Failed to load more batch events',
+        },
+      } : prev)
+    }
   }
 
   const reloadExpanded = async (
@@ -422,6 +524,42 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     try {
       const rows = await loader()
       setHistoryById(prev => ({ ...prev, [key]: rows }))
+    } catch {
+      /* the feed refresh below is enough */
+    } finally {
+      setHistoryLoading(null)
+    }
+  }
+
+  const reloadBatchEvents = async (batchId: string) => {
+    const key = `batch:${batchId}`
+    if (expanded !== key) {
+      setHistoryById(prev => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      setBatchPages(prev => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      return
+    }
+    setHistoryLoading(key)
+    try {
+      const page = await fetchTriageBatchEvents(batchId, BATCH_EVENTS_PAGE_SIZE)
+      setHistoryById(prev => ({ ...prev, [key]: page.events }))
+      setBatchPages(prev => ({
+        ...prev,
+        [key]: {
+          nextBeforeId: page.next_before_id,
+          loadingMore: false,
+          error: null,
+        },
+      }))
     } catch {
       /* the feed refresh below is enough */
     } finally {
@@ -460,10 +598,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
         + (res.content_changed > 0 ? ', content changed since review' : ''),
       )
       await load(true)
-      await reloadExpanded(
-        `batch:${batchId}`,
-        () => fetchTriageBatchEvents(batchId, 1000),
-      )
+      await reloadBatchEvents(batchId)
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : 'Undo failed')
     } finally {
@@ -488,7 +623,9 @@ export default function TriageActivity({ onOpenPaste }: Props) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-meta text-subtle">
-          {loading ? 'Loading activity...' : summary}
+          {loading
+            ? (events.length > 0 ? 'Updating activity...' : 'Loading activity...')
+            : error ? 'Activity unavailable' : summary}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-control border border-line p-0.5" role="group" aria-label="Activity view">
@@ -545,7 +682,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
 
       {msg && <div className="text-label text-muted">{msg}</div>}
 
-      {loading ? (
+      {loading && events.length === 0 ? (
         <div className="flex h-32 items-center justify-center text-subtle">Loading...</div>
       ) : error ? (
         <div className="flex h-32 items-center justify-center text-meta text-accent">{error}</div>
@@ -556,8 +693,13 @@ export default function TriageActivity({ onOpenPaste }: Props) {
         />
       ) : (
         <>
-        <div className="divide-y divide-line rounded-panel border border-line bg-surface">
-          {view === 'run' ? events.map(ev => {
+        <div
+          className={`divide-y divide-line rounded-panel border border-line bg-surface transition-opacity ${
+            loading ? 'pointer-events-none opacity-50' : ''
+          }`}
+          aria-busy={loading}
+        >
+          {loadedView === 'run' ? events.map(ev => {
             const key = activityKey(ev)
             if (ev.batch_id) {
               return (
@@ -567,8 +709,12 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                     expanded={expanded === key}
                     events={historyById[key] || []}
                     eventsLoading={historyLoading === key}
+                    eventsHasMore={batchPages[key]?.nextBeforeId != null}
+                    eventsMoreLoading={batchPages[key]?.loadingMore ?? false}
+                    eventsMoreError={batchPages[key]?.error ?? null}
                     undoBusy={undoBatchBusy === ev.batch_id}
                     onToggle={batchId => toggleBatchEvents(batchId)}
+                    onLoadMore={batchId => void loadMoreBatchEvents(batchId)}
                     onUndo={batchId => void handleUndoBatch(batchId)}
                     onOpenPaste={onOpenPaste}
                   />
@@ -588,7 +734,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             )
           }) : events.map(ev => {
             const groupCount = ev.event_count ?? 1
-            const isPasteView = view === 'paste'
+            const isPasteView = loadedView === 'paste'
             const expandKey = `paste:${ev.paste_id}`
             const isExpanded = isPasteView && expanded === expandKey
             return (
@@ -625,7 +771,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
             )
           })}
         </div>
-        {moreAvailable && (
+        {!loading && moreAvailable && (
           <div className="flex flex-col items-center gap-2 pt-1">
             <Button variant="secondary" size="sm" onClick={() => void loadMore()}
               disabled={moreLoading}>

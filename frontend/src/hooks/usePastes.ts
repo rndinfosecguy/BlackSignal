@@ -492,15 +492,33 @@ export async function fetchTriageHistory(id: string, limit = 100): Promise<Triag
   return data.events || []
 }
 
+export interface TriageBatchEventsPage {
+  events: TriageEvent[]
+  next_before_id: number | null
+}
+
 export async function fetchTriageBatchEvents(
   batchId: string,
-  limit = 1000,
-): Promise<TriageEvent[]> {
+  limit = 100,
+  beforeId?: number | null,
+): Promise<TriageBatchEventsPage> {
+  const qp = new URLSearchParams({ limit: String(limit) })
+  if (beforeId !== undefined && beforeId !== null) {
+    qp.set('before_id', String(beforeId))
+  }
   const res = await fetch(
-    `${API_BASE}/triage/batches/${encodeURIComponent(batchId)}/events?limit=${limit}`,
+    `${API_BASE}/triage/batches/${encodeURIComponent(batchId)}/events?${qp.toString()}`,
   )
-  const data = await readJsonResponse<{ events?: TriageEvent[] }>(res)
-  return data.events || []
+  const data = await readJsonResponse<{
+    events?: TriageEvent[]
+    next_before_id?: number | null
+  }>(res)
+  return {
+    events: data.events || [],
+    next_before_id: typeof data.next_before_id === 'number'
+      ? data.next_before_id
+      : null,
+  }
 }
 
 export interface TriageActivityPage {

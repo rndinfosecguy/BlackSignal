@@ -2438,16 +2438,40 @@ def get_triage_history(paste_id: str, limit: int = 100) -> list[dict]:
     return [_event_dict(r) for r in rows]
 
 
-def get_triage_batch_events(batch_id: str, limit: int = 1000) -> list[dict]:
-    """Events belonging to one triage batch, newest first."""
+def get_triage_batch_events_page(
+    batch_id: str, limit: int = 1000, before_id: Optional[int] = None,
+) -> tuple[list[dict], Optional[int]]:
+    """Return one page of batch events plus the cursor for older events."""
     if not batch_id:
-        return []
+        return [], None
+    limit = max(1, min(int(limit or 1000), 2000))
     conn = get_conn()
+    params: list = [batch_id]
+    where = "e.batch_id = ?"
+    if before_id is not None:
+        where += " AND e.id < ?"
+        params.append(int(before_id))
+    params.append(limit + 1)
     rows = conn.execute(
-        _EVENT_SELECT + " WHERE e.batch_id = ? ORDER BY e.id DESC LIMIT ?",
-        (batch_id, max(1, min(int(limit or 1000), 2000))),
+        _EVENT_SELECT + f" WHERE {where} ORDER BY e.id DESC LIMIT ?",
+        params,
     ).fetchall()
-    return [_event_dict(r) for r in rows]
+    has_more = len(rows) > limit
+    events = [_event_dict(r) for r in rows[:limit]]
+    next_before_id = int(events[-1]["id"]) if has_more and events else None
+    return events, next_before_id
+
+
+def get_triage_batch_events(batch_id: str, limit: int = 1000,
+                            before_id: Optional[int] = None) -> list[dict]:
+    """Events belonging to one triage batch, newest first.
+
+    ``before_id`` pages strictly older events so large batches stay bounded.
+    """
+    events, _ = get_triage_batch_events_page(
+        batch_id, limit=limit, before_id=before_id,
+    )
+    return events
 
 
 def _audit_cutoff(since_days: int) -> Optional[str]:

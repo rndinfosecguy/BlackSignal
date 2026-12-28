@@ -6,6 +6,19 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.36.2] - 2026-12-28
+
+### Changed
+- Expanding a batch in Triage Activity now loads its audit events in pages of
+  100 with a Load more control instead of stopping at 1,000 events. The batch
+  events API accepts a `before_id` cursor and returns `next_before_id`.
+- Triage Activity keeps the previous result rows visible and dimmed while
+  refreshing or changing filters and views, with an updating status and blocked
+  interactions until the new page arrives. Failed loads show the error state
+  instead of stale results.
+
+---
+
 ## [1.36.1] - 2026-12-27
 
 ### Security

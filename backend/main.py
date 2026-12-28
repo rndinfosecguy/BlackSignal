@@ -32,7 +32,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
-    get_triage_history, get_triage_batch_events, get_triage_activity, \
+    get_triage_history, get_triage_batch_events_page, get_triage_activity, \
     get_triage_activity_grouped, get_triage_activity_runs, \
     get_triage_activity_snapshot, count_triage_activity, \
     undo_triage_event, undo_triage_batch, TriageUndoError, \
@@ -1388,8 +1388,14 @@ def api_triage_event_undo(event_id: int, request: Request):
 def api_triage_batch_events(
     batch_id: str,
     limit: int = Query(1000, ge=1, le=2000),
+    before_id: Optional[int] = Query(
+        None, ge=1, description="Return events with id older than this cursor",
+    ),
 ):
-    return {"events": get_triage_batch_events(batch_id, limit=limit)}
+    events, next_before_id = get_triage_batch_events_page(
+        batch_id, limit=limit, before_id=before_id,
+    )
+    return {"events": events, "next_before_id": next_before_id}
 
 
 @app.post("/api/triage/batches/{batch_id}/undo")
