@@ -19,20 +19,21 @@ const SOURCE_NAMES: Record<string, string> = {
 }
 
 const TRIAGE_BADGES: Record<string, { label: string; color: string }> = {
-  reviewed:       { label: 'Reviewed', color: '#3ecf7a' },
-  false_positive: { label: 'False positive', color: '#d9a441' },
-  escalated:      { label: 'Needs action', color: '#ff3b5c' },
+  reviewed:       { label: 'Reviewed', color: 'var(--color-success)' },
+  false_positive: { label: 'False positive', color: 'var(--color-warning)' },
+  escalated:      { label: 'Needs action', color: 'var(--color-high)' },
 }
 
 export default memo(function PasteCard(props: Props) {
   const { id, filename, source, content_type, size, has_passwords, has_secrets, secret_types, snippet, snippet_terms, first_seen, triage_status, triage_note, triage_auto, triage_suggestion, triage_suggestion_confidence, triage_suggestion_reason, duplicate_count, onClick } = props
   const secretTypes = (secret_types || []).slice(0, 3)
+  const hiddenSecretTypes = (secret_types || []).slice(3)
   const badge = TRIAGE_BADGES[triage_status || ''] || null
   const suggestion = triage_suggestion ? {
     label: triage_suggestion === 'false_positive' ? 'FP'
       : triage_suggestion === 'escalated' ? 'Action' : 'Reviewed',
-    color: triage_suggestion === 'false_positive' ? '#d9a441'
-      : triage_suggestion === 'escalated' ? '#ff3b5c' : '#3ecf7a',
+    color: triage_suggestion === 'false_positive' ? 'var(--color-warning)'
+      : triage_suggestion === 'escalated' ? 'var(--color-high)' : 'var(--color-success)',
     pct: Math.round((triage_suggestion_confidence ?? 0) * 100),
   } : null
 
@@ -64,7 +65,7 @@ export default memo(function PasteCard(props: Props) {
         <div className="flex items-center gap-1.5 shrink-0">
           {badge && (
             <span className="text-label px-1.5 py-0.5 rounded border whitespace-nowrap"
-              style={{ color: badge.color, borderColor: `${badge.color}55`, backgroundColor: `${badge.color}14` }}>
+              style={{ color: badge.color, borderColor: `color-mix(in srgb, ${badge.color} 35%, transparent)`, backgroundColor: `color-mix(in srgb, ${badge.color} 8%, transparent)` }}>
               {badge.label}
             </span>
           )}
@@ -93,7 +94,7 @@ export default memo(function PasteCard(props: Props) {
         <div className="flex flex-wrap gap-1 min-w-0">
           {suggestion && (
             <span className="text-label px-1.5 py-0.5 rounded border whitespace-nowrap"
-              style={{ color: suggestion.color, borderColor: `${suggestion.color}55`, backgroundColor: `${suggestion.color}14` }}
+              style={{ color: suggestion.color, borderColor: `color-mix(in srgb, ${suggestion.color} 35%, transparent)`, backgroundColor: `color-mix(in srgb, ${suggestion.color} 8%, transparent)` }}
               title={`LLM suggests ${suggestion.label === 'FP' ? 'false positive' : suggestion.label.toLowerCase()} (${suggestion.pct}%)${triage_suggestion_reason ? ` - ${triage_suggestion_reason}` : ''}`}>
               LLM {suggestion.label} {suggestion.pct}%
             </span>
@@ -101,6 +102,12 @@ export default memo(function PasteCard(props: Props) {
           {secretTypes.map(t => (
             <span key={t} className="text-label px-1.5 py-0.5 rounded bg-critical/5 text-critical/80 break-all">{t}</span>
           ))}
+          {hiddenSecretTypes.length > 0 && (
+            <span className="text-label px-1.5 py-0.5 rounded bg-raised text-subtle"
+              title={hiddenSecretTypes.join(', ')}>
+              +{hiddenSecretTypes.length}
+            </span>
+          )}
         </div>
         {indexedDate && (
           <span className="text-label text-subtle shrink-0">Indexed: {indexedDate}</span>

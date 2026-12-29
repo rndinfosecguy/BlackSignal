@@ -16,11 +16,11 @@ interface PasteRowProps {
   onClick: (id: string) => void
 }
 
-const TRIAGE: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' }> = {
+const TRIAGE: Record<string, { label: string; tone: 'neutral' | 'success' | 'warning' | 'critical' | 'high' }> = {
   new: { label: 'New', tone: 'neutral' },
   reviewed: { label: 'Reviewed', tone: 'success' },
   false_positive: { label: 'False positive', tone: 'warning' },
-  escalated: { label: 'Needs action', tone: 'critical' },
+  escalated: { label: 'Needs action', tone: 'high' },
 }
 
 export default memo(function PasteRow({

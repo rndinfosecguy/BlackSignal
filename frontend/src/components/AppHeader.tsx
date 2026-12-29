@@ -20,13 +20,21 @@ function UserMenu({ username, onLogout }: { username: string; onLogout: () => vo
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
 
+  const focusTrigger = () => {
+    ref.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus()
+  }
+
   useEffect(() => {
     if (!open) return
+    ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        setOpen(false)
+        focusTrigger()
+      }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -39,6 +47,12 @@ function UserMenu({ username, onLogout }: { username: string; onLogout: () => vo
   return (
     <div className="relative" ref={ref}>
       <Button variant="ghost" size="sm" onClick={() => setOpen(v => !v)}
+        onKeyDown={e => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            setOpen(true)
+          }
+        }}
         aria-haspopup="menu" aria-expanded={open} title="Account">
         <span className="max-w-[140px] truncate">{username || 'Account'}</span>
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -48,7 +62,7 @@ function UserMenu({ username, onLogout }: { username: string; onLogout: () => vo
         </svg>
       </Button>
       {open && (
-        <div role="menu"
+        <div role="menu" onKeyDown={e => { if (e.key === 'Tab') setOpen(false) }}
           className="absolute right-0 top-full z-30 mt-1.5 w-56 rounded-panel border border-line bg-raised p-1 shadow-lg">
           <div className="px-2.5 py-2 text-label text-subtle">
             Signed in as <span className="text-ink">{username || 'unknown'}</span>
@@ -84,7 +98,7 @@ export default function AppHeader({
     <header className="border-b border-line bg-bg">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-3 py-1.5">
-          <img src="/bs_logo.png" alt="BlackSignal" className="h-[52px] shrink-0" />
+          <img src="/bs_logo.png" alt="BlackSignal" className="h-[52px] shrink-0 brightness-125" />
           <div className="ml-auto flex items-center gap-3">
             <UserMenu username={username} onLogout={onLogout} />
           </div>

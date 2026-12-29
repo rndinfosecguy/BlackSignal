@@ -29,7 +29,7 @@ export default function LoginScreen({ onLogin }: Props) {
 
   return (
     <div className="min-h-screen bg-bg flex flex-col items-center justify-center px-6">
-      <img src="/bs_logo.png" alt="BlackSignal" className="h-20 mb-8" />
+      <img src="/bs_logo.png" alt="BlackSignal" className="h-20 mb-8 brightness-125" />
 
       <form onSubmit={submit}
         className="w-full max-w-sm rounded-panel border border-line bg-surface p-6 space-y-4">

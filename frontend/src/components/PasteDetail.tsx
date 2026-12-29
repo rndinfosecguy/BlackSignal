@@ -27,6 +27,7 @@ import PivotTray from './PivotTray'
 import Button from '../ui/Button'
 import IconButton from '../ui/IconButton'
 import Spinner from '../ui/Spinner'
+import LoadingState from '../ui/LoadingState'
 
 hljs.registerLanguage('json', json)
 hljs.registerLanguage('xml', xml)
@@ -99,10 +100,10 @@ interface Props {
 }
 
 const TRIAGE_OPTIONS = [
-  { id: 'new', label: 'New', color: '#8a8a8a' },
-  { id: 'reviewed', label: 'Reviewed', color: '#3ecf7a' },
-  { id: 'false_positive', label: 'False positive', color: '#d9a441' },
-  { id: 'escalated', label: 'Needs action', color: '#ff004d' },
+  { id: 'new', label: 'New', color: 'var(--color-subtle)' },
+  { id: 'reviewed', label: 'Reviewed', color: 'var(--color-success)' },
+  { id: 'false_positive', label: 'False positive', color: 'var(--color-warning)' },
+  { id: 'escalated', label: 'Needs action', color: 'var(--color-high)' },
 ]
 
 const EVENT_SOURCE_LABELS: Record<string, string> = {
@@ -1027,8 +1028,8 @@ export default function PasteDetail({
   const suggestion = paste?.triage_suggestion ? {
     label: paste.triage_suggestion === 'false_positive' ? 'False positive'
       : paste.triage_suggestion === 'escalated' ? 'Needs action' : 'Reviewed',
-    color: paste.triage_suggestion === 'false_positive' ? '#d9a441'
-      : paste.triage_suggestion === 'escalated' ? '#ff004d' : '#3ecf7a',
+    color: paste.triage_suggestion === 'false_positive' ? 'var(--color-warning)'
+      : paste.triage_suggestion === 'escalated' ? 'var(--color-high)' : 'var(--color-success)',
     pct: Math.round((paste.triage_suggestion_confidence ?? 0) * 100),
   } : null
   const canReset = triageStatus !== 'new' || triageNote !== ''
@@ -1949,7 +1950,7 @@ export default function PasteDetail({
         <div ref={contentScrollRef}
           className="flex-1 min-h-0 overflow-y-auto overflow-x-auto pt-4 pb-4" style={{ colorScheme: 'dark' }}>
           {loading ? (
-            <div className="flex items-center justify-center h-32 text-subtle">Loading...</div>
+            <LoadingState label="Loading paste..." />
           ) : fetchError ? (
             <div className="flex items-center justify-center h-32">
               <div className="text-center">

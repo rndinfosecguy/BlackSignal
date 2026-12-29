@@ -5,6 +5,7 @@ import { useFocusTrap } from '../lib/useFocusTrap'
 import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
 import IconButton from '../ui/IconButton'
+import LoadingState from '../ui/LoadingState'
 
 interface ReportMeta {
   id: string
@@ -134,7 +135,7 @@ export default function ReportArchive() {
       )}
 
       {loading ? (
-        <div className="flex h-32 items-center justify-center text-meta text-subtle">Loading...</div>
+        <LoadingState label="Loading reports..." />
       ) : error ? (
         <div className="flex h-32 items-center justify-center text-meta text-accent">{error}</div>
       ) : reports.length === 0 ? (
@@ -212,20 +213,20 @@ export default function ReportArchive() {
           <div role="dialog" aria-modal="true" aria-labelledby="purge-reports-title"
             onClick={e => e.stopPropagation()}
             className="w-full max-w-sm rounded-modal border border-line-strong bg-raised p-5 shadow-2xl">
-            <div id="purge-reports-title" className="text-sm font-medium text-ink">
+            <div id="purge-reports-title" className="text-body font-medium text-ink">
               Purge all reports?
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-muted">
+            <p className="mt-1.5 text-meta leading-relaxed text-muted">
               This permanently deletes all {reports.length.toLocaleString()} archived report{reports.length === 1 ? '' : 's'} and
               their files. This cannot be undone.
             </p>
             <div className="mt-4 flex items-center justify-end gap-2">
               <button onClick={() => setConfirmPurgeAll(false)} disabled={purging}
-                className="rounded-control px-2.5 py-1.5 text-xs text-subtle transition-colors hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+                className="rounded-control px-2.5 py-1.5 text-meta text-subtle transition-colors hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 Cancel
               </button>
               <button onClick={handlePurgeAll} disabled={purging}
-                className="rounded-control bg-accent px-3.5 py-1.5 text-xs font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+                className="rounded-control bg-accent px-3.5 py-1.5 text-meta font-medium text-bg transition-all hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
                 {purging ? 'Purging...' : 'Purge all'}
               </button>
             </div>

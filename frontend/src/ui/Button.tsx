@@ -13,7 +13,7 @@ const base =
   'inline-flex items-center justify-center gap-1.5 rounded-control font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer'
 
 const variants: Record<Variant, string> = {
-  primary: 'bg-accent text-bg hover:bg-accent/90',
+  primary: 'bg-ink text-bg hover:bg-white',
   secondary: 'border border-line bg-surface text-ink hover:border-line-strong hover:bg-raised',
   ghost: 'text-muted hover:bg-raised hover:text-ink',
   danger: 'border border-accent/40 text-accent hover:border-accent hover:bg-accent/10',

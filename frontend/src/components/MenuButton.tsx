@@ -28,14 +28,29 @@ export default function MenuButton({
 }: Props) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const focusLastRef = useRef(false)
+
+  const getMenuItems = () => Array.from(
+    menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? [],
+  ).filter(el => !el.hasAttribute('disabled') && el.getAttribute('aria-disabled') !== 'true')
 
   useEffect(() => {
     if (!open) return
+    const items = getMenuItems()
+    const active = items.find(el => el.getAttribute('aria-checked') === 'true')
+    const initial = focusLastRef.current ? items[items.length - 1] : (active ?? items[0])
+    initial?.focus()
+    focusLastRef.current = false
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -45,9 +60,41 @@ export default function MenuButton({
     }
   }, [open])
 
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    if (open) {
+      const items = getMenuItems()
+      const target = e.key === 'ArrowUp' ? items[items.length - 1] : items[0]
+      target?.focus()
+    } else {
+      focusLastRef.current = e.key === 'ArrowUp'
+      setOpen(true)
+    }
+  }
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = getMenuItems()
+    if (!items.length) return
+    if (e.key === 'Tab') {
+      setOpen(false)
+      return
+    }
+    const current = items.indexOf(document.activeElement as HTMLElement)
+    let next = current
+    if (e.key === 'ArrowDown') next = (current + 1) % items.length
+    else if (e.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = items.length - 1
+    else return
+    e.preventDefault()
+    items[next]?.focus()
+  }
+
   return (
     <div className="relative" ref={ref}>
-      <button type="button" onClick={() => setOpen(v => !v)} disabled={disabled}
+      <button ref={triggerRef} type="button" onClick={() => setOpen(v => !v)} disabled={disabled}
+        onKeyDown={handleTriggerKeyDown}
         aria-haspopup="menu" aria-expanded={open} title={title}
         className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-body transition-colors hover:border-line-strong hover:bg-raised disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
         {icon && <span className="text-subtle">{icon}</span>}
@@ -68,7 +115,7 @@ export default function MenuButton({
       </button>
 
       {open && (
-        <div role="menu"
+        <div ref={menuRef} role="menu" onKeyDown={handleMenuKeyDown}
           className={`absolute top-full z-20 mt-1.5 w-64 rounded-panel border border-line bg-raised p-1 shadow-lg ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}>

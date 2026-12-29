@@ -3,6 +3,7 @@ import { fetchTriageActivity, fetchTriageHistory, fetchTriageBatchEvents, undoTr
 import type { TriageEvent } from '../hooks/usePastes'
 import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
+import LoadingState from '../ui/LoadingState'
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: 'Manual',
@@ -43,10 +44,10 @@ const FILTER_DESCRIPTIONS: Record<string, string> = Object.fromEntries(
 const BATCH_EVENTS_PAGE_SIZE = 100
 
 const STATUS: Record<string, { label: string; color: string }> = {
-  new: { label: 'New', color: '#8a8a8a' },
-  reviewed: { label: 'Reviewed', color: '#3ecf7a' },
-  false_positive: { label: 'False positive', color: '#d9a441' },
-  escalated: { label: 'Needs action', color: '#ff004d' },
+  new: { label: 'New', color: 'var(--color-subtle)' },
+  reviewed: { label: 'Reviewed', color: 'var(--color-success)' },
+  false_positive: { label: 'False positive', color: 'var(--color-warning)' },
+  escalated: { label: 'Needs action', color: 'var(--color-high)' },
 }
 
 function statusOf(id?: string | null) {
@@ -255,7 +256,7 @@ function RunCard({
       {expanded && (
         <div className="ml-2 mt-2 space-y-1 border-l border-line pb-3 pl-3">
           {eventsLoading ? (
-            <div className="py-1 text-label text-subtle">Loading events...</div>
+            <LoadingState inline label="Loading events..." className="py-1" />
           ) : events.length === 0 ? (
             <div className="py-1 text-label text-subtle">No events found.</div>
           ) : events.map(h => (
@@ -683,7 +684,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
       {msg && <div className="text-label text-muted">{msg}</div>}
 
       {loading && events.length === 0 ? (
-        <div className="flex h-32 items-center justify-center text-subtle">Loading...</div>
+        <LoadingState label="Loading activity..." />
       ) : error ? (
         <div className="flex h-32 items-center justify-center text-meta text-accent">{error}</div>
       ) : events.length === 0 ? (
@@ -753,7 +754,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                 {isExpanded && (
                   <div className="ml-2 mt-2 space-y-1 border-l border-line pb-3 pl-3">
                     {historyLoading === expandKey ? (
-                      <div className="py-1 text-label text-subtle">Loading history...</div>
+                      <LoadingState inline label="Loading history..." className="py-1" />
                     ) : (historyById[expandKey] || []).map(h => (
                       <EventCard
                         key={h.id}

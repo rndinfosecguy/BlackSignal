@@ -38,10 +38,10 @@ const INACTIVE = 'border-line text-subtle hover:border-line-strong hover:text-mu
 const PERSONAL_TYPES = ['personal_email','ssn','btc_address','eth_address','passport','name_dob']
 
 const TRIAGE_OPTIONS = [
-  { id: 'new', label: 'New', dot: '#888888' },
-  { id: 'reviewed', label: 'Reviewed', dot: '#3ecf7a' },
-  { id: 'false_positive', label: 'False positive', dot: '#d9a441' },
-  { id: 'escalated', label: 'Needs action', dot: '#ff004d' },
+  { id: 'new', label: 'New', dot: 'var(--color-subtle)' },
+  { id: 'reviewed', label: 'Reviewed', dot: 'var(--color-success)' },
+  { id: 'false_positive', label: 'False positive', dot: 'var(--color-warning)' },
+  { id: 'escalated', label: 'Needs action', dot: 'var(--color-high)' },
 ]
 
 const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle }: {
@@ -49,7 +49,7 @@ const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle 
   dotColor?: string; className?: string; activeStyle?: string
 }) => (
   <button onClick={onClick}
-    className={`text-xs px-3 py-1.5 rounded-control border transition-all duration-200 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${className || ''} ${active ? (activeStyle || ACTIVE) : INACTIVE}`}>
+    className={`text-meta px-3 py-1.5 rounded-control border transition-all duration-200 cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${className || ''} ${active ? (activeStyle || ACTIVE) : INACTIVE}`}>
     {dotColor && <span style={{ backgroundColor: dotColor }} className="w-1.5 h-1.5 rounded-full shrink-0" />}
     {label}
     {count !== undefined && <span className="text-subtle ml-0.5">{count.toLocaleString()}</span>}
@@ -57,12 +57,21 @@ const Chip = ({ label, count, active, onClick, dotColor, className, activeStyle 
 )
 
 const Pill = ({ label, dotColor, onRemove, onClick }: {
-  label: string; dotColor: string; onRemove: () => void; onClick: () => void
+  label: string; dotColor: string; onRemove: () => void; onClick?: () => void
 }) => (
-  <div className="flex max-w-[280px] min-w-0 items-center gap-1 text-xs px-2 py-1 rounded-control border border-line bg-raised">
+  <div className="flex max-w-[280px] min-w-0 items-center gap-1 min-h-7 text-meta pl-2 pr-1 rounded-control border border-line bg-raised">
     {dotColor && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: dotColor }} />}
-    <span onClick={onClick} title={label} className="min-w-0 truncate text-muted cursor-pointer hover:text-accent">{label}</span>
-    <button onClick={e => { e.stopPropagation(); onRemove() }} className="shrink-0 text-subtle hover:text-accent ml-1 leading-none">&times;</button>
+    {onClick ? (
+      <button type="button" onClick={onClick} title={`Edit ${label} filter`}
+        className="min-w-0 truncate text-muted transition-colors hover:text-accent cursor-pointer">{label}</button>
+    ) : (
+      <span title={label} className="min-w-0 truncate text-muted">{label}</span>
+    )}
+    <button type="button" onClick={e => { e.stopPropagation(); onRemove() }}
+      aria-label={`Remove ${label} filter`} title={`Remove ${label}`}
+      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control text-base leading-none text-subtle transition-colors hover:bg-surface hover:text-accent cursor-pointer">
+      &times;
+    </button>
   </div>
 )
 
@@ -87,7 +96,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
   // Force re-render when pending changes by toggling this counter
   const [pendingVer, setPendingVer] = useState(0)
 
-  function openOverlay() {
+  function openOverlay(view: string | null = null) {
     const p = pending.current
     p.sources = [...activeSources]
     p.types = [...activeTypes]
@@ -99,7 +108,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     p.dateTo = dateTo
     setPendingVer(pendingVer + 1)
     setShowOverlay(true)
-    setOverlayView(null)
+    setOverlayView(view)
   }
 
   function closeOverlay() {
@@ -152,20 +161,20 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     pills.push({ key: `src:${s}`, label: s, dotColor: sourceColor(s), onRemove: () => onSourcesChange(activeSources.filter(x => x !== s)), filterId: 'source' })
   })
   activeTypes.forEach(t => {
-    pills.push({ key: `type:${t}`, label: t, dotColor: '#ff004d', onRemove: () => onTypesChange(activeTypes.filter(x => x !== t)), filterId: 'type' })
+    pills.push({ key: `type:${t}`, label: t, dotColor: 'var(--color-accent)', onRemove: () => onTypesChange(activeTypes.filter(x => x !== t)), filterId: 'type' })
   })
   if (hasSecrets) {
-    pills.push({ key: 'secrets', label: 'Has secrets', dotColor: '#ff004d', onRemove: () => onHasSecretsToggle(), filterId: 'secrets' })
+    pills.push({ key: 'secrets', label: 'Has secrets', dotColor: 'var(--color-accent)', onRemove: () => onHasSecretsToggle(), filterId: 'secrets' })
   }
   activeSecretTypes.forEach(st => {
-    const dc = PERSONAL_TYPES.includes(st) ? '#d9a441' : '#4cc9d9'
+    const dc = PERSONAL_TYPES.includes(st) ? 'var(--color-warning)' : 'var(--color-info)'
     pills.push({ key: `st:${st}`, label: st, dotColor: dc, onRemove: () => onSecretTypeToggle(st), filterId: 'secrets' })
   })
   activeIndicators.forEach(ind => {
     pills.push({
       key: `ind:${ind.type}:${ind.value}`,
       label: `[${ind.type}] ${ind.value}`,
-      dotColor: '#4cc9d9',
+      dotColor: 'var(--color-info)',
       onRemove: () => onIndicatorRemove(ind.type, ind.value),
       filterId: 'indicators',
     })
@@ -181,29 +190,41 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     })
   })
   if (stale) {
-    pills.push({ key: 'stale', label: 'Changed since triage', dotColor: '#d9a441', onRemove: () => onStaleToggle(), filterId: 'triage' })
+    pills.push({ key: 'stale', label: 'Changed since triage', dotColor: 'var(--color-warning)', onRemove: () => onStaleToggle(), filterId: 'triage' })
   }
   if (dateFrom || dateTo) {
     const dl = dateFrom && dateTo ? `${dateFrom} to ${dateTo}` : dateFrom || dateTo || ''
-    pills.push({ key: 'date', label: dl, dotColor: '#ff004d', onRemove: () => { onDateFromChange(''); onDateToChange('') }, filterId: 'date' })
+    pills.push({ key: 'date', label: dl, dotColor: 'var(--color-accent)', onRemove: () => { onDateFromChange(''); onDateToChange('') }, filterId: 'date' })
   }
 
   // Dummy use of pendingVer to silence unused-variable warning — it drives re-render
   void pendingVer
 
+  const pillView: Record<string, string | undefined> = {
+    source: 'source',
+    type: 'type',
+    secrets: 'secrets',
+    triage: 'triage',
+    date: 'date',
+  }
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2">
-        {pills.map(p => (
-          <Pill key={p.key} label={p.label} dotColor={p.dotColor} onRemove={p.onRemove} onClick={() => {}} />
-        ))}
-        <button onClick={openOverlay}
-          className={`text-xs px-2.5 py-1 rounded-control border transition-all cursor-pointer ${showOverlay ? ACTIVE : INACTIVE}`}>
+        {pills.map(p => {
+          const view = pillView[p.filterId]
+          return (
+            <Pill key={p.key} label={p.label} dotColor={p.dotColor} onRemove={p.onRemove}
+              onClick={view ? () => openOverlay(view) : undefined} />
+          )
+        })}
+        <button onClick={() => openOverlay()}
+          className={`min-h-7 text-meta px-2.5 py-1 rounded-control border transition-all cursor-pointer ${showOverlay ? ACTIVE : INACTIVE}`}>
           + Add filter
         </button>
         {canClear && (
           <button onClick={onClearAll}
-            className="text-xs px-2.5 py-1 rounded-control border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
+            className="text-meta px-2.5 py-1 rounded-control border border-line text-subtle hover:text-accent hover:border-accent transition-all cursor-pointer">
             Clear all
           </button>
         )}
@@ -233,11 +254,11 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
             {!overlayView && (
               <div className="grid grid-cols-1 gap-2">
                 {[
-                  { id: 'source', label: 'Source', active: pending.current.sources.length, color: '#ff004d' },
-                  { id: 'type', label: 'Type', active: pending.current.types.length, color: '#ff004d' },
-                  { id: 'secrets', label: 'Secrets', active: (pending.current.hasSecrets || pending.current.secretTypes.length) ? 1 : 0, color: '#ff004d' },
-                  { id: 'triage', label: 'Triage', active: (pending.current.triageStatuses.length || pending.current.stale) ? 1 : 0, color: '#ff004d' },
-                  { id: 'date', label: 'Date range', active: (pending.current.dateFrom || pending.current.dateTo) ? 1 : 0, color: '#ff004d' },
+                  { id: 'source', label: 'Source', active: pending.current.sources.length, color: 'var(--color-accent)' },
+                  { id: 'type', label: 'Type', active: pending.current.types.length, color: 'var(--color-accent)' },
+                  { id: 'secrets', label: 'Secrets', active: (pending.current.hasSecrets || pending.current.secretTypes.length) ? 1 : 0, color: 'var(--color-accent)' },
+                  { id: 'triage', label: 'Triage', active: (pending.current.triageStatuses.length || pending.current.stale) ? 1 : 0, color: 'var(--color-accent)' },
+                  { id: 'date', label: 'Date range', active: (pending.current.dateFrom || pending.current.dateTo) ? 1 : 0, color: 'var(--color-accent)' },
                 ].map(cat => (
                   <button key={cat.id} onClick={() => setOverlayView(cat.id)}
                     className={`flex items-center justify-between gap-3 rounded-control border px-3 py-2.5 text-left transition-colors cursor-pointer ${
@@ -308,7 +329,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                       const active = pending.current.secretTypes.includes(st.type)
                       return (
                         <Chip key={st.type} label={st.type} count={st.count}
-                          dotColor={PERSONAL_TYPES.includes(st.type) ? '#d9a441' : '#4cc9d9'}
+                          dotColor={PERSONAL_TYPES.includes(st.type) ? 'var(--color-warning)' : 'var(--color-info)'}
                           active={active}
                           onClick={() => {
                             pending.current.secretTypes = active ? pending.current.secretTypes.filter(x => x !== st.type) : [...pending.current.secretTypes, st.type]
@@ -337,7 +358,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                       }} />
                   )
                 })}
-                <Chip label="Changed since triage" dotColor="#d9a441" active={pending.current.stale}
+                <Chip label="Changed since triage" dotColor="var(--color-warning)" active={pending.current.stale}
                   onClick={() => { pending.current.stale = !pending.current.stale; setPendingVer(pendingVer + 1) }} />
               </div>
             )}
@@ -347,13 +368,13 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
                 <input type="date" value={pending.current.dateFrom}
                   onChange={e => { pending.current.dateFrom = e.target.value; setPendingVer(pendingVer + 1) }}
                   className="h-8 w-36 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none" style={{ colorScheme: 'dark' }} />
-                <span className="text-xs text-subtle">to</span>
+                <span className="text-meta text-subtle">to</span>
                 <input type="date" value={pending.current.dateTo}
                   onChange={e => { pending.current.dateTo = e.target.value; setPendingVer(pendingVer + 1) }}
                   className="h-8 w-36 rounded-control border border-line bg-surface px-2.5 text-meta text-ink outline-none focus:border-accent focus-visible:outline-none" style={{ colorScheme: 'dark' }} />
                 {(pending.current.dateFrom || pending.current.dateTo) && (
                   <button onClick={() => { pending.current.dateFrom = ''; pending.current.dateTo = ''; setPendingVer(pendingVer + 1) }}
-                    className="text-xs px-3 py-1.5 rounded-control border border-accent text-accent hover:bg-accent/5 transition-all cursor-pointer">
+                    className="text-meta px-3 py-1.5 rounded-control border border-accent text-accent hover:bg-accent/5 transition-all cursor-pointer">
                     Clear
                   </button>
                 )}

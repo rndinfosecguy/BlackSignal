@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { sourceColor } from '../lib/utils'
 import { Panel, SectionHeader } from '../ui/Panel'
+import LoadingState from '../ui/LoadingState'
 
 interface SourceInsight {
   source: string
@@ -28,7 +29,7 @@ const COLORS = {
   untriaged: 'var(--color-subtle)',
   reviewed: 'var(--color-success)',
   false_positive: 'var(--color-warning)',
-  escalated: 'var(--color-accent)',
+  escalated: 'var(--color-high)',
 }
 
 function MiniBar({ segments, total, scaleTotal }: {
@@ -96,7 +97,7 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
       <Panel>
         <div className="p-4 lg:p-5">
           <SectionHeader title="Triage outcomes" description="Decisions by source and detection type." />
-          <div className="mt-4 text-meta text-subtle">Loading triage insights...</div>
+          <div className="mt-4"><LoadingState inline label="Loading triage insights..." /></div>
         </div>
       </Panel>
     )
@@ -109,6 +110,19 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
     <Panel>
       <div className="p-4 lg:p-5">
         <SectionHeader title="Triage outcomes" description="Decisions by source and detection type." />
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-label text-subtle">
+          {[
+            { label: 'Reviewed', color: COLORS.reviewed },
+            { label: 'False positive', color: COLORS.false_positive },
+            { label: 'Needs action', color: COLORS.escalated },
+            { label: 'Needs triage', color: COLORS.untriaged },
+          ].map(item => (
+            <span key={item.label} className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: item.color }} />
+              {item.label}
+            </span>
+          ))}
+        </div>
         <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div>
             <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">By source</div>
@@ -149,7 +163,7 @@ export default function TriageInsights({ onSelectSource, onSelectType }: Props) 
                   className="mb-1 flex w-full items-center gap-2 rounded-control px-1 py-1 text-left transition-colors hover:bg-raised cursor-pointer"
                   title={`${item.type}: ${item.total.toLocaleString()} triaged pastes, ${item.reviewed.toLocaleString()} reviewed, ${item.false_positive.toLocaleString()} false positive, ${item.escalated.toLocaleString()} needs action`}>
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-subtle" />
-                  <span className="w-28 shrink-0 truncate text-meta text-muted">{item.type}</span>
+                  <span className="w-36 shrink-0 truncate text-meta text-muted">{item.type}</span>
                   <span className="min-w-0 flex-1"><MiniBar segments={segments} total={item.total} scaleTotal={maxTypeTotal} /></span>
                   <span className="w-12 shrink-0 text-right text-meta text-subtle tabular-nums">{item.total.toLocaleString()}</span>
                 </button>

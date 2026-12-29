@@ -42,10 +42,10 @@ interface Props {
 }
 
 const STATUS_OPTIONS = [
-  { id: 'reviewed', label: 'Reviewed', color: '#3ecf7a' },
-  { id: 'false_positive', label: 'False positive', color: '#d9a441' },
-  { id: 'escalated', label: 'Needs action', color: '#ff004d' },
-  { id: 'new', label: 'Reset to new', color: '#8a8a8a' },
+  { id: 'reviewed', label: 'Reviewed', color: 'var(--color-success)' },
+  { id: 'false_positive', label: 'False positive', color: 'var(--color-warning)' },
+  { id: 'escalated', label: 'Needs action', color: 'var(--color-high)' },
+  { id: 'new', label: 'Reset to new', color: 'var(--color-subtle)' },
 ]
 
 const STATUS_LABELS: Record<string, string> = {

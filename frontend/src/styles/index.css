@@ -48,11 +48,11 @@
   --color-text-faint: #7f858d;
 
   /* Type scale */
-  --text-label: 11px;
+  --text-label: 12px;
   --text-label--line-height: 1.4;
-  --text-meta: 12px;
+  --text-meta: 13px;
   --text-meta--line-height: 1.45;
-  --text-body: 13px;
+  --text-body: 14px;
   --text-body--line-height: 1.5;
   --text-body-lg: 14px;
   --text-body-lg--line-height: 1.55;

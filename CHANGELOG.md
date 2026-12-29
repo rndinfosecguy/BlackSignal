@@ -6,6 +6,32 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [1.37.0] - 2026-12-29
+
+### Added
+- Added a shared loading state with spinner treatment across the main panels.
+- Dashboard Total pastes and With secrets metrics now open matching Pastes views.
+- Added a legend to the Triage outcomes panel and wider labels for detection
+  type distributions.
+- Paste cards now show a `+N` chip when more than three detection types are
+  present.
+- Filter pills can reopen their filter category, and dropdown menus support
+  arrow, Home/End, Escape and Tab keyboard navigation.
+
+### Changed
+- Increased the smallest text sizes and standardized the semantic type scale
+  across Dashboard, Pastes, Activity, Reports, Settings and dialogs.
+- Reorganized the Pastes toolbar into display controls, actions and status,
+  with consistent desktop control styling.
+- Rebalanced the Dashboard Coverage and Detection profile panels into
+  full-width stacked sections with two internal columns.
+- Primary buttons now use a light neutral treatment, while Needs action uses
+  the high-priority orange and status colors are consolidated onto theme
+  variables.
+- Slightly increased header and login logo brightness for contrast.
+
+---
+
 ## [1.36.3] - 2026-12-28
 
 ### Added

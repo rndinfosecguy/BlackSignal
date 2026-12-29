@@ -31,6 +31,8 @@ interface DashboardProps {
   sources: SourceCount[]
   types: TypeCount[]
   secretTypes: SecretTypeCount[]
+  onSelectAll: () => void
+  onSelectWithSecrets: () => void
   onSelectSource: (source: string) => void
   onSelectContentType: (type: string) => void
   onSelectSecretType: (type: string) => void
@@ -41,7 +43,7 @@ const PERSONAL_TYPES = ['personal_email', 'ssn', 'btc_address', 'eth_address', '
 const STATUS_COLORS = {
   reviewed: 'var(--color-success)',
   false_positive: 'var(--color-warning)',
-  escalated: 'var(--color-accent)',
+  escalated: 'var(--color-high)',
   new: 'var(--color-subtle)',
 }
 
@@ -91,6 +93,8 @@ export default function Dashboard({
   sources,
   types,
   secretTypes,
+  onSelectAll,
+  onSelectWithSecrets,
   onSelectSource,
   onSelectContentType,
   onSelectSecretType,
@@ -124,7 +128,7 @@ export default function Dashboard({
 
   return (
     <div className="space-y-5">
-      <StatsDashboard stats={stats} />
+      <StatsDashboard stats={stats} onSelectAll={onSelectAll} onSelectWithSecrets={onSelectWithSecrets} />
 
       <Panel>
         <div className="p-4 lg:p-5">
@@ -168,60 +172,56 @@ export default function Dashboard({
         </div>
       </Panel>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          <Panel className="h-full">
-            <div className="p-4 lg:p-5">
-              <SectionHeader title="Coverage" description="Where pastes come from and what they contain." />
-              <div className="mt-4 grid grid-cols-1 gap-5 xl:grid-cols-2">
-                <div>
-                  <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Sources</div>
-                  <DistributionList rows={topSources.map(s => ({ key: s.source, label: s.source, count: s.count, dot: sourceColor(s.source) }))}
-                    total={total} labelWidth="w-24" onSelect={onSelectSource} color="var(--color-info)" />
-                </div>
-                <div>
-                  <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Content types</div>
-                  <DistributionList rows={topTypes.map(t => ({ key: t.content_type, label: t.content_type, count: t.count }))}
-                    total={total} labelWidth="w-24" onSelect={onSelectContentType} color="var(--color-info)" />
-                </div>
+      <div className="space-y-5">
+        <Panel>
+          <div className="p-4 lg:p-5">
+            <SectionHeader title="Coverage" description="Where pastes come from and what they contain." />
+            <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div>
+                <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Sources</div>
+                <DistributionList rows={topSources.map(s => ({ key: s.source, label: s.source, count: s.count, dot: sourceColor(s.source) }))}
+                  total={total} labelWidth="w-32" onSelect={onSelectSource} color="var(--color-info)" />
+              </div>
+              <div>
+                <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Content types</div>
+                <DistributionList rows={topTypes.map(t => ({ key: t.content_type, label: t.content_type, count: t.count }))}
+                  total={total} labelWidth="w-32" onSelect={onSelectContentType} color="var(--color-info)" />
               </div>
             </div>
-          </Panel>
-        </div>
+          </div>
+        </Panel>
 
-        <div className="lg:col-span-5">
-          <Panel className="h-full">
-            <div className="p-4 lg:p-5">
-              <SectionHeader title="Detection profile" description="What kind of critical information and how many were identified." />
-              <div className="mt-4 grid grid-cols-2 gap-2 xl:grid-cols-4">
-                {[
-                  { label: 'Hits', value: totalDetections },
-                  { label: 'Technical', value: technicalCount },
-                  { label: 'Personal', value: personalCount },
-                  { label: 'Types', value: activeSecretTypes.length },
-                ].map(metric => (
-                  <div key={metric.label} className="rounded-control border border-line px-2.5 py-2">
-                    <div className="text-title font-semibold tabular-nums text-ink">{metric.value.toLocaleString()}</div>
-                    <div className="text-label text-subtle">{metric.label}</div>
-                  </div>
-                ))}
+        <Panel>
+          <div className="p-4 lg:p-5">
+            <SectionHeader title="Detection profile" description="What kind of critical information and how many were identified." />
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {[
+                { label: 'Detections', value: totalDetections },
+                { label: 'Technical', value: technicalCount },
+                { label: 'Personal', value: personalCount },
+                { label: 'Types', value: activeSecretTypes.length },
+              ].map(metric => (
+                <div key={metric.label} className="rounded-control border border-line px-2.5 py-2">
+                  <div className="text-title font-semibold tabular-nums text-ink">{metric.value.toLocaleString()}</div>
+                  <div className="text-label text-subtle">{metric.label}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div>
+                <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Technical</div>
+                <DistributionList rows={topTechnical.map(st => ({ key: st.type, label: st.type, count: st.count }))}
+                  total={technicalCount || 1} labelWidth="w-36" onSelect={onSelectSecretType} color="var(--color-info)" />
               </div>
-
-              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1">
-                <div>
-                  <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Technical</div>
-                  <DistributionList rows={topTechnical.map(st => ({ key: st.type, label: st.type, count: st.count }))}
-                    total={technicalCount || 1} labelWidth="w-24" onSelect={onSelectSecretType} color="var(--color-info)" />
-                </div>
-                <div>
-                  <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Personal</div>
-                  <DistributionList rows={topPersonal.map(st => ({ key: st.type, label: st.type, count: st.count }))}
-                    total={personalCount || 1} labelWidth="w-24" onSelect={onSelectSecretType} color="var(--color-warning)" />
-                </div>
+              <div>
+                <div className="mb-2 text-label uppercase tracking-[0.08em] text-subtle">Personal</div>
+                <DistributionList rows={topPersonal.map(st => ({ key: st.type, label: st.type, count: st.count }))}
+                  total={personalCount || 1} labelWidth="w-36" onSelect={onSelectSecretType} color="var(--color-warning)" />
               </div>
             </div>
-          </Panel>
-        </div>
+          </div>
+        </Panel>
       </div>
 
       <TriageInsights onSelectSource={onSelectSource} onSelectType={onSelectSecretType} />
