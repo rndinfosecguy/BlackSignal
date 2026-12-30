@@ -5,6 +5,9 @@ const API_BASE = '/api'
 export interface SessionInfo {
   authenticated: boolean
   username?: string | null
+  role?: string | null
+  setup_required?: boolean
+  must_change_password?: boolean
 }
 
 export async function checkSession(): Promise<SessionInfo> {
@@ -20,7 +23,13 @@ export async function checkSession(): Promise<SessionInfo> {
 export async function login(
   username: string,
   password: string,
-): Promise<{ ok: boolean; username?: string; error?: string }> {
+): Promise<{
+  ok: boolean
+  username?: string
+  role?: string
+  must_change_password?: boolean
+  error?: string
+}> {
   try {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
@@ -29,7 +38,12 @@ export async function login(
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) return { ok: false, error: data.detail || 'Login failed' }
-    return { ok: true, username: data.username }
+    return {
+      ok: true,
+      username: data.username,
+      role: data.role,
+      must_change_password: data.must_change_password,
+    }
   } catch {
     return { ok: false, error: 'Network error — please try again' }
   }
@@ -40,6 +54,27 @@ export async function logout(): Promise<void> {
     await fetch(`${API_BASE}/auth/logout`, { method: 'POST' })
   } catch {
     /* ignore */
+  }
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return { ok: false, error: data.detail || 'Password change failed' }
+    return { ok: true }
+  } catch {
+    return { ok: false, error: 'Network error - please try again' }
   }
 }
 
@@ -64,6 +99,17 @@ export function installAuthInterceptor(): void {
             : input.url
       if (!url.includes('/api/auth/')) {
         window.dispatchEvent(new Event('bs-auth-expired'))
+      }
+    }
+    if (res.status === 403) {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url
+      if (!url.includes('/api/auth/')) {
+        window.dispatchEvent(new Event('bs-permission-denied'))
       }
     }
     return res

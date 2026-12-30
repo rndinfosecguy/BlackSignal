@@ -101,7 +101,7 @@ Selected actions are useful when only some matches are relevant and no filter ca
 
 ## Saved searches
 
-The **Saved searches** button in the Pastes toolbar opens the saved-search panel.
+The **Saved searches** button in the Pastes toolbar opens the saved-search panel. Saved searches are personal to the signed-in account and are not visible to other users.
 
 ### Saving
 

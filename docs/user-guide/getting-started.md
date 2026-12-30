@@ -2,13 +2,17 @@
 
 ## Open the app
 
-Start BlackSignal and open the URL shown in the credentials banner:
+Start BlackSignal and open the configured URL, normally:
 
 ```text
 http://localhost:9090
 ```
 
-The application shows a login screen. Use the credentials from [Authentication](../operator-guide/authentication.md).
+The application shows a login screen. A fresh install has no administrator
+until one is created on the host with `manage.py create-admin`; see
+[Authentication](../operator-guide/authentication.md). Existing installations
+upgrade their previous single account to the initial Admin automatically; see
+the [2.0 upgrade guide](../operator-guide/upgrade.md).
 
 ## First index
 
@@ -19,15 +23,19 @@ If no data appears, check:
 
 - `raw_pastes/` contains at least one source subfolder with files directly inside it
 - the index status is no longer running (docker logs)
-- the Config tab shows number of indexed files and pastes
+- **Settings → Storage** shows the number of indexed files and pastes
 
 ## Tabs
 
 - **Dashboard**: global overview
 - **Pastes**: search, filter, triage and open individual pastes
-- **Report Archive**: saved LLM reports
-- **Triage Activity**: recent triage changes
-- **Config**: reindexing, storage, LLM settings and audit retention
+- **Reports**: saved LLM reports
+- **Activity**: recent triage changes
+- **Settings**: Admin-only maintenance, storage, LLM configuration, Users and Audit
+
+Available actions depend on the signed-in account's role (Viewer, Analyst or
+Admin). Use the account menu in the header to change your own password or sign
+out.
 
 ## Basic workflow
 

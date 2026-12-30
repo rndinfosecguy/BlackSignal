@@ -1,6 +1,6 @@
 # Triage Activity and undo
 
-The **Triage Activity** tab shows audit events for triage changes. The feed loads in pages of 100 rows, with **Load more** at the bottom for older rows.
+The **Activity** tab (Triage Activity) shows audit events for triage changes. The feed loads in pages of 100 rows, with **Load more** at the bottom for older rows. Each event keeps the legacy actor username and stores a stable `actor_user_id`; Analysts can undo a single event and Admins can also undo whole batches.
 
 ## Views
 
@@ -10,7 +10,7 @@ Batch operations sharing the same batch ID collapse into one row. Events that do
 
 A batch row shows the source, short batch ID, paste and event counts, time range, actor summary, outcome summary and whether the batch has been undone. Use **Show events** to expand its audit events and **Hide events** to collapse them. Batch events load 100 at a time; use **Load more events** to load older events in the batch. While more events remain, the expanded row shows how many events are currently loaded out of the batch total.
 
-Use **Undo** on an active batch row to undo every still-applicable event in that batch.
+Use **Undo** on an active batch row to undo every still-applicable event in that batch (Admin only).
 
 ### One row per paste
 
@@ -63,9 +63,11 @@ recreated.
 
 ## Retention
 
-Audit events are kept indefinitely by default. The Config tab can prune events
-older than a chosen number of days. `0` keeps them forever. Pruning runs after
-index runs and immediately when the setting is saved.
+Triage and Admin audit events are kept indefinitely by default. **Settings →
+Storage** (Admin only) can set retention windows for either audit trail; `0`
+keeps events forever. Pruning runs after index runs and immediately when the
+setting is saved.
 
 Pruning removes the ability to undo older decisions. It never changes paste
-content or current triage state.
+content or current triage state. Separate Admin and account actions are recorded
+under **Settings → Audit**.

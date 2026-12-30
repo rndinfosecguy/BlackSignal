@@ -8,10 +8,10 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![Python](https://img.shields.io/badge/Python-3.12-blueviolet)
 ![Docker](https://img.shields.io/badge/Docker-ready-0db7ed)
-![Version](https://img.shields.io/badge/version-1.37.0-brightgreen)
+![Version](https://img.shields.io/badge/version-2.0.0-brightgreen)
 ![Maintained](https://img.shields.io/badge/maintained-yes-brightgreen)
 
-**Version 1.37.0** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
+**Version 2.0.0** · [Changelog](CHANGELOG.md) · [User handbook](docs/index.md) · [API reference](API.md)
 
 A fast, self-hosted web application to **browse, search, categorize and analyze paste data** from multiple paste sites (e.g. Pastebin, GitHub Gists, dpaste, pastes.io). It indexes pastes into a full-text search engine and automatically flags **sensitive information** - leaked credentials, API keys, private keys, connection strings and more.
 
@@ -43,10 +43,11 @@ Best used in combination with my paste scraper project [rndinfosecguy/Scavenger]
 - **Investigation** - related copies, indicator pivots (look up every other paste that contains the same exact detected value, such as one AWS key or one email address), an investigation tray and exact indicator filters. See [Investigation, pivots and saved searches](docs/user-guide/investigation.md).
 - **Triage** - New, Reviewed, False positive and Needs action states, notes, reviewer tracking, identical-content bulk apply and automatic duplicate decisions.
 - **Triage audit** - per-paste history, grouped Triage Activity, source filters, historical events, batch tracking and undo.
+- **Roles and user accounts** - Admin, Analyst and Viewer accounts.
 - **Dashboard** - global detection and triage overview, including breakdowns by source and detection type.
 - **LLM analysis (optional)** - per-paste analysis, batch reports, triage suggestions, per-run auto-apply, usage and a report archive.
 - **Indexing** - standard, comprehensive and purge reindex modes, plus incremental scheduled indexing with configurable interval and workers.
-- **Operations** - Config, authentication, disk/inode monitoring, audit retention and runtime settings.
+- **Operations** - Settings, authentication, disk/inode monitoring, audit retention and runtime settings.
 
 ## Key terms
 
@@ -94,19 +95,22 @@ docker compose up -d --build
 > only. To expose it on the network, see
 > [Network exposure](docs/operator-guide/installation.md#network-exposure).
 
-On boot the app indexes every paste file in `raw_pastes/` and generates
-credentials.
-
-With `-d`, the credentials banner is not shown in the terminal. Read it from:
+On boot the app indexes every paste file in `raw_pastes/`. A fresh install has
+no user accounts yet; the login page shows a setup notice and the container log
+includes the command to create the first administrator:
 
 ```bash
-docker compose logs app
-cat data/.credentials
+docker compose exec app python3 manage.py create-admin --username admin
 ```
+
+The command prompts for a password (minimum 12 characters).
+See [Authentication](docs/operator-guide/authentication.md) for roles
+and account management, or the [2.0 upgrade guide](docs/operator-guide/upgrade.md)
+when upgrading an existing installation.
 
 ### 3. Open
 
-Visit `http://localhost:9090`
+Visit `http://localhost:9090` and sign in with the account you created.
 
 ## Tech Stack
 
@@ -131,6 +135,7 @@ The project currently supports [OpenRouter](https://openrouter.ai).
 ## Documentation
 
 - [User handbook](docs/index.md)
+- [2.0 upgrade guide](docs/operator-guide/upgrade.md)
 - [Glossary](docs/glossary.md)
 - [API reference](API.md) - Swagger UI at `/api/docs`, ReDoc at `/api/redoc`
 

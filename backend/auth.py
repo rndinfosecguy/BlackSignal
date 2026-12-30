@@ -1,38 +1,45 @@
 """Authentication for BlackSignal.
 
-Cookie sessions for the browser (login screen) plus HTTP Basic as an
-alternate mechanism for API clients (e.g. ``curl -u user:pass``).
+Browser sessions use an HMAC-signed cookie containing the user ID and the
+user's ``session_version``. API clients can use HTTP Basic against a normal
+user account. Passwords are stored only as PBKDF2-SHA256 hashes in the SQLite
+``users`` table.
 
-Credentials are generated on first boot by ``docker-entrypoint.sh`` and stored
-in ``data/.credentials`` (plaintext, for the operator). The backend derives a
-PBKDF2 hash from them into ``data/.auth.json`` and keeps a signing secret in
-``data/.auth_secret``. Neither is ever exposed to the browser.
+Legacy single-user auth files (``data/.auth.json`` and ``data/.credentials``)
+are read once during bootstrap/migration and then retired. The signing secret
+stays in ``data/.auth_secret``.
 """
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
 from datetime import datetime, timezone
 
+import database
 from paths import data_dir
 
 logger = logging.getLogger("blacksignal")
 
 SESSION_COOKIE = "bs_session"
-PBKDF2_ITERATIONS = 200_000
+PBKDF2_ITERATIONS = 600_000
+PASSWORD_ALGORITHM = "pbkdf2_sha256"
+MIN_PASSWORD_LENGTH = 12
 
-# Login brute-force throttling (in-memory, per client IP)
+# Login brute-force throttling (in-memory, per client IP and per IP+username)
 _MAX_FAILURES = 10
 _FAILURE_WINDOW = 300  # seconds
 
 _rate_lock = threading.Lock()
 _failures: dict[str, list] = {}  # ip -> [count, first_ts]
+_credential_failures: dict[tuple[str, str], list] = {}  # (ip, username) -> [count, first_ts]
 
 
 class ThrottledAuthError(Exception):
@@ -67,7 +74,11 @@ def _path(name: str) -> str:
     return os.path.join(data_dir(), name)
 
 
-# ── file helpers ─────────────────────────────────────────────────────────────
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+# ── file helpers (legacy migration and signing secret) ──────────────────────
 
 def _write_secure(path: str, data: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
@@ -79,7 +90,7 @@ def _write_secure(path: str, data: str) -> None:
 
 
 def read_credentials_file() -> tuple[str, str] | None:
-    """Parse ``data/.credentials`` (URL/Username/Password lines)."""
+    """Parse a legacy ``data/.credentials`` (URL/Username/Password lines)."""
     try:
         with open(_path(".credentials"), encoding="utf-8") as f:
             content = f.read()
@@ -96,23 +107,7 @@ def read_credentials_file() -> tuple[str, str] | None:
     return None
 
 
-def _write_credentials_file(username: str, password: str) -> None:
-    url = os.environ.get("PUBLIC_URL", "http://localhost:9090")
-    content = (
-        f"URL:     {url}\n"
-        f"Username: {username}\n"
-        f"Password: {password}\n"
-    )
-    _write_secure(_path(".credentials"), content)
-
-
-def _derive(password: str, salt: str, iterations: int = PBKDF2_ITERATIONS) -> str:
-    return hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations
-    ).hex()
-
-
-def _load_auth() -> dict | None:
+def _load_legacy_auth() -> dict | None:
     try:
         with open(_path(".auth.json"), encoding="utf-8") as f:
             cfg = json.load(f)
@@ -129,8 +124,24 @@ def _secret_bytes() -> bytes:
         return b""
 
 
+def _retire_legacy_files() -> None:
+    """Remove legacy plaintext/hash auth files once users exist."""
+    removed = []
+    for name in (".credentials", ".auth.json"):
+        path = _path(name)
+        try:
+            os.remove(path)
+            removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not remove legacy auth file %s", name)
+    if removed:
+        logger.info("Retired legacy auth files: %s", ", ".join(removed))
+
+
 def ensure_auth_files() -> None:
-    """Create auth state on first start (idempotent)."""
+    """Ensure auth data directory and signing secret exist; tighten legacy files."""
     d = data_dir()
     try:
         os.makedirs(d, exist_ok=True)
@@ -143,62 +154,227 @@ def ensure_auth_files() -> None:
         _write_secure(secret_path, secrets.token_hex(32))
         logger.info("Generated auth signing secret")
 
-    # Tighten permissions on an existing credentials file (older installs
-    # may have created it world-readable).
-    creds_path = _path(".credentials")
-    if os.path.exists(creds_path):
-        try:
-            os.chmod(creds_path, 0o600)
-        except OSError:
-            pass
-
-    auth_path = _path(".auth.json")
-    if os.path.exists(auth_path):
-        return
-    creds = read_credentials_file()
-    if creds:
-        username, password = creds
-    else:
-        # Defensive fallback: generate credentials if the entrypoint did not.
-        username = os.environ.get("AUTH_USER", "admin")
-        password = secrets.token_urlsafe(12)
-        _write_credentials_file(username, password)
-        logger.warning("No credentials found; generated new ones for user %s", username)
-
-    salt = secrets.token_hex(16)
-    payload = {
-        "username": username,
-        "salt": salt,
-        "hash": _derive(password, salt),
-        "iterations": PBKDF2_ITERATIONS,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-    }
-    _write_secure(auth_path, json.dumps(payload, indent=2))
-    logger.info("Auth credentials hash stored (user %s)", username)
+    for name in (".credentials", ".auth.json"):
+        legacy = _path(name)
+        if os.path.exists(legacy):
+            try:
+                os.chmod(legacy, 0o600)
+            except OSError:
+                pass
 
 
-# ── credential / session verification ───────────────────────────────────────
+# ── password hashing and user verification ──────────────────────────────────
 
-def verify_credentials(username: str, password: str) -> str | None:
-    """Return the username on success, else None."""
-    cfg = _load_auth()
-    if not cfg:
-        return None
-    if not hmac.compare_digest(str(cfg.get("username", "")), username or ""):
-        return None
-    try:
-        digest = _derive(password or "", cfg["salt"], int(cfg.get("iterations", PBKDF2_ITERATIONS)))
-    except (KeyError, ValueError):
-        return None
-    if hmac.compare_digest(digest, str(cfg.get("hash", ""))):
-        return username
+def _derive(password: str, salt: str, iterations: int = PBKDF2_ITERATIONS) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations
+    ).hex()
+
+
+def password_policy_error(password: str) -> str | None:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        return f"Password must be at least {MIN_PASSWORD_LENGTH} characters"
     return None
 
 
-def create_session_token(username: str, days: int | None = None) -> str:
-    """Create an HMAC-signed, expiring session token."""
+def username_policy_error(username: str) -> str | None:
+    name = (username or "").strip()
+    if not name:
+        return "Username is required"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        return "Username must be 1-64 characters and start with a letter or number"
+    return None
+
+
+def hash_password(password: str, iterations: int = PBKDF2_ITERATIONS) -> dict:
+    salt = secrets.token_hex(16)
+    return {
+        "password_hash": _derive(password, salt, int(iterations)),
+        "password_salt": salt,
+        "password_iterations": int(iterations),
+        "password_algorithm": PASSWORD_ALGORITHM,
+    }
+
+
+def verify_password(password: str, user: dict | None) -> bool:
+    if not user:
+        return False
+    if str(user.get("password_algorithm") or PASSWORD_ALGORITHM) != PASSWORD_ALGORITHM:
+        return False
+    try:
+        digest = _derive(
+            password or "",
+            str(user["password_salt"]),
+            int(user.get("password_iterations", PBKDF2_ITERATIONS)),
+        )
+    except (KeyError, ValueError, TypeError):
+        return False
+    return hmac.compare_digest(digest, str(user.get("password_hash", "")))
+
+
+def verify_credentials(username: str, password: str) -> dict | None:
+    """Return the active user record on valid credentials, else None."""
+    user = database.get_user_by_username(username)
+    if not user or not user.get("active"):
+        return None
+    if not verify_password(password, user):
+        return None
+    return user
+
+
+def set_user_password(
+    user_id: int,
+    password: str,
+    *,
+    must_change_password: bool = False,
+) -> bool:
+    """Hash and store a new password, invalidating existing sessions."""
+    error = password_policy_error(password)
+    if error:
+        raise ValueError(error)
+    hashed = hash_password(password)
+    return database.update_user_password(
+        user_id,
+        hashed["password_hash"],
+        hashed["password_salt"],
+        hashed["password_iterations"],
+        hashed["password_algorithm"],
+        must_change_password=must_change_password,
+    )
+
+
+# ── bootstrap and legacy migration ──────────────────────────────────────────
+
+def ensure_bootstrap_admin() -> None:
+    """Create/migrate the initial Admin from legacy files or bootstrap env.
+
+    Runs after ``database.init_db()``. Never prints or writes a plaintext
+    password. Existing users are never overwritten by bootstrap environment
+    variables.
+    """
+    try:
+        existing = database.count_users()
+    except Exception:
+        logger.exception("Cannot inspect user table during auth startup")
+        return
+
+    if existing > 0:
+        if os.environ.get("AUTH_PASSWORD"):
+            logger.warning(
+                "AUTH_PASSWORD is ignored because user accounts already exist"
+            )
+        _retire_legacy_files()
+        _claim_legacy_saved_searches()
+        return
+
+    # 1. Migrate the legacy derived hash from .auth.json, preserving password.
+    cfg = _load_legacy_auth()
+    if cfg:
+        username = str(cfg.get("username") or "").strip()
+        salt = str(cfg.get("salt") or "")
+        digest = str(cfg.get("hash") or "")
+        if username and salt and digest:
+            try:
+                iterations = int(cfg.get("iterations") or PBKDF2_ITERATIONS)
+                database.create_user(
+                    username,
+                    digest,
+                    salt,
+                    iterations,
+                    str(cfg.get("algorithm") or PASSWORD_ALGORITHM),
+                    role="admin",
+                    active=True,
+                    created_at=cfg.get("created_at") or None,
+                )
+                _retire_legacy_files()
+                _claim_legacy_saved_searches()
+                logger.info("Migrated legacy admin account: %s", username)
+                return
+            except ValueError:
+                logger.exception("Could not migrate legacy auth file")
+
+    # 2. Migrate an existing plaintext .credentials file if auth.json was absent.
+    creds = read_credentials_file()
+    if creds:
+        username, password = creds
+        hashed = hash_password(password)
+        try:
+            database.create_user(
+                username,
+                hashed["password_hash"],
+                hashed["password_salt"],
+                hashed["password_iterations"],
+                hashed["password_algorithm"],
+                role="admin",
+                active=True,
+            )
+            _retire_legacy_files()
+            _claim_legacy_saved_searches()
+            logger.info("Created initial admin account from legacy credentials: %s", username)
+            return
+        except ValueError:
+            logger.exception("Could not create admin from legacy credentials")
+
+    # 3. Optional bootstrap env for automated fresh installs.
+    bootstrap_password = os.environ.get("AUTH_PASSWORD") or ""
+    if bootstrap_password:
+        username = (os.environ.get("AUTH_USER") or "admin").strip() or "admin"
+        error = password_policy_error(bootstrap_password)
+        if error:
+            logger.error("Bootstrap admin was not created: %s", error)
+            return
+        hashed = hash_password(bootstrap_password)
+        try:
+            database.create_user(
+                username,
+                hashed["password_hash"],
+                hashed["password_salt"],
+                hashed["password_iterations"],
+                hashed["password_algorithm"],
+                role="admin",
+                active=True,
+            )
+            _claim_legacy_saved_searches()
+            logger.info("Created bootstrap admin account: %s", username)
+            return
+        except ValueError:
+            logger.exception("Could not create bootstrap admin")
+
+    logger.warning(
+        "No user accounts configured. Create an administrator from the host with: "
+        "docker compose exec app python3 manage.py create-admin --username admin "
+        "(or, inside the container, run: python3 manage.py create-admin --username admin)"
+    )
+
+
+def _claim_legacy_saved_searches() -> None:
+    try:
+        claimed = database.assign_unowned_saved_searches_to_admin()
+        if claimed:
+            logger.info("Assigned %d legacy saved search(es) to the first Admin", claimed)
+    except Exception:
+        logger.exception("Could not assign legacy saved searches")
+
+
+def setup_required() -> bool:
+    """True only when the users table has no accounts at all."""
+    try:
+        return database.count_users() == 0
+    except Exception:
+        return False
+
+
+# ── session tokens ───────────────────────────────────────────────────────────
+
+def create_session_token(user: dict, days: int | None = None) -> str:
+    """Create an HMAC-signed session token bound to user ID and version."""
     days = session_days() if days is None else days
-    payload = {"u": username, "exp": int(time.time()) + days * 86400}
+    payload = {
+        "uid": int(user["id"]),
+        "u": user["username"],
+        "v": int(user.get("session_version", 1)),
+        "exp": int(time.time()) + days * 86400,
+    }
     b64 = base64.urlsafe_b64encode(
         json.dumps(payload, separators=(",", ":")).encode("utf-8")
     ).decode("ascii").rstrip("=")
@@ -206,8 +382,8 @@ def create_session_token(username: str, days: int | None = None) -> str:
     return f"{b64}.{sig}"
 
 
-def verify_session_token(token: str | None) -> str | None:
-    """Return the username for a valid, unexpired token, else None."""
+def verify_session_token(token: str | None) -> dict | None:
+    """Return the active, version-matching user for a valid token, else None."""
     if not token or "." not in token:
         return None
     b64, sig = token.rsplit(".", 1)
@@ -220,19 +396,107 @@ def verify_session_token(token: str | None) -> str | None:
     try:
         padded = b64 + "=" * (-len(b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        if not isinstance(payload, dict):
+            return None
         if int(payload.get("exp", 0)) < int(time.time()):
             return None
-        return payload.get("u")
-    except (ValueError, TypeError, json.JSONDecodeError):
+        user_id = int(payload.get("uid", 0))
+        version = int(payload.get("v", 0))
+    except (ValueError, TypeError, binascii.Error, json.JSONDecodeError):
         return None
+    if user_id <= 0:
+        return None
+    user = database.get_user_by_id(user_id)
+    if not user or not user.get("active"):
+        return None
+    if int(user.get("session_version", 0)) != version:
+        return None
+    if payload.get("u") != user.get("username"):
+        return None
+    return user
 
 
-def verify_basic(authorization: str | None, ip: str = "unknown") -> str | None:
-    """Verify an ``Authorization: Basic ...`` header through the limiter.
+# ── login throttling ─────────────────────────────────────────────────────────
 
-    Returns the username on success, or None for a missing/invalid/failed
-    attempt. Raises ThrottledAuthError when this IP is locked out.
+def _credential_key(ip: str, username: str) -> tuple[str, str] | None:
+    name = (username or "").strip().casefold()
+    if not name:
+        return None
+    return (ip or "unknown", name)
+
+
+def _bucket_limited(store: dict, key, now: float) -> bool:
+    entry = store.get(key)
+    if not entry:
+        return False
+    count, first = entry
+    if now - first > _FAILURE_WINDOW:
+        store.pop(key, None)
+        return False
+    return count >= _MAX_FAILURES
+
+
+def _register_bucket(store: dict, key, now: float) -> None:
+    entry = store.get(key)
+    if not entry or now - entry[1] > _FAILURE_WINDOW:
+        store[key] = [1, now]
+    else:
+        entry[0] += 1
+
+
+def is_rate_limited(ip: str, username: str = "") -> bool:
+    now = time.monotonic()
+    with _rate_lock:
+        if _bucket_limited(_failures, ip, now):
+            return True
+        key = _credential_key(ip, username)
+        if key is not None and _bucket_limited(_credential_failures, key, now):
+            return True
+        return False
+
+
+def register_failure(ip: str, username: str = "") -> None:
+    now = time.monotonic()
+    with _rate_lock:
+        _register_bucket(_failures, ip, now)
+        key = _credential_key(ip, username)
+        if key is not None:
+            _register_bucket(_credential_failures, key, now)
+
+
+def reset_failures(ip: str, username: str = "") -> None:
+    with _rate_lock:
+        _failures.pop(ip, None)
+        key = _credential_key(ip, username)
+        if key is not None:
+            _credential_failures.pop(key, None)
+
+
+def reset_rate_limits() -> None:
+    with _rate_lock:
+        _failures.clear()
+        _credential_failures.clear()
+
+
+def check_credentials_throttled(username: str, password: str, ip: str) -> dict | None:
+    """Verify credentials through the failure limiter.
+
+    Returns the user record on success (clearing failure counters), None on
+    failure (registering IP and IP+username failures). Raises
+    ThrottledAuthError when the caller must return 429.
     """
+    if is_rate_limited(ip, username):
+        raise ThrottledAuthError()
+    user = verify_credentials(username, password)
+    if user:
+        reset_failures(ip, username)
+        return user
+    register_failure(ip, username)
+    return None
+
+
+def verify_basic(authorization: str | None, ip: str = "unknown") -> dict | None:
+    """Verify an ``Authorization: Basic ...`` header through the limiter."""
     if not authorization:
         return None
     parts = authorization.split(None, 1)
@@ -246,55 +510,3 @@ def verify_basic(authorization: str | None, ip: str = "unknown") -> str | None:
         return None
     username, password = decoded.split(":", 1)
     return check_credentials_throttled(username, password, ip)
-
-
-# ── login throttling ─────────────────────────────────────────────────────────
-
-def is_rate_limited(ip: str) -> bool:
-    now = time.monotonic()
-    with _rate_lock:
-        entry = _failures.get(ip)
-        if not entry:
-            return False
-        count, first = entry
-        if now - first > _FAILURE_WINDOW:
-            _failures.pop(ip, None)
-            return False
-        return count >= _MAX_FAILURES
-
-
-def register_failure(ip: str) -> None:
-    now = time.monotonic()
-    with _rate_lock:
-        entry = _failures.get(ip)
-        if not entry or now - entry[1] > _FAILURE_WINDOW:
-            _failures[ip] = [1, now]
-        else:
-            entry[0] += 1
-
-
-def reset_failures(ip: str) -> None:
-    with _rate_lock:
-        _failures.pop(ip, None)
-
-
-def reset_rate_limits() -> None:
-    with _rate_lock:
-        _failures.clear()
-
-
-def check_credentials_throttled(username: str, password: str, ip: str) -> str | None:
-    """Verify credentials through the failure limiter.
-
-    Returns the username on success (and clears the failure counter), None on
-    failure (registering a failure). Raises ThrottledAuthError when the caller
-    must return 429 instead of attempting verification.
-    """
-    if is_rate_limited(ip):
-        raise ThrottledAuthError()
-    user = verify_credentials(username, password)
-    if user:
-        reset_failures(ip)
-        return user
-    register_failure(ip)
-    return None

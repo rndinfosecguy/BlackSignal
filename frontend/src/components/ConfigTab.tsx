@@ -5,6 +5,8 @@ import { usageCostLabel, formatUsd, formatTokens } from '../lib/utils'
 import type { LlmUsageTotals } from '../lib/utils'
 import ModelInput from './ModelInput'
 import LoadingState from '../ui/LoadingState'
+import UsersTab from './UsersTab'
+import AdminAuditTab from './AdminAuditTab'
 
 const MODEL_OPTIONS = [
   { id: 'deepseek/deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash' },
@@ -22,6 +24,8 @@ interface DbStats {
   indexable_files_count: number
   triage_events_count?: number
   triage_audit_retention_days?: number
+  admin_audit_events_count?: number
+  admin_audit_retention_days?: number
   data_disk?: DiskStats
   temp_disk?: DiskStats
 }
@@ -140,7 +144,7 @@ const FEATURE_LABELS: Record<string, string> = {
   summarize: 'Single analyses',
 }
 
-type SettingsTab = 'maintenance' | 'storage' | 'llm'
+type SettingsTab = 'maintenance' | 'storage' | 'llm' | 'users' | 'audit'
 
 interface LastReindex {
   indexed: number
@@ -202,7 +206,7 @@ interface Props {
   onFastPurgeStarted?: () => void
 }
 
-export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
+export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUsername = '' }: Props & { currentUsername?: string }) {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('maintenance')
   const reindexModalRef = useRef<HTMLDivElement | null>(null)
   const [dbStats, setDbStats] = useState<DbStats | null>(null)
@@ -236,6 +240,9 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
   const [retentionInput, setRetentionInput] = useState('0')
   const [retentionMsg, setRetentionMsg] = useState<string | null>(null)
   const [savingRetention, setSavingRetention] = useState(false)
+  const [adminRetentionInput, setAdminRetentionInput] = useState('0')
+  const [adminRetentionMsg, setAdminRetentionMsg] = useState<string | null>(null)
+  const [savingAdminRetention, setSavingAdminRetention] = useState(false)
 
   useEffect(() => {
     fetch('/api/db-stats')
@@ -243,6 +250,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
       .then((d: DbStats) => {
         setDbStats(d)
         setRetentionInput(String(d.triage_audit_retention_days ?? 0))
+        setAdminRetentionInput(String(d.admin_audit_retention_days ?? 0))
       })
       .catch(() => {})
     fetch('/api/llm/key')
@@ -518,6 +526,39 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
     }
   }
 
+  const handleSaveAdminRetention = async () => {
+    const days = parseInt(adminRetentionInput, 10)
+    if (!Number.isFinite(days) || days < 0) {
+      setAdminRetentionMsg('Enter 0 to keep forever, or a positive number of days.')
+      return
+    }
+    setSavingAdminRetention(true)
+    setAdminRetentionMsg(null)
+    try {
+      const res = await fetch('/api/admin/audit/retention', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retention_days: days }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Failed to save retention')
+      setDbStats(prev => prev ? {
+        ...prev,
+        admin_audit_events_count: data.events,
+        admin_audit_retention_days: data.retention_days,
+      } : prev)
+      setAdminRetentionInput(String(data.retention_days))
+      setAdminRetentionMsg(data.pruned > 0
+        ? `Saved. Pruned ${data.pruned} old event${data.pruned === 1 ? '' : 's'}.`
+        : 'Saved.')
+      setTimeout(() => setAdminRetentionMsg(null), 4000)
+    } catch (e: unknown) {
+      setAdminRetentionMsg(e instanceof Error ? e.message : 'Failed to save retention')
+    } finally {
+      setSavingAdminRetention(false)
+    }
+  }
+
   const fmt = (bytes: number): string => {
     if (bytes <= 0) return '0 B'
     const units = ['B', 'KB', 'MB', 'GB']
@@ -562,6 +603,8 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
     { id: 'maintenance', label: 'Maintenance' },
     { id: 'storage', label: 'Storage' },
     { id: 'llm', label: 'LLM' },
+    { id: 'users', label: 'Users' },
+    { id: 'audit', label: 'Audit' },
   ]
 
   const handleSettingsTabKey = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -751,7 +794,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
                 Deletes the database file and restarts the backend, then reindexes
                 from scratch. This avoids the table-drop traversal that can take
                 minutes on multi-gigabyte databases. The app is unavailable for a
-                few seconds. Settings, reports and credentials are kept.
+                few seconds. Settings, reports, accounts and audit history are kept.
               </div>
               <button onClick={() => {
                   setFastPurgeInput('')
@@ -843,7 +886,19 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
               </div>
             </div>
             <div>
-              <div className="text-meta text-subtle mb-1">Audit retention</div>
+              <div className="text-meta text-subtle mb-1"
+                title="Administrative and security actions. These rows also survive fast and offline purge.">
+                Admin audit events
+              </div>
+              <div className="text-body text-ink">
+                {(dbStats.admin_audit_events_count ?? 0).toLocaleString()}
+              </div>
+              <div className="text-label text-subtle mt-1">
+                Includes user, LLM, settings and purge actions.
+              </div>
+            </div>
+            <div>
+              <div className="text-meta text-subtle mb-1">Triage audit retention</div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
@@ -863,6 +918,28 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
                 0 keeps events forever. Pruning runs after index runs.
               </div>
               {retentionMsg && <div className="text-label text-success mt-1">{retentionMsg}</div>}
+            </div>
+            <div>
+              <div className="text-meta text-subtle mb-1">Admin audit retention</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={adminRetentionInput}
+                  onChange={e => setAdminRetentionInput(e.target.value)}
+                  className="w-24 bg-bg border border-line rounded-control px-2 py-1 text-meta text-ink outline-none focus:border-accent transition-colors"
+                />
+                <span className="text-meta text-subtle">days</span>
+                <button onClick={handleSaveAdminRetention} disabled={savingAdminRetention}
+                  className="min-h-7 text-label px-2.5 py-1 rounded-control border border-info/40 text-info hover:bg-info/10 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+                  {savingAdminRetention ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+              <div className="text-label text-subtle mt-1">
+                0 keeps events forever. Default is 0. Pruning runs after index runs.
+              </div>
+              {adminRetentionMsg && <div className="text-label text-success mt-1">{adminRetentionMsg}</div>}
             </div>
           </div>
           </>
@@ -1127,6 +1204,8 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
         )}
       </div>            </div>
           )}
+          {settingsTab === 'users' && <UsersTab currentUsername={currentUsername} />}
+          {settingsTab === 'audit' && <AdminAuditTab />}
         </div>
       </div>
 
@@ -1182,7 +1261,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted }: Props) {
             <div className="text-meta text-subtle mb-4 leading-relaxed">
               This deletes the database file and restarts the backend. The app is
               unavailable for a few seconds, then reindexes from scratch. Settings,
-              reports and credentials are kept. Type{' '}
+              reports, accounts and audit history are kept. Type{' '}
               <span className="font-medium text-ink">PURGE</span> to confirm.
             </div>
             <input

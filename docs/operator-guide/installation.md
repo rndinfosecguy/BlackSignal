@@ -33,8 +33,7 @@ docker compose up -d --build
 The default URL is `http://localhost:9090`. The port is bound to `127.0.0.1`
 only, so other machines cannot connect by default.
 
-First boot creates credentials and starts indexing. Continue with
-[Authentication](authentication.md) to log in.
+First boot starts indexing. A fresh install has no user accounts until you create an administrator with `docker compose exec app python3 manage.py create-admin --username admin`. Continue with [Authentication](authentication.md) to log in. Existing installations should follow the [2.0 upgrade guide](upgrade.md).
 
 ## Network exposure
 
@@ -64,7 +63,7 @@ PUBLIC_URL=http://192.168.1.50:9090 \
 docker compose up -d --build
 ```
 
-`PUBLIC_URL` is shown in the first-boot credentials banner. Set it to the URL users actually open.
+`PUBLIC_URL` is used for the configured public address and setup messaging. Set it to the URL users actually open.
 
 For a local `.env` file:
 
@@ -81,10 +80,12 @@ docker compose up -d --force-recreate
 
 Before exposing the app remotely:
 
-- set a strong `AUTH_PASSWORD`
+- create strong, unique account passwords (minimum 12 characters)
 - restrict the port with a firewall
 - use HTTPS if the app leaves a trusted network
 - do not set `AUTH_COOKIE_SECURE=true` unless HTTPS is configured
+
+For automated fresh installs, `AUTH_USER` and `AUTH_PASSWORD` can create the first Admin while the `users` table is empty. They are ignored once any account exists.
 
 ## Upgrade
 
@@ -93,7 +94,7 @@ git pull
 docker compose up -d --build
 ```
 
-Database migrations run automatically at startup. Back up `data/` before major upgrades.
+Database migrations run automatically at startup. Back up `data/` before major upgrades. For the migration details and post-upgrade checks, see [Upgrading to BlackSignal 2.0](upgrade.md).
 
 ## Stop
 

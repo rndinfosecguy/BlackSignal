@@ -6,6 +6,7 @@ import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
 import IconButton from '../ui/IconButton'
 import LoadingState from '../ui/LoadingState'
+import { hasCapability } from '../lib/permissions'
 
 interface ReportMeta {
   id: string
@@ -15,6 +16,7 @@ interface ReportMeta {
   paste_count?: number
   risk_level?: string
   risk_score?: number
+  created_by?: string
 }
 
 interface ReportDetail {
@@ -40,7 +42,8 @@ function riskLabel(meta: ReportMeta): { text: string; style: string } {
   return { text: `${label}${score}`, style: RISK_STYLES[level] }
 }
 
-export default function ReportArchive() {
+export default function ReportArchive({ role = 'viewer' }: { role?: string }) {
+  const canDelete = hasCapability(role, 'delete_reports')
   const [reports, setReports] = useState<ReportMeta[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -128,9 +131,11 @@ export default function ReportArchive() {
           <div className="text-meta text-subtle tabular-nums">
             {reports.length.toLocaleString()} archived report{reports.length === 1 ? '' : 's'}
           </div>
-          <Button variant="danger" size="sm" onClick={() => setConfirmPurgeAll(true)}>
-            Purge all reports
-          </Button>
+          {canDelete && (
+            <Button variant="danger" size="sm" onClick={() => setConfirmPurgeAll(true)}>
+              Purge all reports
+            </Button>
+          )}
         </div>
       )}
 
@@ -166,6 +171,11 @@ export default function ReportArchive() {
                         style={{ fontFamily: 'var(--font-mono)' }} title={r.title}>
                         {r.title}
                       </div>
+                      {r.created_by && (
+                        <div className="mt-0.5 text-label text-subtle">
+                          by {r.created_by}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-label text-subtle">{r.type === 'batch' ? 'Batch' : 'Single'}</td>
                     <td className="px-3 py-3">
@@ -189,13 +199,15 @@ export default function ReportArchive() {
                           className="inline-flex h-7 items-center rounded-control px-2.5 text-meta text-muted transition-colors hover:bg-raised hover:text-ink no-underline">
                           Download
                         </a>
-                        {confirmDelete === r.id ? (
-                          <>
-                            <Button variant="danger" size="sm" onClick={() => handleDelete(r.id)}>Yes</Button>
-                            <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>No</Button>
-                          </>
-                        ) : (
-                          <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(r.id)}>Delete</Button>
+                        {canDelete && (
+                          confirmDelete === r.id ? (
+                            <>
+                              <Button variant="danger" size="sm" onClick={() => handleDelete(r.id)}>Yes</Button>
+                              <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>No</Button>
+                            </>
+                          ) : (
+                            <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(r.id)}>Delete</Button>
+                          )
                         )}
                       </div>
                     </td>
@@ -207,7 +219,7 @@ export default function ReportArchive() {
         </div>
       )}
 
-      {confirmPurgeAll && (
+      {canDelete && confirmPurgeAll && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4"
           onClick={() => { if (!purging) setConfirmPurgeAll(false) }}>
           <div role="dialog" aria-modal="true" aria-labelledby="purge-reports-title"
@@ -248,6 +260,7 @@ export default function ReportArchive() {
                 <div className="text-meta text-subtle mt-0.5">
                   {viewing.meta.type === 'batch' ? 'Batch report' : 'Single-paste analysis'} &middot;{' '}
                   {fmtDate(viewing.meta.created_at)}
+                  {viewing.meta.created_by && <> &middot; by {viewing.meta.created_by}</>}
                 </div>
               </div>
               <div className="flex items-center gap-2.5">

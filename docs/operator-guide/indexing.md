@@ -12,7 +12,7 @@ The indexer walks each top-level source folder under `raw_pastes/`.
 
 ## Reindex modes
 
-The Config tab and `POST /api/reindex` support:
+**Settings → Maintenance** and `POST /api/reindex` support:
 
 ### Standard
 
@@ -31,6 +31,7 @@ Drops the paste, FTS and triage tables and rebuilds from raw files.
 - Duplicate groups are rebuilt during indexing.
 - Triage audit events are kept and become historical.
 - Saved search definitions are kept. Cached counts are recalculated in the background after the rebuild.
+- User accounts and admin audit history are kept.
 - LLM usage history is kept.
 - Use only when a full rebuild is intended.
 
@@ -44,15 +45,15 @@ Deleting the database file is constant time:
 ./purge.sh
 ```
 
-The script stops the stack, removes `data/pastes.db` together with its WAL and shared-memory files, then starts it again. Settings, reports, credentials and `raw_pastes/` are kept. Saved searches are stored in the database and are lost with it. The app recreates the schema and runs a full reindex. Use `./purge.sh --yes` for unattended runs.
+The script stops the stack, preserves accounts, triage audit history and admin audit history in a protected purge marker, removes `data/pastes.db` together with its WAL and shared-memory files, then starts it again. Settings, reports, accounts, audit history and `raw_pastes/` are kept. Saved searches are stored in the database and are lost with it. The next startup recreates the schema, restores the preserved tables, records the purge in the admin audit log and runs a full reindex. Use `./purge.sh --yes` for unattended runs.
 
-The in-app Purge remains useful for smaller databases because it keeps the service running. On an instance that runs in Docker, Config → Maintenance also shows **Fast purge and restart**, which performs the same file deletion and restart from the web UI. It is guarded by a typed `PURGE` confirmation, shows a countdown, and reloads the page when the backend answers. It is only shown when `fast_purge` is available (`/.dockerenv` or `FAST_PURGE=1`).
+The in-app Purge remains useful for smaller databases because it keeps the service running. On an instance that runs in Docker, Settings → Maintenance also shows **Fast purge and restart**, which performs the same file deletion and restart from the web UI. It is guarded by a typed `PURGE` confirmation, shows a countdown, and reloads the page when the backend answers. It is only shown when `fast_purge` is available (`/.dockerenv` or `FAST_PURGE=1`).
 
 ## Automatic reindexing
 
 The scheduler runs a standard reindex at the configured interval. Incremental runs skip files whose modification time has not changed.
 
-The `docker-compose.yml` default is 86400 seconds (daily). The Config tab can lower it, with a minimum of one hour.
+The `docker-compose.yml` default is 86400 seconds (daily). **Settings → Maintenance** can lower it, with a minimum of one hour.
 
 Incremental runs load the stored modification times before processing files. The cover index `idx_pastes_modified_id` keeps that lookup narrow. The scheduler logs:
 

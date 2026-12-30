@@ -17,6 +17,7 @@ This handbook covers day-to-day use and operation of BlackSignal. The main [READ
 ## Operator guide
 
 - [Installation](operator-guide/installation.md)
+- [Upgrading to 2.0](operator-guide/upgrade.md)
 - [Authentication](operator-guide/authentication.md)
 - [Indexing](operator-guide/indexing.md)
 - [Backups](operator-guide/operations.md)
@@ -27,6 +28,7 @@ This handbook covers day-to-day use and operation of BlackSignal. The main [READ
 ## Developer guide
 
 - [Architecture and project structure](developer-guide/architecture.md)
+- [Permissions and role policy](developer-guide/permissions.md)
 
 ## Conventions
 

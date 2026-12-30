@@ -18,7 +18,7 @@ During development and testing, BlackSignal runs on a VM with 4 vCPU and 6 GB RA
 - **Free space:** budget at least 2-3x the raw paste size for the database, FTS indexes, temporary sort files and reindex headroom.
 - **Temp storage:** large statistics and FTS sorts use the temp filesystem. A slow `/tmp` can make otherwise indexed queries slow.
 
-The Config tab shows database size, raw data size, filesystem free space and inodes for the data and temp volumes.
+**Settings → Storage** shows database size, raw data size, filesystem free space and inodes for the data and temp volumes.
 
 ## What affects performance most
 

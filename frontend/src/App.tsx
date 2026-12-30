@@ -17,6 +17,7 @@ import TriageActivity from './components/TriageActivity'
 import BulkTriage from './components/BulkTriage'
 import SavedSearches from './components/SavedSearches'
 import LoginScreen from './components/LoginScreen'
+import ChangePasswordModal from './components/ChangePasswordModal'
 import MenuButton from './components/MenuButton'
 import AppHeader from './components/AppHeader'
 import Button from './ui/Button'
@@ -26,6 +27,7 @@ import LoadingState from './ui/LoadingState'
 import { useDelayedLoading } from './lib/useDelayedLoading'
 import type { PivotChip } from './lib/pivots'
 import { MAX_INDICATOR_CHIPS, pivotKey } from './lib/pivots'
+import { hasCapability } from './lib/permissions'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import { buildUrlSearch, parseUrlState, sameFilterUrlState } from './lib/urlState'
 import type { UrlState } from './lib/urlState'
@@ -94,15 +96,25 @@ const Icons = {
 export default function App() {
   const [authState, setAuthState] = useState<AuthState>('checking')
   const [username, setUsername] = useState('')
+  const [role, setRole] = useState('')
+  const [mustChangePassword, setMustChangePassword] = useState(false)
+  const [setupRequired, setSetupRequired] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     checkSession().then(s => {
       if (cancelled) return
       setUsername(s.username || '')
+      setRole(s.role || '')
+      setMustChangePassword(Boolean(s.must_change_password))
+      setSetupRequired(Boolean(s.setup_required))
       setAuthState(s.authenticated ? 'authenticated' : 'unauthenticated')
     })
-    const onExpired = () => setAuthState('unauthenticated')
+    const onExpired = () => {
+      setRole('')
+      setMustChangePassword(false)
+      setAuthState('unauthenticated')
+    }
     window.addEventListener('bs-auth-expired', onExpired)
     return () => {
       cancelled = true
@@ -121,10 +133,25 @@ export default function App() {
   if (authState === 'unauthenticated') {
     return (
       <LoginScreen
-        onLogin={user => {
+        setupRequired={setupRequired}
+        onLogin={(user, userRole, forceChange) => {
           setUsername(user)
+          setRole(userRole)
+          setMustChangePassword(forceChange)
+          setSetupRequired(false)
           setAuthState('authenticated')
         }}
+      />
+    )
+  }
+
+  if (mustChangePassword) {
+    return (
+      <ChangePasswordModal
+        open
+        forced
+        onClose={() => {}}
+        onChanged={() => setMustChangePassword(false)}
       />
     )
   }
@@ -132,9 +159,12 @@ export default function App() {
   return (
     <MainApp
       username={username}
+      role={role}
       onLogout={async () => {
         await logout()
         setUsername('')
+        setRole('')
+        setMustChangePassword(false)
         setAuthState('unauthenticated')
       }}
     />
@@ -143,10 +173,15 @@ export default function App() {
 
 interface MainAppProps {
   username: string
+  role: string
   onLogout: () => void
 }
 
-function MainApp({ username, onLogout }: MainAppProps) {
+function MainApp({ username, role, onLogout }: MainAppProps) {
+  const canRunLlm = hasCapability(role, 'run_llm')
+  const canExport = hasCapability(role, 'export_data')
+  const canBulkTriage = hasCapability(role, 'bulk_triage')
+  const canManageSettings = hasCapability(role, 'manage_settings')
   const [initialUrl] = useState<UrlState>(() => parseUrlState(window.location.search))
   const [initialFilters] = useState<FilterState>(() => ({
     q: initialUrl.query || undefined,
@@ -200,7 +235,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [urlSyncTick, setUrlSyncTick] = useState(0)
 
   // Computed filter state flags (used before the dashboard section)
-  const [currentTab, setCurrentTab] = useState(initialUrl.tab)
+  const [currentTab, setCurrentTab] = useState(
+    initialUrl.tab === 'config' && !canManageSettings ? 'dashboard' : initialUrl.tab,
+  )
   const [reindexToast, setReindexToast] = useState<string | null>(null)
   const [restartCountdown, setRestartCountdown] = useState<number | null>(null)
   const [bulkTriageOpen, setBulkTriageOpen] = useState(false)
@@ -239,6 +276,9 @@ function MainApp({ username, onLogout }: MainAppProps) {
   const [autoSelectedPreview, setAutoSelectedPreview] = useState<{ groups: number; pastes: number; conflicts: number } | null>(null)
   const [autoPreviewLoading, setAutoPreviewLoading] = useState(false)
   const [autoPreviewError, setAutoPreviewError] = useState<string | null>(null)
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false)
+  const [permissionDenied, setPermissionDenied] = useState(false)
+  const permissionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const reportPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const autoPreviewReqId = useRef(0)
   const needsTriagePrevSort = useRef('')
@@ -255,6 +295,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
   }, [lastReindexResult])
 
   const refreshLlmBudget = async () => {
+    if (!hasCapability(role, 'configure_llm')) return
     try {
       const res = await fetch('/api/llm/usage?days=7')
       const data = await res.json()
@@ -264,13 +305,33 @@ function MainApp({ username, onLogout }: MainAppProps) {
     }
   }
 
-  // Fetch LLM config status for the report button
+  // Fetch LLM config status only for roles allowed to use LLM features.
   useEffect(() => {
+    if (!canRunLlm) {
+      setLlmConfigured(false)
+      setLlmBudget(null)
+      return
+    }
+    let cancelled = false
     fetch('/api/llm/config')
-      .then(r => r.json())
-      .then(d => setLlmConfigured(d.configured))
-      .catch(() => setLlmConfigured(false))
-    refreshLlmBudget()
+      .then(r => r.ok ? r.json() : { configured: false })
+      .then(d => { if (!cancelled) setLlmConfigured(Boolean(d.configured)) })
+      .catch(() => { if (!cancelled) setLlmConfigured(false) })
+    if (hasCapability(role, 'configure_llm')) void refreshLlmBudget()
+    return () => { cancelled = true }
+  }, [role, canRunLlm])
+
+  useEffect(() => {
+    const onDenied = () => {
+      setPermissionDenied(true)
+      if (permissionTimerRef.current) clearTimeout(permissionTimerRef.current)
+      permissionTimerRef.current = setTimeout(() => setPermissionDenied(false), 5000)
+    }
+    window.addEventListener('bs-permission-denied', onDenied)
+    return () => {
+      window.removeEventListener('bs-permission-denied', onDenied)
+      if (permissionTimerRef.current) clearTimeout(permissionTimerRef.current)
+    }
   }, [])
 
   // The Dashboard always shows global totals, regardless of paste filters.
@@ -396,7 +457,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
       setGroupBy(next.groupBy)
       setDateFrom(next.dateFrom)
       setDateTo(next.dateTo)
-      setCurrentTab(next.tab)
+      setCurrentTab(next.tab === 'config' && !canManageSettings ? 'dashboard' : next.tab)
       setDetailId(next.paste)
       setDetailNav(null)
       restoreNavFromUrlRef.current = next.tab === 'pastes' && !!next.paste
@@ -422,7 +483,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [applyAll])
+  }, [applyAll, canManageSettings])
 
   useEffect(() => {
     const nextUrl = window.location.pathname + urlSearch
@@ -737,7 +798,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
   const handleLlmReport = async () => {
     if (llmReportRunning) return
-    // Re-check config in case the user updated it in the Config tab
+    // Re-check config in case the user updated it in the Settings tab
     try {
       const cfgRes = await fetch('/api/llm/config')
       const cfgData = await cfgRes.json()
@@ -1116,10 +1177,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
   } : null
 
   const handleTabChange = (tab: string) => {
-    if (tab === 'pastes') {
+    if (tab === 'config' && !canManageSettings) return
+    if (tab === 'pastes' && canRunLlm) {
       fetch('/api/llm/config')
-        .then(r => r.json())
-        .then(d => setLlmConfigured(d.configured))
+        .then(r => r.ok ? r.json() : { configured: false })
+        .then(d => setLlmConfigured(Boolean(d.configured)))
         .catch(() => {})
     }
     setCurrentTab(tab)
@@ -1166,6 +1228,12 @@ function MainApp({ username, onLogout }: MainAppProps) {
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-control focus:bg-accent focus:px-3 focus:py-2 focus:text-bg">
         Skip to content
       </a>
+      {permissionDenied && (
+        <div role="alert"
+          className="fixed right-4 top-4 z-[100] rounded-panel border border-critical/40 bg-surface px-4 py-2.5 text-meta text-critical shadow-lg">
+          You do not have permission to perform that action.
+        </div>
+      )}
       {restartCountdown !== null ? (
         /* Fast purge restart overlay. Rendered before the indexing overlay so
            the countdown stays visible when the new instance starts indexing. */
@@ -1224,6 +1292,8 @@ function MainApp({ username, onLogout }: MainAppProps) {
             currentTab={currentTab}
             onTabChange={handleTabChange}
             username={username}
+            role={role}
+            onChangePassword={() => setChangePasswordOpen(true)}
             onLogout={onLogout}
           />
           <main id="main-content" className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -1353,11 +1423,13 @@ function MainApp({ username, onLogout }: MainAppProps) {
                     {Icons.saved}
                     Saved searches
                   </button>
-                  <button onClick={() => setBulkTriageOpen(true)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-meta text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink cursor-pointer">
-                    Bulk triage
-                  </button>
-                  <MenuButton
+                  {canBulkTriage && (
+                    <button onClick={() => setBulkTriageOpen(true)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line bg-surface px-2.5 text-meta text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink cursor-pointer">
+                      Bulk triage
+                    </button>
+                  )}
+                  {canRunLlm && <MenuButton
                     label="AI"
                     value={llmReportRunning
                       ? 'Report...'
@@ -1387,15 +1459,15 @@ function MainApp({ username, onLogout }: MainAppProps) {
                         onClick: () => { refreshLlmBudget(); setConfirmTriage(true) },
                       },
                     ]}
-                  />
-                  <MenuButton
+                  />}
+                  {canExport && <MenuButton
                     label="Export"
                     icon={Icons.download}
                     items={[
                       { key: 'csv', label: 'CSV', description: 'Spreadsheet-friendly export', href: exportHref('csv') },
                       { key: 'json', label: 'JSON', description: 'Full structured export', href: exportHref('json') },
                     ]}
-                  />
+                  />}
                 </div>
               </div>
 
@@ -1505,13 +1577,20 @@ function MainApp({ username, onLogout }: MainAppProps) {
             />
           )}
 
-          {currentTab === 'reports' && <ReportArchive />}
-          {currentTab === 'activity' && <TriageActivity onOpenPaste={openPasteFromActivity} />}
+          {currentTab === 'reports' && <ReportArchive role={role} />}
+          {currentTab === 'activity' && <TriageActivity role={role} onOpenPaste={openPasteFromActivity} />}
           {currentTab === 'config' && (
-            <ConfigTab
-              onReindex={triggerReindex}
-              onFastPurgeStarted={() => setRestartCountdown(FAST_PURGE_RELOAD_SECONDS)}
-            />
+            canManageSettings ? (
+              <ConfigTab
+                currentUsername={username}
+                onReindex={triggerReindex}
+                onFastPurgeStarted={() => setRestartCountdown(FAST_PURGE_RELOAD_SECONDS)}
+              />
+            ) : (
+              <div className="flex h-40 items-center justify-center rounded-panel border border-line bg-surface text-meta text-subtle">
+                You do not have permission to view Settings.
+              </div>
+            )
           )}
           </main>
           <footer className="mx-auto max-w-7xl px-4 pb-6 sm:px-6 lg:px-8">
@@ -1527,6 +1606,7 @@ function MainApp({ username, onLogout }: MainAppProps) {
 
       {detailId && <PasteDetail
         id={detailId}
+        role={role}
         navigation={detailNavigation}
         onClose={closeDetail}
         onTriageSaved={() => applyAll({})}
@@ -1547,26 +1627,28 @@ function MainApp({ username, onLogout }: MainAppProps) {
         onApply={handleApplySavedSearch}
       />
 
-      <BulkTriage
-        open={bulkTriageOpen}
-        onClose={() => setBulkTriageOpen(false)}
-        filters={{
-          q: query,
-          source: activeSources,
-          content_type: activeTypes,
-          has_secrets: hasSecrets ? true : null,
-          secret_type: activeSecretTypes,
-          indicator_type: activeIndicators.map(i => i.type),
-          indicator_value: activeIndicators.map(i => i.value),
-          triage_status: activeTriageStatuses,
-          stale: staleOnly,
-          date_from: dateFrom || null,
-          date_to: dateTo || null,
-        }}
-        matched={matchedCount}
-        indexing={indexing}
-        onApplied={() => applyAll({})}
-      />
+      {canBulkTriage && (
+        <BulkTriage
+          open={bulkTriageOpen}
+          onClose={() => setBulkTriageOpen(false)}
+          filters={{
+            q: query,
+            source: activeSources,
+            content_type: activeTypes,
+            has_secrets: hasSecrets ? true : null,
+            secret_type: activeSecretTypes,
+            indicator_type: activeIndicators.map(i => i.type),
+            indicator_value: activeIndicators.map(i => i.value),
+            triage_status: activeTriageStatuses,
+            stale: staleOnly,
+            date_from: dateFrom || null,
+            date_to: dateTo || null,
+          }}
+          matched={matchedCount}
+          indexing={indexing}
+          onApplied={() => applyAll({})}
+        />
+      )}
 
       {confirmTriage && (
         <div onClick={() => setConfirmTriage(false)}
@@ -1933,6 +2015,11 @@ function MainApp({ username, onLogout }: MainAppProps) {
           </div>
         </div>
       )}
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onChanged={() => { /* session cookie was refreshed by the endpoint */ }}
+      />
     </div>
   )
 }

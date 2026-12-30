@@ -388,6 +388,7 @@ def init_db():
             old_source      TEXT NOT NULL DEFAULT '',
             new_source      TEXT NOT NULL DEFAULT '',
             actor           TEXT NOT NULL DEFAULT '',
+            actor_user_id   INTEGER,
             created_at      TEXT NOT NULL,
             undone          INTEGER NOT NULL DEFAULT 0
         );
@@ -428,8 +429,44 @@ def init_db():
             last_attempt_at  TEXT,
             last_match_count INTEGER NOT NULL DEFAULT 0,
             last_new_count   INTEGER NOT NULL DEFAULT 0,
-            last_error       TEXT
+            last_error       TEXT,
+            owner_user_id    INTEGER
         );
+
+        CREATE TABLE IF NOT EXISTS users (
+            id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+            username              TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash         TEXT NOT NULL,
+            password_salt         TEXT NOT NULL,
+            password_iterations   INTEGER NOT NULL DEFAULT 200000,
+            password_algorithm    TEXT NOT NULL DEFAULT 'pbkdf2_sha256',
+            role                  TEXT NOT NULL DEFAULT 'viewer'
+                                  CHECK (role IN ('viewer', 'analyst', 'admin')),
+            active                INTEGER NOT NULL DEFAULT 1,
+            session_version       INTEGER NOT NULL DEFAULT 1,
+            must_change_password  INTEGER NOT NULL DEFAULT 0,
+            created_at            TEXT NOT NULL,
+            updated_at            TEXT NOT NULL,
+            last_login_at         TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_users_active ON users(active);
+
+        CREATE TABLE IF NOT EXISTS admin_audit_events (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at      TEXT NOT NULL,
+            actor_user_id   INTEGER,
+            actor           TEXT NOT NULL DEFAULT '',
+            action          TEXT NOT NULL,
+            target_type     TEXT NOT NULL DEFAULT '',
+            target_id       TEXT NOT NULL DEFAULT '',
+            metadata_json   TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_created
+            ON admin_audit_events(created_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_admin_audit_action
+            ON admin_audit_events(action, id DESC);
 
         CREATE INDEX IF NOT EXISTS idx_saved_searches_run
             ON saved_searches(last_run_at);
@@ -453,6 +490,29 @@ def init_db():
             conn.execute(
                 "ALTER TABLE saved_searches ADD COLUMN last_attempt_at TEXT"
             )
+            conn.commit()
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(saved_searches)")
+        }
+        if "owner_user_id" not in columns:
+            conn.execute(
+                "ALTER TABLE saved_searches ADD COLUMN owner_user_id INTEGER"
+            )
+            conn.commit()
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_saved_searches_owner "
+            "ON saved_searches(owner_user_id, created_at DESC)"
+        )
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(triage_events)")
+        }
+        if "actor_user_id" not in columns:
+            conn.execute("ALTER TABLE triage_events ADD COLUMN actor_user_id INTEGER")
             conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -672,6 +732,509 @@ def init_db():
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+# ── admin audit ──────────────────────────────────────────────────────────────
+
+_AUDIT_SENSITIVE_PARTS = (
+    "password", "passwd", "secret", "token", "api_key", "apikey",
+    "authorization", "credential",
+)
+
+
+def _is_sensitive_audit_key(key: str) -> bool:
+    lower = str(key or "").lower().replace(" ", "_").replace("-", "_")
+    if lower == "key" or lower.endswith("_key") or lower.startswith("key_"):
+        return True
+    return any(part in lower for part in _AUDIT_SENSITIVE_PARTS)
+
+
+def _sanitize_audit_value(value):
+    if isinstance(value, dict):
+        clean = {}
+        for key, item in value.items():
+            if _is_sensitive_audit_key(key):
+                clean[str(key)] = "[redacted]"
+            else:
+                clean[str(key)] = _sanitize_audit_value(item)
+        return clean
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_audit_value(item) for item in value]
+    return value
+
+
+def _admin_audit_dict(row) -> dict:
+    d = dict(row)
+    try:
+        d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        d.pop("metadata_json", None)
+        d["metadata"] = {}
+    if not isinstance(d.get("metadata"), dict):
+        d["metadata"] = {}
+    return d
+
+
+def log_admin_audit_event(
+    action: str,
+    *,
+    actor_user_id: Optional[int] = None,
+    actor: str = "",
+    target_type: str = "",
+    target_id: str = "",
+    metadata: Optional[dict] = None,
+) -> dict:
+    """Record one sanitized admin/security audit event."""
+    action_name = str(action or "").strip()
+    if not action_name:
+        raise ValueError("Audit action is required")
+    clean = _sanitize_audit_value(metadata or {})
+    if not isinstance(clean, dict):
+        clean = {"value": clean}
+    conn = get_conn()
+    cur = conn.execute(
+        "INSERT INTO admin_audit_events "
+        "(created_at, actor_user_id, actor, action, target_type, target_id, metadata_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            _now_iso(),
+            int(actor_user_id) if actor_user_id is not None else None,
+            str(actor or "system"),
+            action_name,
+            str(target_type or ""),
+            str(target_id or ""),
+            json.dumps(clean, separators=(",", ":"), sort_keys=True),
+        ),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM admin_audit_events WHERE id = ?", (cur.lastrowid,)
+    ).fetchone()
+    return _admin_audit_dict(row)
+
+
+def get_admin_audit_events_page(
+    limit: int = 100,
+    before_id: Optional[int] = None,
+) -> tuple[list[dict], Optional[int]]:
+    """Return one page of admin audit events plus the next cursor."""
+    conn = get_conn()
+    limit = max(1, min(int(limit or 100), 500))
+    if before_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM admin_audit_events WHERE id < ? "
+            "ORDER BY id DESC LIMIT ?",
+            (int(before_id), limit + 1),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM admin_audit_events ORDER BY id DESC LIMIT ?",
+            (limit + 1,),
+        ).fetchall()
+    has_more = len(rows) > limit
+    events = [_admin_audit_dict(row) for row in rows[:limit]]
+    next_before_id = int(events[-1]["id"]) if has_more and events else None
+    return events, next_before_id
+
+
+def get_admin_audit_events(
+    limit: int = 100,
+    before_id: Optional[int] = None,
+) -> list[dict]:
+    events, _ = get_admin_audit_events_page(limit=limit, before_id=before_id)
+    return events
+
+
+def count_admin_audit_events() -> int:
+    return int(get_conn().execute("SELECT COUNT(*) FROM admin_audit_events").fetchone()[0])
+
+
+def get_admin_audit_info() -> dict:
+    """Row count and oldest/newest timestamps for the Admin audit trail."""
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT COUNT(*) AS events, MIN(created_at) AS oldest,"
+        " MAX(created_at) AS newest FROM admin_audit_events"
+    ).fetchone()
+    return {
+        "events": int(row["events"] or 0),
+        "oldest": row["oldest"],
+        "newest": row["newest"],
+    }
+
+
+def prune_admin_audit_events(days: int, batch_size: int = 5000) -> int:
+    """Delete Admin audit events older than ``days`` (0 keeps everything)."""
+    if not days or days <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
+    conn = get_conn()
+    removed_total = 0
+    while True:
+        cur = conn.execute(
+            "DELETE FROM admin_audit_events WHERE id IN ("
+            "SELECT id FROM admin_audit_events WHERE created_at < ?"
+            " ORDER BY created_at LIMIT ?)",
+            (cutoff, int(batch_size)),
+        )
+        conn.commit()
+        removed = cur.rowcount
+        removed_total += removed
+        if removed < batch_size:
+            break
+    return removed_total
+
+
+# ── purge preservation ───────────────────────────────────────────────────────
+# Fast purge and the offline purge script delete pastes.db for constant-time
+# cleanup. Accounts, triage history and admin audit history are stored in that
+# database, so preserve those small tables in a 0600 marker and restore them on
+# the next startup. Indexed paste data, metadata and saved searches are purged.
+
+_PURGE_PRESERVE_FORMAT = "blacksignal-purge-preserve-v1"
+_PURGE_PRESERVE_TABLES = ("users", "admin_audit_events", "triage_events")
+
+
+def purge_marker_path() -> str:
+    return DB_PATH + ".purge-pending"
+
+
+def _purge_table_rows(table: str) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(f'SELECT * FROM "{table}"').fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [dict(row) for row in rows]
+
+
+def write_purge_preserve(pending_audit_events: Optional[list[dict]] = None) -> str:
+    """Write a protected purge marker containing the preserved tables."""
+    if DB_PATH == ":memory:":
+        raise RuntimeError("Cannot preserve purge state for an in-memory database")
+    tables = {table: _purge_table_rows(table) for table in _PURGE_PRESERVE_TABLES}
+    pending = [
+        event for event in (pending_audit_events or [])
+        if isinstance(event, dict) and str(event.get("action") or "").strip()
+    ]
+    payload = {
+        "format": _PURGE_PRESERVE_FORMAT,
+        "created_at": _now_iso(),
+        "tables": tables,
+        "pending_audit_events": pending,
+    }
+    marker = purge_marker_path()
+    directory = os.path.dirname(os.path.abspath(marker)) or "."
+    os.makedirs(directory, exist_ok=True)
+    tmp = f"{marker}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, marker)
+        try:
+            os.chmod(marker, 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return marker
+
+
+def restore_purge_preserve() -> dict:
+    """Restore preserved tables from a purge marker, then remove the marker."""
+    marker = purge_marker_path()
+    if not os.path.exists(marker):
+        return {"restored": False, "tables": {}, "pending_audit_events": 0}
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError, json.JSONDecodeError):
+        # Legacy plain "pending" marker from an older fast purge. The database
+        # files were already removed; there is no preserved state to restore.
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        return {"restored": False, "legacy_marker": True, "tables": {}, "pending_audit_events": 0}
+
+    if not isinstance(payload, dict) or payload.get("format") != _PURGE_PRESERVE_FORMAT:
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        return {"restored": False, "legacy_marker": True, "tables": {}, "pending_audit_events": 0}
+
+    conn = get_conn()
+    tables = payload.get("tables") if isinstance(payload.get("tables"), dict) else {}
+    restored: dict[str, int] = {}
+    for table in _PURGE_PRESERVE_TABLES:
+        rows = tables.get(table) or []
+        if not isinstance(rows, list) or not rows:
+            restored[table] = 0
+            continue
+        columns = [
+            row["name"] for row in conn.execute(
+                f'PRAGMA table_info("{table}")'
+            ).fetchall()
+        ]
+        if not columns:
+            restored[table] = 0
+            continue
+        column_sql = ", ".join(f'"{col}"' for col in columns)
+        placeholders = ", ".join("?" for _ in columns)
+        inserted = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            values = [row.get(col) for col in columns]
+            cur = conn.execute(
+                f'INSERT OR IGNORE INTO "{table}" ({column_sql}) VALUES ({placeholders})',
+                values,
+            )
+            if cur.rowcount and cur.rowcount > 0:
+                inserted += cur.rowcount
+        restored[table] = inserted
+    conn.commit()
+
+    pending = payload.get("pending_audit_events") or []
+    logged = 0
+    for event in pending:
+        if not isinstance(event, dict):
+            continue
+        action = str(event.get("action") or "").strip()
+        if not action:
+            continue
+        metadata = event.get("metadata")
+        log_admin_audit_event(
+            action,
+            actor_user_id=event.get("actor_user_id"),
+            actor=str(event.get("actor") or "system"),
+            target_type=str(event.get("target_type") or ""),
+            target_id=str(event.get("target_id") or ""),
+            metadata=metadata if isinstance(metadata, dict) else {},
+        )
+        logged += 1
+
+    os.remove(marker)
+    return {
+        "restored": True,
+        "tables": restored,
+        "pending_audit_events": logged,
+    }
+
+
+# ── user accounts ────────────────────────────────────────────────────────────
+
+VALID_USER_ROLES = ("viewer", "analyst", "admin")
+_USER_COLUMNS = (
+    "id, username, password_hash, password_salt, password_iterations, "
+    "password_algorithm, role, active, session_version, must_change_password, "
+    "created_at, updated_at, last_login_at"
+)
+_USER_PUBLIC_COLUMNS = (
+    "id, username, role, active, must_change_password, "
+    "created_at, updated_at, last_login_at"
+)
+
+
+def public_user(user: Optional[dict]) -> Optional[dict]:
+    """Return the safe, browser-facing user record without password material."""
+    if user is None:
+        return None
+    return {
+        "id": int(user["id"]),
+        "username": user["username"],
+        "role": user["role"],
+        "active": bool(user.get("active")),
+        "must_change_password": bool(user.get("must_change_password")),
+        "created_at": user.get("created_at"),
+        "updated_at": user.get("updated_at"),
+        "last_login_at": user.get("last_login_at"),
+    }
+
+
+def _user_dict(row) -> Optional[dict]:
+    return dict(row) if row is not None else None
+
+
+def count_users(active_only: bool = False) -> int:
+    conn = get_conn()
+    where = " WHERE active = 1" if active_only else ""
+    return int(conn.execute(f"SELECT COUNT(*) FROM users{where}").fetchone()[0])
+
+
+def list_users() -> list[dict]:
+    conn = get_conn()
+    rows = conn.execute(
+        f"SELECT {_USER_PUBLIC_COLUMNS} FROM users ORDER BY username COLLATE NOCASE"
+    ).fetchall()
+    return [public_user(dict(row)) for row in rows]
+
+
+def get_user_by_username(username: str) -> Optional[dict]:
+    name = (username or "").strip()
+    if not name:
+        return None
+    row = get_conn().execute(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE username = ? COLLATE NOCASE",
+        (name,),
+    ).fetchone()
+    return _user_dict(row)
+
+
+def get_user_by_id(user_id: int) -> Optional[dict]:
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    row = get_conn().execute(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE id = ?",
+        (uid,),
+    ).fetchone()
+    return _user_dict(row)
+
+
+def create_user(
+    username: str,
+    password_hash: str,
+    password_salt: str,
+    password_iterations: int,
+    password_algorithm: str = "pbkdf2_sha256",
+    role: str = "viewer",
+    active: bool = True,
+    must_change_password: bool = False,
+    created_at: Optional[str] = None,
+) -> dict:
+    name = (username or "").strip()
+    if not name:
+        raise ValueError("Username is required")
+    if role not in VALID_USER_ROLES:
+        raise ValueError("Invalid role")
+    if not password_hash or not password_salt:
+        raise ValueError("Password hash is required")
+    now = _now_iso()
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            "INSERT INTO users "
+            "(username, password_hash, password_salt, password_iterations, "
+            " password_algorithm, role, active, session_version, "
+            " must_change_password, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+            (
+                name,
+                password_hash,
+                password_salt,
+                int(password_iterations),
+                password_algorithm,
+                role,
+                1 if active else 0,
+                1 if must_change_password else 0,
+                created_at or now,
+                now,
+            ),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise ValueError("Username already exists") from exc
+    user = get_user_by_id(int(cur.lastrowid))
+    assert user is not None
+    return user
+
+
+def update_user_password(
+    user_id: int,
+    password_hash: str,
+    password_salt: str,
+    password_iterations: int,
+    password_algorithm: str = "pbkdf2_sha256",
+    must_change_password: bool = False,
+) -> bool:
+    conn = get_conn()
+    cur = conn.execute(
+        "UPDATE users SET password_hash = ?, password_salt = ?, "
+        "password_iterations = ?, password_algorithm = ?, "
+        "must_change_password = ?, session_version = session_version + 1, "
+        "updated_at = ? WHERE id = ?",
+        (
+            password_hash,
+            password_salt,
+            int(password_iterations),
+            password_algorithm,
+            1 if must_change_password else 0,
+            _now_iso(),
+            int(user_id),
+        ),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def mark_user_login(user_id: int) -> None:
+    conn = get_conn()
+    now = _now_iso()
+    conn.execute(
+        "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, int(user_id)),
+    )
+    conn.commit()
+
+
+def update_user_account(
+    user_id: int,
+    *,
+    role: Optional[str] = None,
+    active: Optional[bool] = None,
+) -> Optional[dict]:
+    """Update role/active state and bump session_version when changed.
+
+    The role/active update and last-active-Admin check run in one immediate
+    transaction, so concurrent role changes cannot remove every active Admin.
+    Raises ValueError when the change would leave no active Admin. Returns
+    None when the user does not exist.
+    """
+    if role is not None and role not in VALID_USER_ROLES:
+        raise ValueError("Invalid role")
+    conn = get_conn()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT id, role, active FROM users WHERE id = ?", (int(user_id),)
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        new_role = row["role"] if role is None else role
+        new_active = int(row["active"]) if active is None else (1 if active else 0)
+        changed = new_role != row["role"] or new_active != int(row["active"])
+        if changed:
+            conn.execute(
+                "UPDATE users SET role = ?, active = ?, "
+                "session_version = session_version + 1, updated_at = ? WHERE id = ?",
+                (new_role, new_active, _now_iso(), int(user_id)),
+            )
+            active_admins = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1"
+            ).fetchone()[0]
+            if int(active_admins) == 0:
+                conn.rollback()
+                raise ValueError("At least one active Admin is required")
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    return get_user_by_id(int(user_id))
 
 
 # Deterministic triage priority by detected category (0-100). This is separate
@@ -1922,14 +2485,14 @@ _TRIAGE_EVENT_INSERT_SQL = """INSERT INTO triage_events
    (paste_id, paste_source, paste_filename, content_hash, batch_id,
     source, old_status, new_status, old_note, new_note,
     old_reviewer, new_reviewer, old_updated_at, new_updated_at,
-    old_auto, new_auto, old_source, new_source, actor, created_at)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+    old_auto, new_auto, old_source, new_source, actor, actor_user_id, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
 
 
 def _triage_event_params(*, paste_id: str, paste_source: str,
                          paste_filename: str, content_hash: Optional[str],
                          batch_id: str, source: str, old: dict, new: dict,
-                         actor: str):
+                         actor: str, actor_user_id: Optional[int] = None):
     return (
         paste_id, paste_source or "", paste_filename or "",
         content_hash or "", batch_id or "", source,
@@ -1939,28 +2502,31 @@ def _triage_event_params(*, paste_id: str, paste_source: str,
         old.get("triage_updated_at"), new.get("triage_updated_at"),
         int(old.get("triage_auto") or 0), int(new.get("triage_auto") or 0),
         old.get("triage_source") or "", new.get("triage_source") or "",
-        actor or "system", _now_iso(),
+        actor or "system",
+        int(actor_user_id) if actor_user_id is not None else None,
+        _now_iso(),
     )
 
 
 def _insert_triage_event(conn, *, paste_id: str, paste_source: str,
                          paste_filename: str, content_hash: Optional[str],
                          batch_id: str, source: str, old: dict, new: dict,
-                         actor: str) -> None:
+                         actor: str, actor_user_id: Optional[int] = None) -> None:
     conn.execute(
         _TRIAGE_EVENT_INSERT_SQL,
         _triage_event_params(
             paste_id=paste_id, paste_source=paste_source,
             paste_filename=paste_filename, content_hash=content_hash,
             batch_id=batch_id, source=source, old=old, new=new,
-            actor=actor,
+            actor=actor, actor_user_id=actor_user_id,
         ),
     )
 
 
 def update_triage(paste_id: str, status: Optional[str] = None,
                   note: Optional[str] = None, reviewer: str = "",
-                  source: str = "manual", batch_id: str = "") -> Optional[dict]:
+                  source: str = "manual", batch_id: str = "",
+                  actor_user_id: Optional[int] = None) -> Optional[dict]:
     """Update triage state for one paste. Returns the new state or None."""
     if status is not None and status not in TRIAGE_STATUSES:
         raise ValueError("Invalid triage status")
@@ -2016,13 +2582,15 @@ def update_triage(paste_id: str, status: Optional[str] = None,
         paste_filename=old_row["filename"], content_hash=old_row["content_hash"],
         batch_id=batch_id, source=source, old=old,
         new=_triage_snapshot(new_row), actor=reviewer or "system",
+        actor_user_id=actor_user_id,
     )
     conn.commit()
     return dict(new_row)
 
 
 def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
-                      cursor=0, max_rowid=None, batch=500):
+                      cursor=0, max_rowid=None, batch=500,
+                      actor_user_id: Optional[int] = None):
     """Apply one batch of bulk triage to the pastes matching the filters.
 
     Rows are visited in rowid order. Pastes already in the target state are
@@ -2090,7 +2658,7 @@ def bulk_triage_batch(conditions, params, status, note, reviewer, batch_id,
             paste_id=row["id"], paste_source=row["source"],
             paste_filename=row["filename"], content_hash=row["content_hash"],
             batch_id=batch_id, source="bulk", old=old, new=new,
-            actor=reviewer or "system",
+            actor=reviewer or "system", actor_user_id=actor_user_id,
         ))
         updated += 1
 
@@ -2237,7 +2805,8 @@ def count_new_identical(content_hash: str) -> int:
 
 
 def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
-                             actor: str = "system") -> dict:
+                             actor: str = "system",
+                             actor_user_id: Optional[int] = None) -> dict:
     """Apply selected suggestion groups to every untriaged identical paste.
 
     Each group carries a content hash, the suggestion status and the LLM
@@ -2304,7 +2873,7 @@ def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
                 conn, paste_id=r["id"], paste_source=r["source"],
                 paste_filename=r["filename"], content_hash=r["content_hash"],
                 batch_id=batch_id, source="auto_llm", old=old, new=new,
-                actor=actor or "system",
+                actor=actor or "system", actor_user_id=actor_user_id,
             )
             paste_ids.append(r["id"])
         applied_groups += 1
@@ -2321,7 +2890,8 @@ def apply_auto_triage_groups(groups: list[dict], batch_id: str, model: str,
 
 
 def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
-                              reviewer: str = "", batch_id: Optional[str] = None
+                              reviewer: str = "", batch_id: Optional[str] = None,
+                              actor_user_id: Optional[int] = None
                               ) -> Optional[int]:
     """Apply one triage decision to every paste with identical content.
 
@@ -2377,6 +2947,7 @@ def apply_triage_to_identical(paste_id: str, status: str, note: str = "",
             paste_filename=r["filename"], content_hash=r["content_hash"],
             batch_id=batch_id, source="identical",
             old=_triage_snapshot(r), new=new, actor=reviewer or "system",
+            actor_user_id=actor_user_id,
         )
     conn.commit()
     return len(rows)
@@ -2749,7 +3320,8 @@ def prune_triage_events(days: int, batch_size: int = 5000) -> int:
     return removed_total
 
 
-def _undo_event(conn, event_id: int, actor: str) -> dict:
+def _undo_event(conn, event_id: int, actor: str,
+                actor_user_id: Optional[int] = None) -> dict:
     ev = conn.execute(
         _EVENT_SELECT + " WHERE e.id = ?", (event_id,)
     ).fetchone()
@@ -2804,6 +3376,7 @@ def _undo_event(conn, event_id: int, actor: str) -> dict:
         conn, paste_id=ev["paste_id"], paste_source=paste["source"],
         paste_filename=paste["filename"], content_hash=paste["content_hash"],
         batch_id="", source="undo", old=current, new=restored, actor=actor,
+        actor_user_id=actor_user_id,
     )
     conn.execute("UPDATE triage_events SET undone = 1 WHERE id = ?", (event_id,))
     return {
@@ -2819,15 +3392,18 @@ def _undo_event(conn, event_id: int, actor: str) -> dict:
     }
 
 
-def undo_triage_event(event_id: int, actor: str = "system") -> dict:
+def undo_triage_event(event_id: int, actor: str = "system",
+                      actor_user_id: Optional[int] = None) -> dict:
     """Undo one triage event if it is still the latest decision."""
     conn = get_conn()
-    result = _undo_event(conn, int(event_id), actor or "system")
+    result = _undo_event(conn, int(event_id), actor or "system",
+                         actor_user_id=actor_user_id)
     conn.commit()
     return result
 
 
-def undo_triage_batch(batch_id: str, actor: str = "system") -> dict:
+def undo_triage_batch(batch_id: str, actor: str = "system",
+                      actor_user_id: Optional[int] = None) -> dict:
     """Undo every still-applicable event in a bulk triage batch."""
     conn = get_conn()
     rows = conn.execute(
@@ -2840,7 +3416,8 @@ def undo_triage_batch(batch_id: str, actor: str = "system") -> dict:
     content_changed = 0
     for row in rows:
         try:
-            result = _undo_event(conn, row["id"], actor or "system")
+            result = _undo_event(conn, row["id"], actor or "system",
+                                 actor_user_id=actor_user_id)
         except TriageUndoError:
             skipped += 1
             continue
@@ -3363,6 +3940,7 @@ def _saved_search_dict(row) -> dict:
         "name": row["name"],
         "filters": filters,
         "created_by": row["created_by"],
+        "owner_user_id": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
         "created_at": row["created_at"],
         "last_run_at": row["last_run_at"],
         "last_attempt_at": last_attempt_at,
@@ -3372,40 +3950,85 @@ def _saved_search_dict(row) -> dict:
     }
 
 
-def list_saved_searches() -> list[dict]:
+def assign_unowned_saved_searches_to_admin() -> int:
+    """Assign legacy saved searches without an owner to the first active Admin."""
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT * FROM saved_searches ORDER BY created_at DESC"
-    ).fetchall()
+    admin = conn.execute(
+        "SELECT id FROM users WHERE role = 'admin' AND active = 1 "
+        "ORDER BY id LIMIT 1"
+    ).fetchone()
+    if not admin:
+        return 0
+    cursor = conn.execute(
+        "UPDATE saved_searches SET owner_user_id = ? WHERE owner_user_id IS NULL",
+        (int(admin["id"]),),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
+def list_saved_searches(owner_user_id: Optional[int] = None) -> list[dict]:
+    conn = get_conn()
+    if owner_user_id is None:
+        rows = conn.execute(
+            "SELECT * FROM saved_searches ORDER BY created_at DESC"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM saved_searches WHERE owner_user_id = ? "
+            "ORDER BY created_at DESC",
+            (int(owner_user_id),),
+        ).fetchall()
     return [_saved_search_dict(row) for row in rows]
 
 
-def get_saved_search(saved_id: str) -> Optional[dict]:
+def get_saved_search(saved_id: str, owner_user_id: Optional[int] = None) -> Optional[dict]:
     conn = get_conn()
-    row = conn.execute(
-        "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
-    ).fetchone()
+    if owner_user_id is None:
+        row = conn.execute(
+            "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM saved_searches WHERE id = ? AND owner_user_id = ?",
+            (saved_id, int(owner_user_id)),
+        ).fetchone()
     return _saved_search_dict(row) if row else None
 
 
-def create_saved_search(name: str, filters: dict, created_by: str = "") -> dict:
+def create_saved_search(name: str, filters: dict, created_by: str = "",
+                        owner_user_id: Optional[int] = None) -> dict:
     conn = get_conn()
     saved_id = uuid.uuid4().hex
     conn.execute(
         "INSERT INTO saved_searches "
-        "(id, name, filters_json, created_by, created_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (saved_id, name, json.dumps(filters or {}), created_by, _now_iso()),
+        "(id, name, filters_json, created_by, created_at, owner_user_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            saved_id,
+            name,
+            json.dumps(filters or {}),
+            created_by,
+            _now_iso(),
+            int(owner_user_id) if owner_user_id is not None else None,
+        ),
     )
     conn.commit()
     return get_saved_search(saved_id)
 
 
-def update_saved_search(saved_id: str, name=None, filters=None) -> Optional[dict]:
+def update_saved_search(saved_id: str, name=None, filters=None,
+                        owner_user_id: Optional[int] = None) -> Optional[dict]:
     conn = get_conn()
-    row = conn.execute(
-        "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
-    ).fetchone()
+    if owner_user_id is None:
+        row = conn.execute(
+            "SELECT * FROM saved_searches WHERE id = ?", (saved_id,)
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM saved_searches WHERE id = ? AND owner_user_id = ?",
+            (saved_id, int(owner_user_id)),
+        ).fetchone()
     if not row:
         return None
     updates = []
@@ -3425,17 +4048,27 @@ def update_saved_search(saved_id: str, name=None, filters=None) -> Optional[dict
         params.append(json.dumps(filters or {}))
     if updates:
         params.append(saved_id)
+        where = "id = ?"
+        if owner_user_id is not None:
+            where += " AND owner_user_id = ?"
+            params.append(int(owner_user_id))
         conn.execute(
-            f"UPDATE saved_searches SET {', '.join(updates)} WHERE id = ?",
+            f"UPDATE saved_searches SET {', '.join(updates)} WHERE {where}",
             params,
         )
         conn.commit()
-    return get_saved_search(saved_id)
+    return get_saved_search(saved_id, owner_user_id)
 
 
-def delete_saved_search(saved_id: str) -> bool:
+def delete_saved_search(saved_id: str, owner_user_id: Optional[int] = None) -> bool:
     conn = get_conn()
-    cursor = conn.execute("DELETE FROM saved_searches WHERE id = ?", (saved_id,))
+    if owner_user_id is None:
+        cursor = conn.execute("DELETE FROM saved_searches WHERE id = ?", (saved_id,))
+    else:
+        cursor = conn.execute(
+            "DELETE FROM saved_searches WHERE id = ? AND owner_user_id = ?",
+            (saved_id, int(owner_user_id)),
+        )
     conn.commit()
     return cursor.rowcount > 0
 

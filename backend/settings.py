@@ -7,6 +7,7 @@ Single store for runtime configuration, including the OpenRouter API key:
       "openrouter_key": "sk-or-v1-...",
       "llm_monthly_budget_usd": 5,
       "triage_audit_retention_days": 365,
+      "admin_audit_retention_days": 0,
       "triage_auto_min_confidence": 0.9,
       "triage_auto_max_per_run": 100
     }
@@ -248,7 +249,9 @@ def set_triage_auto_max_per_run(value: int) -> None:
     _update(_apply)
 
 
-# ── Triage audit retention ───────────────────────────────────────────────────
+# ── Audit retention ──────────────────────────────────────────────────────────
+
+DEFAULT_ADMIN_AUDIT_RETENTION_DAYS = 0
 
 def drop_obsolete_keys() -> None:
     """Remove settings from retired features.
@@ -288,6 +291,33 @@ def set_triage_audit_retention_days(days: int) -> None:
             data.pop("triage_audit_retention_days", None)
         else:
             data["triage_audit_retention_days"] = value
+
+    _update(_apply)
+
+
+def get_admin_audit_retention_days() -> int:
+    """Return the Admin audit retention window in days (0 = keep forever)."""
+    value = load().get("admin_audit_retention_days")
+    if value is None:
+        return DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
+    return max(0, days)
+
+
+def set_admin_audit_retention_days(days: int) -> None:
+    """Persist the Admin audit retention window. ``0`` keeps events forever."""
+    try:
+        value = int(days)
+    except (TypeError, ValueError):
+        raise ValueError("Retention must be a whole number of days")
+    if value < 0:
+        raise ValueError("Retention must be zero or greater")
+
+    def _apply(data: dict) -> None:
+        data["admin_audit_retention_days"] = value
 
     _update(_apply)
 

@@ -6,6 +6,96 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [2.0.0] - 2026-12-29
+
+### Added
+- Multi-user accounts stored in SQLite with PBKDF2-SHA256 password hashes,
+  per-user salts, session versions, active/disabled state and forced password
+  changes. Fresh installs create no implicit account and show a setup notice;
+  create the first Admin with `manage.py create-admin --username admin`.
+- Role-based access control with three fixed roles:
+  - **Viewer**: read workspace data and reports, manage personal saved searches,
+    change their own password.
+  - **Analyst**: Viewer plus export, single/identical/selected triage, single-event
+    undo and all LLM actions including auto-apply.
+  - **Admin**: Analyst plus bulk triage, batch undo, report deletion, LLM
+    configuration, Settings, reindex/purge, audit retention, user management and
+    the Admin audit log.
+- Default-deny route authorization for browser sessions and HTTP Basic/API
+  requests. Unknown `/api` routes are rejected, and direct API calls cannot
+  bypass UI role checks.
+- Admin user-management API and **Settings → Users** UI for creating accounts,
+  changing roles, enabling/disabling users and resetting passwords. Admin-created
+  and password-reset accounts must choose a new password at next sign-in.
+- Account recovery and management CLI: `manage.py create-admin`,
+  `manage.py reset-password` and `manage.py list-users`.
+- Personal saved searches scoped by owner. Legacy saved searches are assigned to
+  the first Admin after upgrade.
+- Admin audit log stored in `admin_audit_events`, exposed through Admin-only
+  `GET /api/admin/audit` and **Settings → Audit**. Records user management,
+  password changes, LLM configuration/runs/auto-apply, index interval, reindex,
+  purge, audit retention and report deletion. Admin audit retention defaults to
+  `0` (keep forever) and is configurable under **Settings → Storage**;
+  pruning runs after index runs and immediately when a positive window is
+  changed.
+- Added Admin audit retention API endpoints `GET/POST /api/admin/audit/retention`
+  and storage counters for Admin audit events.
+- Stable `actor_user_id` attribution on new triage events while preserving the
+  existing `actor` username field, including background bulk and auto-apply jobs.
+  New archived reports record `created_by` and `created_by_user_id`.
+- Protected purge preservation: fast purge and `purge.sh` keep accounts, triage
+  audit history and admin audit history across a database deletion, then restore
+  them on startup and record the purge in the admin audit log.
+- Added a dedicated [2.0 upgrade guide](docs/operator-guide/upgrade.md) and an
+  expanded permissions route inventory.
+
+### Changed
+- **Settings** replaces the old Config tab and is visible only to Admins. The
+  Settings sections are Maintenance, Storage, LLM, Users and Audit.
+- Existing single-account installations automatically migrate their
+  `.auth.json` (or legacy `.credentials`) account to the first Admin on first
+  start. Legacy credential files are then removed; `.auth_secret` remains.
+- Existing sessions are invalidated on upgrade, and password changes, password
+  resets or disabling an account invalidate that user's active sessions.
+- `AUTH_USER` / `AUTH_PASSWORD` bootstrap is only honored while the `users`
+  table is empty and is ignored once any account exists.
+- New and reset passwords require at least 12 characters and use 600,000 PBKDF2
+  iterations; migrated legacy hashes keep their original iteration count.
+- The account menu shows Change password for self-service password changes.
+  Admins cannot disable or demote themselves or reset their own password through
+  the user-management API, and the last active Admin is protected.
+- The login screen remains available before setup, with a notice showing that no
+  administrator exists yet. Both the login notice and container startup log now
+  show the host-side `docker compose exec app ... create-admin` command.
+- Username, role, active-state, forced-password and authorization failures now
+  return explicit JSON `400`/`401`/`403`/`409` responses as appropriate.
+
+### Security
+- Central default-deny authorization middleware covers all current API routes,
+  including forced-password-change restrictions and route classification tests.
+- Admin audit metadata recursively redacts password, secret, API key and token
+  fields before storage and API display. Password hashes, salts, plaintext
+  passwords, session tokens and API keys are never included in audit metadata.
+- User-supplied passwords are never accepted as command-line arguments by the
+  management CLI and are read with terminal echo disabled (or stdin for
+  automation).
+- The admin audit, user management and Settings surfaces remain server-enforced
+  for direct HTTP/API requests, not only hidden in the UI.
+
+### Upgrade notes
+- Back up `data/` before upgrading. Restoring a pre-2.0 backup is the supported
+  rollback path.
+- Existing Admin credentials continue to work if migrated from `.auth.json` or
+  `.credentials`. If login fails, use `manage.py reset-password`.
+- APIs and scripts using previously unauthenticated or over-privileged behavior
+  must authenticate as an active account with the required role capability.
+- Legacy triage events and reports keep their existing `actor`/archive fields;
+  new entries gain stable user-ID attribution.
+- See the [2.0 upgrade guide](docs/operator-guide/upgrade.md) for the full
+  migration and verification checklist.
+
+---
+
 ## [1.37.0] - 2026-12-29
 
 ### Added

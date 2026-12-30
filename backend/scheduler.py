@@ -11,7 +11,8 @@ from indexer import walk_pastes, detect_content_type
 from database import (upsert_paste, get_indexed_ids, get_indexed_mtimes,
                       delete_paste, get_conn, get_stats, get_sources,
                       get_content_types, get_secret_types, search_pastes,
-                      refresh_content_groups, prune_triage_events)
+                      refresh_content_groups, prune_triage_events,
+                      prune_admin_audit_events)
 from detector import scan_content
 import settings
 
@@ -396,6 +397,13 @@ def index_all_pastes(scan_limit=None, incremental=False):
                 logger.info("Pruned %d triage audit event(s)", removed)
         except Exception:
             logger.exception("Triage audit prune failed (non-fatal)")
+
+        try:
+            removed = prune_admin_audit_events(settings.get_admin_audit_retention_days())
+            if removed:
+                logger.info("Pruned %d admin audit event(s)", removed)
+        except Exception:
+            logger.exception("Admin audit prune failed (non-fatal)")
 
         return result
     except Exception as e:

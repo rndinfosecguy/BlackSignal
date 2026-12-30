@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import Button from '../ui/Button'
+import { roleLabel } from '../lib/permissions'
 
 interface AppHeaderProps {
   currentTab: string
   onTabChange: (tab: string) => void
   username: string
+  role?: string
+  onChangePassword?: () => void
   onLogout: () => void
 }
 
@@ -16,7 +19,14 @@ const TABS = [
   { id: 'config', label: 'Settings' },
 ]
 
-function UserMenu({ username, onLogout }: { username: string; onLogout: () => void }) {
+function UserMenu({
+  username, role, onChangePassword, onLogout,
+}: {
+  username: string
+  role?: string
+  onChangePassword?: () => void
+  onLogout: () => void
+}) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
 
@@ -62,11 +72,32 @@ function UserMenu({ username, onLogout }: { username: string; onLogout: () => vo
         </svg>
       </Button>
       {open && (
-        <div role="menu" onKeyDown={e => { if (e.key === 'Tab') setOpen(false) }}
+        <div role="menu"
+          onKeyDown={e => {
+            if (e.key === 'Tab') { setOpen(false); return }
+            const items = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? [])
+            if (!items.length) return
+            const current = items.indexOf(document.activeElement as HTMLButtonElement)
+            let next = current
+            if (e.key === 'ArrowDown') next = (current + 1) % items.length
+            else if (e.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
+            else if (e.key === 'Home') next = 0
+            else if (e.key === 'End') next = items.length - 1
+            else return
+            e.preventDefault()
+            items[next]?.focus()
+          }}
           className="absolute right-0 top-full z-30 mt-1.5 w-56 rounded-panel border border-line bg-raised p-1 shadow-lg">
           <div className="px-2.5 py-2 text-label text-subtle">
-            Signed in as <span className="text-ink">{username || 'unknown'}</span>
+            <div>Signed in as <span className="text-ink">{username || 'unknown'}</span></div>
+            {role && <div className="mt-0.5 text-muted">{roleLabel(role)}</div>}
           </div>
+          {onChangePassword && (
+            <button role="menuitem" onClick={() => { setOpen(false); onChangePassword() }}
+              className="flex w-full items-center rounded-control px-2.5 py-2 text-left text-body text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer">
+              Change password
+            </button>
+          )}
           <button role="menuitem" onClick={() => { setOpen(false); onLogout() }}
             className="flex w-full items-center rounded-control px-2.5 py-2 text-left text-body text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer">
             Sign out
@@ -78,18 +109,19 @@ function UserMenu({ username, onLogout }: { username: string; onLogout: () => vo
 }
 
 export default function AppHeader({
-  currentTab, onTabChange, username, onLogout,
+  currentTab, onTabChange, username, role, onChangePassword, onLogout,
 }: AppHeaderProps) {
+  const visibleTabs = role === 'admin' ? TABS : TABS.filter(tab => tab.id !== 'config')
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
     if (!keys.includes(e.key)) return
     e.preventDefault()
     let next = index
-    if (e.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length
-    if (e.key === 'ArrowRight') next = (index + 1) % TABS.length
+    if (e.key === 'ArrowLeft') next = (index - 1 + visibleTabs.length) % visibleTabs.length
+    if (e.key === 'ArrowRight') next = (index + 1) % visibleTabs.length
     if (e.key === 'Home') next = 0
-    if (e.key === 'End') next = TABS.length - 1
-    onTabChange(TABS[next].id)
+    if (e.key === 'End') next = visibleTabs.length - 1
+    onTabChange(visibleTabs[next].id)
     const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
     buttons?.[next]?.focus()
   }
@@ -100,13 +132,13 @@ export default function AppHeader({
         <div className="flex items-center gap-3 py-1.5">
           <img src="/bs_logo.png" alt="BlackSignal" className="h-[52px] shrink-0 brightness-125" />
           <div className="ml-auto flex items-center gap-3">
-            <UserMenu username={username} onLogout={onLogout} />
+            <UserMenu username={username} role={role} onChangePassword={onChangePassword} onLogout={onLogout} />
           </div>
         </div>
         <div className="relative">
           <nav role="tablist" aria-label="Primary"
             className="-mb-px flex gap-1 overflow-x-auto scroll-px-4 pr-8 sm:pr-0">
-            {TABS.map((tab, index) => {
+            {visibleTabs.map((tab, index) => {
               const active = currentTab === tab.id
               return (
                 <button key={tab.id} role="tab" aria-selected={active}

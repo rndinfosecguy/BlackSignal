@@ -34,6 +34,10 @@ BlackSignal/
 ├── backend/
 │   ├── main.py          # FastAPI app + routes + lru_cache response caching
 │   ├── database.py      # SQLite/FTS5 schema, queries, indexed access
+│   ├── auth.py          # Accounts, password hashing, sessions, legacy migration
+│   ├── permissions.py   # Role/capability policy and default-deny route map
+│   ├── manage.py        # OS/container CLI for admin creation and recovery
+│   ├── settings.py      # Runtime settings and LLM usage/budget configuration
 │   ├── indexer.py       # Walk raw_pastes/, detect content types
 │   ├── detector.py      # Sensitive-data regex/keyword patterns
 │   ├── llm.py           # OpenRouter integration (analysis, reports, triage)
@@ -45,7 +49,8 @@ BlackSignal/
 │   ├── src/
 │   │   ├── App.tsx          # Main UI and triage workflow
 │   │   ├── hooks/           # Data fetching and index-status polling
-│   │   ├── components/      # Paste cards, detail view, investigation tray, saved searches, Config, Activity
+│   │   ├── components/      # Paste cards, detail view, saved searches, Settings, Users, Audit, Activity
+│   │   ├── lib/             # Auth and role-capability helpers
 │   │   └── styles/          # Tailwind v4 dark theme
 │   └── public/bs_logo.png
 ├── raw_pastes/          # Input data, one subdirectory per source
@@ -56,11 +61,9 @@ BlackSignal/
 │   ├── settings.json    # API key and runtime settings
 │   ├── reports/         # Archived LLM reports
 │   │   └── <report-id>/ # meta.json, report.md, optional pastes/
-│   ├── .credentials     # Operator credentials
-│   ├── .auth.json       # Password hash
 │   └── .auth_secret     # Session signing secret
 ├── nginx/default.conf   # Reverse proxy, gzip and security headers
-├── docker-entrypoint.sh # Credentials, nginx and backend startup
+├── docker-entrypoint.sh # nginx and backend startup
 ├── Dockerfile           # Multi-stage build (Node to Python)
 ├── setup.sh             # Docker and Compose installer
 ├── VERSION
@@ -74,6 +77,10 @@ SQLite creates `pastes.db-wal` and `pastes.db-shm` while the database is open, a
 
 ## Data model
 
+- `users` stores accounts, role, password hash/salt/iterations, active state,
+  `must_change_password` and session version.
+- `admin_audit_events` stores sanitized administrative/security actions with
+  actor user ID, target and metadata.
 - `pastes` stores one row per indexed file, including content and triage state.
 - `pastes_fts` is the FTS5 search index.
 - `paste_meta` stores content hash, priority score, a `first_seen` copy used by
@@ -84,10 +91,12 @@ SQLite creates `pastes.db-wal` and `pastes.db-shm` while the database is open, a
 - `paste_indicators` stores hashed detection values for exact pivots and exact
   indicator search filters, with a `migration_state` cursor for the background
   legacy backfill.
-- `saved_searches` stores filter definitions and cached total and new-match
-  counts. It is small and has no relation to paste count.
+- `saved_searches` stores personal filter definitions owned by an account, plus
+  cached total and new-match counts. It is small and has no relation to paste
+  count.
 - `triage_suggestions` stores cached LLM suggestions by content hash.
-- `triage_events` is the triage audit trail.
+- `triage_events` is the triage audit trail, including legacy `actor` usernames
+  and stable `actor_user_id` values for new events.
 - `llm_usage` stores token and cost records per LLM request.
 
 Search-specific indexes:
@@ -100,6 +109,10 @@ Search-specific indexes:
   paging.
 
 The order and covering indexes are built once in the background after the initial
-index and after a purge.
+index and after a purge. Accounts, triage audit events and admin audit events
+are preserved across fast/offline purge via a temporary protected marker that
+is restored on the next startup. Authorization is enforced by `permissions.py`
+for every API route before handlers run. See
+[Permissions and role policy](permissions.md) for the route inventory.
 
 Implementation constraints and schema details are in the backend source comments and database schema.

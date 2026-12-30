@@ -1,6 +1,7 @@
 # LLM auto-apply
 
-Auto-apply is a per-run choice, not a persistent policy.
+Auto-apply is a per-run choice, not a persistent policy. Analysts and Admins
+can run triage suggestions and auto-apply; Viewers cannot use LLM actions.
 
 ## Prompt
 

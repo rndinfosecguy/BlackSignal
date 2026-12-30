@@ -38,11 +38,18 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     undo_triage_event, undo_triage_batch, TriageUndoError, \
     get_triage_audit_info, prune_triage_events, \
     list_saved_searches, create_saved_search, update_saved_search, \
-    delete_saved_search, evaluate_next_saved_search
+    delete_saved_search, evaluate_next_saved_search, \
+    get_user_by_id, get_user_by_username, mark_user_login, list_users, \
+    public_user, update_user_account, create_user as create_user_record, \
+    VALID_USER_ROLES, log_admin_audit_event, get_admin_audit_events, \
+    count_admin_audit_events, get_admin_audit_events_page, \
+    get_admin_audit_info, prune_admin_audit_events, \
+    write_purge_preserve, restore_purge_preserve
 from scheduler import index_all_pastes, start_scheduler, get_index_progress, get_last_reindex_result, set_index_running, set_index_progress, get_scheduler_info, reschedule_interval, is_index_running, reserve_index_run, release_index_run
 import llm
 import reports
 import auth
+import permissions
 import settings
 import analysis
 import render
@@ -51,6 +58,13 @@ import json as _json
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("blacksignal")
+
+
+def _actor_context(request: Request) -> tuple[Optional[int], str]:
+    """Return (user_id, username) from the authenticated request context."""
+    uid = getattr(request.state, "user_id", None)
+    username = getattr(request.state, "user", None) or "system"
+    return (int(uid) if uid is not None else None), str(username)
 
 # Indexing runs CPU-bound detection in threads inside this same process (no
 # multiprocessing by design). A shorter GIL switch interval lets the ASGI event
@@ -295,7 +309,7 @@ def _release_triage_start():
 
 
 def _run_bulk_triage(conditions, params, status, note, reviewer, batch_id,
-                     total, max_rowid):
+                     total, max_rowid, actor_user_id=None):
     cursor = 0
     processed = 0
     updated = 0
@@ -319,6 +333,7 @@ def _run_bulk_triage(conditions, params, status, note, reviewer, batch_id,
                 n, u, cursor, done = bulk_triage_batch(
                     conditions, params, status, note, reviewer, batch_id,
                     cursor=cursor, max_rowid=max_rowid,
+                    actor_user_id=actor_user_id,
                 )
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower():
@@ -355,11 +370,12 @@ def _fast_purge_marker() -> str:
 
 
 def _cleanup_fast_purge() -> None:
-    """Remove leftovers from a fast purge that restarted the process.
+    """Remove leftovers from a purge that restarted the process.
 
     The purge deletes the database before exiting. A request in flight can
     recreate an empty file or WAL between the delete and the exit, so the
-    marker tells the next startup to remove everything before init_db().
+    marker tells the next startup to remove everything before init_db(). The
+    marker stays in place until restore_purge_preserve() succeeds.
     """
     if DB_PATH == ":memory:":
         return
@@ -371,11 +387,7 @@ def _cleanup_fast_purge() -> None:
             os.remove(DB_PATH + suffix)
         except FileNotFoundError:
             pass
-    try:
-        os.remove(marker)
-    except FileNotFoundError:
-        pass
-    logger.info("Fast purge: removed leftover database files")
+    logger.info("Purge marker found: removed leftover database files")
 
 
 @asynccontextmanager
@@ -383,7 +395,7 @@ async def lifespan(app: FastAPI):
     if AUTH_DISABLED:
         logger.warning("AUTH_DISABLED is set — API authentication is DISABLED. Do not use in production.")
 
-    # Prepare credential hash + signing secret before serving (idempotent).
+    # Prepare the session signing secret before serving (idempotent).
     try:
         auth.ensure_auth_files()
     except Exception:
@@ -395,6 +407,23 @@ async def lifespan(app: FastAPI):
 
     _cleanup_fast_purge()
     init_db()
+    try:
+        restored = restore_purge_preserve()
+        if restored.get("restored"):
+            logger.info(
+                "Restored preserved purge state: %s",
+                restored.get("tables") or {},
+            )
+    except Exception:
+        logger.exception("Failed to restore preserved accounts/audit after purge")
+
+    # Migrate legacy single-user auth files or create a bootstrap Admin when
+    # explicitly configured. A fresh install with no users stays usable for
+    # the setup notice and OS-level create-admin command.
+    try:
+        auth.ensure_bootstrap_admin()
+    except Exception:
+        logger.exception("Failed to initialise user accounts")
 
     # A fast purge recreates an empty database. Creating the filter indexes
     # before the first index pass is instant and lets the indexer maintain
@@ -700,7 +729,15 @@ async def auth_middleware(request: Request, call_next):
         if origin and not _origin_matches_host(origin, request.headers.get("host", "")):
             return JSONResponse(status_code=403, content={"detail": "Cross-origin request rejected"})
 
-    if AUTH_DISABLED or not path.startswith("/api/") or path in _PUBLIC_AUTH_PATHS:
+    if AUTH_DISABLED or not path.startswith("/api/"):
+        return await call_next(request)
+
+    # Central default-deny authorization. Public endpoints bypass only when
+    # explicitly listed in the policy table; unclassified API routes are denied.
+    _, capability = permissions.match_route(request.method, path)
+    if capability is None:
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    if capability == permissions.PUBLIC:
         return await call_next(request)
 
     token = request.cookies.get(auth.SESSION_COOKIE)
@@ -718,7 +755,13 @@ async def auth_middleware(request: Request, call_next):
     if not user:
         # JSON 401 without WWW-Authenticate — never trigger a browser popup.
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-    request.state.user = user
+    if not permissions.role_has_capability(user["role"], capability):
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    if user.get("must_change_password") and capability != permissions.CHANGE_OWN_PASSWORD:
+        return JSONResponse(status_code=403, content={"detail": "Password change required"})
+    request.state.user = user["username"]
+    request.state.user_id = int(user["id"])
+    request.state.user_role = user["role"]
     return await call_next(request)
 
 
@@ -740,6 +783,18 @@ def api_health():
     )
 
 
+def _set_session_cookie(resp: JSONResponse, token: str) -> None:
+    resp.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        max_age=auth.session_days() * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=auth.cookie_secure(),
+        path="/",
+    )
+
+
 @app.post("/api/auth/login")
 def api_auth_login(request: Request, body: dict = Body(...)):
     ip = auth.client_ip(request)
@@ -752,17 +807,15 @@ def api_auth_login(request: Request, body: dict = Body(...)):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
+    mark_user_login(user["id"])
     token = auth.create_session_token(user)
-    resp = JSONResponse({"ok": True, "username": user})
-    resp.set_cookie(
-        auth.SESSION_COOKIE,
-        token,
-        max_age=auth.session_days() * 86400,
-        httponly=True,
-        samesite="lax",
-        secure=auth.cookie_secure(),
-        path="/",
-    )
+    resp = JSONResponse({
+        "ok": True,
+        "username": user["username"],
+        "role": user["role"],
+        "must_change_password": bool(user.get("must_change_password")),
+    })
+    _set_session_cookie(resp, token)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -781,10 +834,70 @@ def api_auth_session(request: Request):
                 content={"detail": "Too many failed attempts — try again later"},
                 headers={"Retry-After": "60", "Cache-Control": "no-store"},
             )
+    if user:
+        return JSONResponse(
+            {
+                "authenticated": True,
+                "username": user["username"],
+                "role": user["role"],
+                "must_change_password": bool(user.get("must_change_password")),
+                "setup_required": False,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
     return JSONResponse(
-        {"authenticated": bool(user), "username": user},
+        {
+            "authenticated": False,
+            "username": None,
+            "role": None,
+            "must_change_password": False,
+            "setup_required": auth.setup_required(),
+        },
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.post("/api/auth/password")
+def api_auth_change_password(request: Request, body: dict = Body(...)):
+    user_id = getattr(request.state, "user_id", None)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    user = get_user_by_id(int(user_id))
+    if not user or not user.get("active"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    current_password = str(body.get("current_password") or "")
+    new_password = str(body.get("new_password") or "")
+    if not auth.verify_password(current_password, user):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    error = auth.password_policy_error(new_password)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    if auth.verify_password(new_password, user):
+        raise HTTPException(status_code=400, detail="New password must be different")
+    try:
+        auth.set_user_password(user["id"], new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    updated = get_user_by_id(user["id"])
+    if not updated:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    log_admin_audit_event(
+        "user.password_change",
+        actor_user_id=updated["id"],
+        actor=updated["username"],
+        target_type="user",
+        target_id=str(updated["id"]),
+        metadata={"username": updated["username"]},
+    )
+    # Password change bumps session_version and invalidates all old sessions.
+    # Reissue only the caller's session so they stay signed in.
+    token = auth.create_session_token(updated)
+    resp = JSONResponse({"ok": True})
+    _set_session_cookie(resp, token)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.post("/api/auth/logout")
@@ -792,6 +905,138 @@ def api_auth_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(auth.SESSION_COOKIE, path="/")
     return resp
+
+
+def _user_or_404(user_id: int) -> dict:
+    user = get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+@app.get("/api/users")
+def api_users_list():
+    return {"users": list_users()}
+
+
+@app.post("/api/users")
+def api_users_create(request: Request, body: dict = Body(...)):
+    username = str(body.get("username") or "").strip()
+    role = str(body.get("role") or "viewer")
+    password = str(body.get("password") or "")
+    error = auth.username_policy_error(username)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    if role not in VALID_USER_ROLES:
+        raise HTTPException(status_code=400, detail="Invalid role")
+    error = auth.password_policy_error(password)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    if get_user_by_username(username):
+        raise HTTPException(status_code=409, detail="Username already exists")
+    hashed = auth.hash_password(password)
+    try:
+        user = create_user_record(
+            username,
+            hashed["password_hash"],
+            hashed["password_salt"],
+            hashed["password_iterations"],
+            hashed["password_algorithm"],
+            role=role,
+            active=True,
+            must_change_password=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "user.create",
+        actor_user_id=actor_user_id,
+        actor=actor,
+        target_type="user",
+        target_id=str(user["id"]),
+        metadata={"username": user["username"], "role": user["role"]},
+    )
+    return {"user": public_user(user)}
+
+
+@app.patch("/api/users/{user_id}")
+def api_users_update(request: Request, user_id: int, body: dict = Body(...)):
+    if "role" not in body and "active" not in body:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    target = _user_or_404(user_id)
+    actor_id = int(getattr(request.state, "user_id", 0) or 0)
+    role = body.get("role")
+    if role is not None:
+        if not isinstance(role, str) or role not in VALID_USER_ROLES:
+            raise HTTPException(status_code=400, detail="Invalid role")
+    active = None
+    if "active" in body:
+        if not isinstance(body["active"], bool):
+            raise HTTPException(status_code=400, detail="active must be a boolean")
+        active = body["active"]
+    if target["id"] == actor_id and active is False:
+        raise HTTPException(status_code=400, detail="You cannot disable your own account")
+    if target["id"] == actor_id and role is not None and role != target["role"]:
+        raise HTTPException(status_code=400, detail="You cannot change your own role")
+    try:
+        updated = update_user_account(user_id, role=role, active=active)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    actor_user_id, actor = _actor_context(request)
+    if role is not None and role != target["role"]:
+        log_admin_audit_event(
+            "user.role_change",
+            actor_user_id=actor_user_id,
+            actor=actor,
+            target_type="user",
+            target_id=str(updated["id"]),
+            metadata={
+                "username": updated["username"],
+                "old_role": target["role"],
+                "new_role": updated["role"],
+            },
+        )
+    if active is not None and bool(active) != bool(target["active"]):
+        log_admin_audit_event(
+            "user.enable" if active else "user.disable",
+            actor_user_id=actor_user_id,
+            actor=actor,
+            target_type="user",
+            target_id=str(updated["id"]),
+            metadata={"username": updated["username"]},
+        )
+    return {"user": public_user(updated)}
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def api_users_reset_password(request: Request, user_id: int, body: dict = Body(...)):
+    target = _user_or_404(user_id)
+    actor_id = int(getattr(request.state, "user_id", 0) or 0)
+    if target["id"] == actor_id:
+        raise HTTPException(status_code=400, detail="Use Change password for your own account")
+    password = str(body.get("password") or "")
+    error = auth.password_policy_error(password)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    try:
+        updated = auth.set_user_password(target["id"], password, must_change_password=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "user.password_reset",
+        actor_user_id=actor_user_id,
+        actor=actor,
+        target_type="user",
+        target_id=str(target["id"]),
+        metadata={"username": target["username"]},
+    )
+    return {"ok": True}
 
 
 @app.get("/api/stats")
@@ -853,9 +1098,19 @@ def api_secret_types(source: str = Query(None, description="Filter by source"),
     return _get_secret_types_cached()
 
 
+def _saved_search_owner(request: Request) -> Optional[int]:
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is not None:
+        return int(user_id)
+    if AUTH_DISABLED:
+        return None
+    raise HTTPException(status_code=401, detail="Unauthorized")
+
+
 @app.get("/api/saved-searches")
-def api_saved_searches():
-    return list_saved_searches()
+def api_saved_searches(request: Request):
+    owner = _saved_search_owner(request)
+    return list_saved_searches(owner_user_id=owner)
 
 
 @app.post("/api/saved-searches")
@@ -870,13 +1125,15 @@ def api_saved_search_create(request: Request, body: dict = Body(...)):
         raise HTTPException(status_code=400, detail="filters must be an object")
     _validate_saved_search_filters(filters)
     user = getattr(request.state, "user", None) or "system"
+    owner = _saved_search_owner(request)
     return _saved_search_write(
         create_saved_search, name, filters, created_by=user,
+        owner_user_id=owner,
     )
 
 
 @app.patch("/api/saved-searches/{saved_id}")
-def api_saved_search_update(saved_id: str, body: dict = Body(...)):
+def api_saved_search_update(request: Request, saved_id: str, body: dict = Body(...)):
     name = body.get("name")
     filters = body.get("filters")
     if name is None and filters is None:
@@ -891,8 +1148,10 @@ def api_saved_search_update(saved_id: str, body: dict = Body(...)):
         raise HTTPException(status_code=400, detail="filters must be an object")
     if filters is not None:
         _validate_saved_search_filters(filters)
+    owner = _saved_search_owner(request)
     updated = _saved_search_write(
         update_saved_search, saved_id, name=name, filters=filters,
+        owner_user_id=owner,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Saved search not found")
@@ -900,8 +1159,9 @@ def api_saved_search_update(saved_id: str, body: dict = Body(...)):
 
 
 @app.delete("/api/saved-searches/{saved_id}")
-def api_saved_search_delete(saved_id: str):
-    if not _saved_search_write(delete_saved_search, saved_id):
+def api_saved_search_delete(request: Request, saved_id: str):
+    owner = _saved_search_owner(request)
+    if not _saved_search_write(delete_saved_search, saved_id, owner_user_id=owner):
         raise HTTPException(status_code=404, detail="Saved search not found")
     return {"ok": True}
 
@@ -1137,9 +1397,11 @@ def api_paste_triage(paste_id: str, request: Request, body: dict = Body(...)):
             raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
 
     reviewer = getattr(request.state, "user", None) or "system"
+    actor_user_id = getattr(request.state, "user_id", None)
     event_source = "reset" if status == "new" else "manual"
     updated = update_triage(paste_id, status=status, note=note,
-                            reviewer=reviewer, source=event_source)
+                            reviewer=reviewer, source=event_source,
+                            actor_user_id=actor_user_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste not found")
     # Stats (filtered and global, including triage counts) are lru_cached; a
@@ -1161,10 +1423,11 @@ def api_paste_triage_identical(paste_id: str, request: Request, body: dict = Bod
         raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
 
     reviewer = getattr(request.state, "user", None) or "system"
+    actor_user_id = getattr(request.state, "user_id", None)
     batch_id = uuid.uuid4().hex
     updated = apply_triage_to_identical(
         paste_id, status=status, note=note, reviewer=reviewer,
-        batch_id=batch_id,
+        batch_id=batch_id, actor_user_id=actor_user_id,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste or content hash not found")
@@ -1223,6 +1486,7 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
             )
 
         reviewer = getattr(request.state, "user", None) or "system"
+        actor_user_id = getattr(request.state, "user_id", None)
         batch_id = uuid.uuid4().hex
         _bulk_cancel.clear()
         with _bulk_triage_lock:
@@ -1236,7 +1500,7 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
                 target=_run_bulk_triage,
                 args=(
                     conditions, params, status, note, reviewer, batch_id,
-                    total, max_rowid,
+                    total, max_rowid, actor_user_id,
                 ),
                 daemon=True,
             ).start()
@@ -1286,6 +1550,7 @@ def api_triage_selected(request: Request, body: dict = Body(...)):
     _reserve_triage_start()
     try:
         reviewer = getattr(request.state, "user", None) or "system"
+        actor_user_id = getattr(request.state, "user_id", None)
         batch_id = uuid.uuid4().hex
         conn = get_conn()
         max_rowid = conn.execute(
@@ -1300,6 +1565,7 @@ def api_triage_selected(request: Request, body: dict = Body(...)):
             reviewer,
             batch_id,
             max_rowid=max_rowid,
+            actor_user_id=actor_user_id,
         )
         clear_stats_cache()
         return {
@@ -1393,9 +1659,9 @@ def api_triage_activity(
 
 @app.post("/api/triage/events/{event_id}/undo")
 def api_triage_event_undo(event_id: int, request: Request):
-    actor = getattr(request.state, "user", None) or "system"
+    actor_user_id, actor = _actor_context(request)
     try:
-        result = undo_triage_event(event_id, actor=actor)
+        result = undo_triage_event(event_id, actor=actor, actor_user_id=actor_user_id)
     except TriageUndoError as e:
         status_code = 404 if e.code == "not_found" else 409
         raise HTTPException(status_code=status_code, detail=str(e))
@@ -1420,7 +1686,8 @@ def api_triage_batch_events(
 @app.post("/api/triage/batches/{batch_id}/undo")
 def api_triage_batch_undo(batch_id: str, request: Request):
     actor = getattr(request.state, "user", None) or "system"
-    result = undo_triage_batch(batch_id, actor=actor)
+    actor_user_id = getattr(request.state, "user_id", None)
+    result = undo_triage_batch(batch_id, actor=actor, actor_user_id=actor_user_id)
     if result["undone"] == 0 and result["skipped"] == 0:
         raise HTTPException(status_code=404, detail="No events found for this batch")
     clear_stats_cache()
@@ -1435,13 +1702,20 @@ def api_triage_audit():
 
 
 @app.post("/api/triage/audit/retention")
-def api_triage_audit_retention(body: dict = Body(...)):
+def api_triage_audit_retention(request: Request, body: dict = Body(...)):
     try:
         settings.set_triage_audit_retention_days(body.get("retention_days", 0))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     days = settings.get_triage_audit_retention_days()
     removed = prune_triage_events(days)
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "audit.retention_update",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="audit", target_id="triage_events",
+        metadata={"retention_days": days, "pruned": removed},
+    )
     info = get_triage_audit_info()
     info["retention_days"] = days
     info["pruned"] = removed
@@ -1471,7 +1745,7 @@ def api_indexer_info():
 
 
 @app.post("/api/indexer-info")
-def api_indexer_info_set(body: dict = Body(...)):
+def api_indexer_info_set(request: Request, body: dict = Body(...)):
     interval = body.get("interval_seconds")
     if not isinstance(interval, int) or interval < 3600:
         raise HTTPException(status_code=400, detail="Interval must be at least 3600 seconds (1 hour)")
@@ -1480,14 +1754,22 @@ def api_indexer_info_set(body: dict = Body(...)):
         settings.set_interval(interval)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "settings.index_interval_update",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="settings", target_id="index_interval",
+        metadata={"interval_seconds": interval},
+    )
     return get_scheduler_info()
 
 
 @app.post("/api/reindex")
-def api_reindex(mode: str = Query("standard", description="'standard', 'comprehensive', or 'purge'")):
+def api_reindex(request: Request, mode: str = Query("standard", description="'standard', 'comprehensive', or 'purge'")):
     clear_cache()
     if is_index_running():
         raise HTTPException(status_code=409, detail="An index run is already in progress")
+    actor_user_id, actor = _actor_context(request)
     if mode == "purge":
         def _purge():
             set_index_running(True, phase="purging database")
@@ -1497,6 +1779,12 @@ def api_reindex(mode: str = Query("standard", description="'standard', 'comprehe
     else:
         scan_limit = 0 if mode == "comprehensive" else None
         threading.Thread(target=index_all_pastes, daemon=True, kwargs={"scan_limit": scan_limit}).start()
+    log_admin_audit_event(
+        "index.reindex_start",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="index", target_id=mode,
+        metadata={"mode": mode},
+    )
     return {"status": "started", "mode": mode}
 
 
@@ -1512,7 +1800,7 @@ def _fast_purge_exit():
 
 
 @app.post("/api/purge/fast")
-def api_fast_purge():
+def api_fast_purge(request: Request):
     """Delete the database file and restart the process.
 
     Dropping the tables is proportional to database size. Removing the file is
@@ -1525,18 +1813,23 @@ def api_fast_purge():
     if not reserve_index_run():
         raise HTTPException(status_code=409, detail="An index run is already in progress")
 
+    actor_user_id, actor = _actor_context(request)
+    logger.warning("Fast purge requested by %s (user id %s)", actor, actor_user_id)
     try:
         set_index_running(True, phase="purging database")
+        write_purge_preserve(pending_audit_events=[{
+            "action": "index.fast_purge",
+            "actor_user_id": actor_user_id,
+            "actor": actor,
+            "target_type": "index",
+            "target_id": "fast-purge",
+            "metadata": {"mode": "fast-purge"},
+        }])
         for suffix in ("", "-wal", "-shm", "-journal"):
             try:
                 os.remove(DB_PATH + suffix)
             except FileNotFoundError:
                 pass
-        marker = _fast_purge_marker()
-        with open(marker, "w") as fh:
-            fh.write("pending\n")
-            fh.flush()
-            os.fsync(fh.fileno())
     except Exception:
         logger.exception("Fast purge failed")
         release_index_run()
@@ -1566,7 +1859,8 @@ def api_llm_config():
 
 
 @app.post("/api/llm/summarize/{paste_id}")
-def api_llm_summarize(paste_id: str):
+def api_llm_summarize(paste_id: str, request: Request):
+    actor_user_id, actor = _actor_context(request)
     paste = get_paste_by_id(paste_id)
     if not paste:
         raise HTTPException(status_code=404, detail="Paste not found")
@@ -1607,9 +1901,20 @@ def api_llm_summarize(paste_id: str):
             model=report_model,
             analysis=result.get("analysis"),
             usage=usage,
+            created_by=actor,
+            created_by_user_id=actor_user_id,
         )
     except Exception:
         logger.exception("Failed to archive single-paste report %s", paste_id)
+
+    log_admin_audit_event(
+        "llm.summarize",
+        actor_user_id=actor_user_id,
+        actor=actor,
+        target_type="paste",
+        target_id=paste_id,
+        metadata={"model": report_model, "report_id": report_id},
+    )
 
     return {
         "summary": markdown,
@@ -1639,13 +1944,21 @@ def api_llm_usage(days: int = Query(30, ge=1, le=3650)):
 
 
 @app.post("/api/llm/budget")
-def api_llm_budget(body: dict = Body(...)):
+def api_llm_budget(request: Request, body: dict = Body(...)):
     """Set or clear the monthly spend warning threshold (warn-only, never blocks)."""
     try:
         settings.set_llm_monthly_budget(body.get("monthly_budget_usd"))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"monthly_budget_usd": settings.get_llm_monthly_budget()}
+    budget = settings.get_llm_monthly_budget()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.budget_update",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm", target_id="budget",
+        metadata={"monthly_budget_usd": budget},
+    )
+    return {"monthly_budget_usd": budget}
 
 
 @app.get("/api/llm/key")
@@ -1654,25 +1967,39 @@ def api_llm_key():
 
 
 @app.post("/api/llm/key")
-def api_llm_key_save(body: dict = Body(...)):
+def api_llm_key_save(request: Request, body: dict = Body(...)):
     key = (body.get("key") or "").strip()
     if not key:
         raise HTTPException(status_code=400, detail="Key is required")
     llm.save_key(key)
     # Invalidate the cached config endpoint so the UI reflects the change
     _get_llm_config_cached.cache_clear()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.key_set",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm", target_id="api_key",
+        metadata={"configured": True},
+    )
     return {"configured": True}
 
 
 @app.delete("/api/llm/key")
-def api_llm_key_delete():
+def api_llm_key_delete(request: Request):
     llm.remove_key()
     _get_llm_config_cached.cache_clear()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.key_delete",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm", target_id="api_key",
+        metadata={"configured": False},
+    )
     return {"configured": False}
 
 
 @app.post("/api/llm/models")
-def api_llm_models(body: dict = Body(...)):
+def api_llm_models(request: Request, body: dict = Body(...)):
     """Update the OpenRouter models used for reports and triage."""
     report_model = body.get("report_model")
     triage_model = body.get("triage_model")
@@ -1688,6 +2015,16 @@ def api_llm_models(body: dict = Body(...)):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     _get_llm_config_cached.cache_clear()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.models_update",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm", target_id="models",
+        metadata={
+            "report_model": settings.get_report_model(),
+            "triage_model": settings.get_triage_model(),
+        },
+    )
     return _get_llm_config_cached()
 
 
@@ -1731,6 +2068,7 @@ def _build_detailed_findings(findings: list, max_rows: int = 2000) -> str:
 
 @app.post("/api/llm/report")
 def api_llm_report(
+    request: Request,
     q: str = Query("", description="Search query"),
     source: list[str] = Query([], description="Source filter (repeatable)"),
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
@@ -1808,6 +2146,13 @@ def api_llm_report(
     run_id = uuid.uuid4().hex
     report_ctx = {"feature": "report", "run_id": run_id}
     report_model = llm.get_report_model()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.report_start",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm_run", target_id=run_id,
+        metadata={"total": total},
+    )
 
     def _generate():
         llm._set_report_running(total)
@@ -1976,7 +2321,11 @@ def api_llm_report(
         # Persist to the report archive (best-effort — never fail the run).
         try:
             reports.save_batch(
-                {"filters": filters},
+                {
+                    "filters": filters,
+                    "created_by": actor,
+                    "created_by_user_id": actor_user_id,
+                },
                 report_text,
                 per_paste_files,
                 model=report_model,
@@ -2101,6 +2450,7 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
 
 @app.post("/api/llm/triage")
 def api_llm_triage(
+    request: Request,
     q: str = Query("", description="Search query"),
     source: list[str] = Query([], description="Source filter (repeatable)"),
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
@@ -2158,6 +2508,13 @@ def api_llm_triage(
         raise HTTPException(status_code=409, detail="A triage run is already in progress")
 
     ids = [row["id"] for row in rows]
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "llm.triage_start",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="llm_run", target_id=run_id,
+        metadata={"run_size": len(ids), "requested_limit": limit},
+    )
     threading.Thread(target=_run_triage_suggestions, args=(ids, run_id), daemon=True).start()
     return {"status": "started", "total": len(ids), "run_id": run_id}
 
@@ -2239,10 +2596,29 @@ def api_llm_triage_auto_apply(request: Request, body: dict = Body(...)):
     min_confidence = settings.get_triage_auto_min_confidence()
 
     actor = getattr(request.state, "user", None) or "system"
+    actor_user_id = getattr(request.state, "user_id", None)
     result = triage_auto.apply_candidates(
-        run_id, categories, actor=actor,
+        run_id, categories, actor=actor, actor_user_id=actor_user_id,
         min_confidence=min_confidence,
         max_groups=settings.get_triage_auto_max_per_run(),
+    )
+    log_admin_audit_event(
+        "llm.auto_apply",
+        actor_user_id=actor_user_id,
+        actor=actor,
+        target_type="llm_run",
+        target_id=run_id,
+        metadata={
+            "categories": categories,
+            "min_confidence": min_confidence,
+            "applied_groups": result.get("applied_groups", 0),
+            "applied_pastes": result.get("applied_pastes", 0),
+            "skipped_groups": result.get("skipped_groups", 0),
+            "candidate_groups": result.get("candidate_groups", 0),
+            "candidate_pastes": result.get("candidate_pastes", 0),
+            "conflicts": result.get("conflicts", 0),
+            "batch_id": result.get("batch_id"),
+        },
     )
     llm.set_triage_auto_applied(
         applied_groups=result.get("applied_groups", 0),
@@ -2262,9 +2638,11 @@ def api_accept_triage_suggestion(paste_id: str, request: Request):
     if not suggestion:
         raise HTTPException(status_code=404, detail="No suggestion for this paste")
     reviewer = getattr(request.state, "user", None) or "system"
+    actor_user_id = getattr(request.state, "user_id", None)
     updated = update_triage(
         paste_id, status=suggestion["suggestion"], note=None,
         reviewer=reviewer, source="llm_accept",
+        actor_user_id=actor_user_id,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Paste not found")
@@ -2344,15 +2722,74 @@ def api_report_get(report_id: str):
 
 
 @app.delete("/api/reports")
-def api_reports_delete_all():
-    return {"deleted": reports.delete_all_reports()}
+def api_reports_delete_all(request: Request):
+    deleted = reports.delete_all_reports()
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "reports.delete_all",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="report_archive", target_id="all",
+        metadata={"deleted": deleted},
+    )
+    return {"deleted": deleted}
 
 
 @app.delete("/api/reports/{report_id}")
-def api_report_delete(report_id: str):
+def api_report_delete(request: Request, report_id: str):
     if not reports.delete_report(report_id):
         raise HTTPException(status_code=404, detail="Report not found")
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "report.delete",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="report", target_id=report_id,
+        metadata={},
+    )
     return {"status": "deleted"}
+
+
+@app.get("/api/admin/audit")
+def api_admin_audit(
+    limit: int = Query(100, ge=1, le=500),
+    before_id: Optional[int] = Query(None, ge=1),
+):
+    events, next_before_id = get_admin_audit_events_page(
+        limit=limit, before_id=before_id,
+    )
+    total = count_admin_audit_events() if before_id is None else None
+    return {
+        "events": events,
+        "total": total,
+        "next_before_id": next_before_id,
+    }
+
+
+@app.get("/api/admin/audit/retention")
+def api_admin_audit_retention_info():
+    info = get_admin_audit_info()
+    info["retention_days"] = settings.get_admin_audit_retention_days()
+    return info
+
+
+@app.post("/api/admin/audit/retention")
+def api_admin_audit_retention(request: Request, body: dict = Body(...)):
+    try:
+        settings.set_admin_audit_retention_days(body.get("retention_days", 0))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    days = settings.get_admin_audit_retention_days()
+    removed = prune_admin_audit_events(days)
+    actor_user_id, actor = _actor_context(request)
+    log_admin_audit_event(
+        "audit.retention_update",
+        actor_user_id=actor_user_id, actor=actor,
+        target_type="audit", target_id="admin_audit_events",
+        metadata={"retention_days": days, "pruned": removed},
+    )
+    info = get_admin_audit_info()
+    info["retention_days"] = days
+    info["pruned"] = removed
+    return info
 
 
 # --- Database / config stats --------------------------------------------------
@@ -2453,6 +2890,7 @@ def api_db_stats():
     data_disk = _filesystem_stats(data_dir)
     temp_disk = _filesystem_stats(tempfile.gettempdir())
     triage_audit = get_triage_audit_info()
+    admin_audit = get_admin_audit_info()
 
     return {
         "db_size_bytes": db_size,
@@ -2462,6 +2900,8 @@ def api_db_stats():
         "indexable_files_count": indexable_count,
         "triage_events_count": triage_audit["events"],
         "triage_audit_retention_days": settings.get_triage_audit_retention_days(),
+        "admin_audit_events_count": admin_audit["events"],
+        "admin_audit_retention_days": settings.get_admin_audit_retention_days(),
         "data_disk": data_disk,
         "temp_disk": temp_disk,
     }

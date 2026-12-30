@@ -17,40 +17,76 @@ Common causes:
 
 Back up `data/` before changing files.
 
-## I cannot find the first-boot password
+## There is no administrator account / first login
 
-With `docker compose up -d`, the banner is not printed in the terminal.
-
-```bash
-docker compose logs app
-cat data/.credentials
-```
-
-If `data/.credentials` already existed, the app was not on its first boot and no new password was generated. See [Authentication](authentication.md).
-
-## Login fails after changing AUTH_PASSWORD
-
-A non-empty `AUTH_PASSWORD` should rewrite credentials on startup. Confirm it is actually in the container:
+A fresh install does not create an automatic password. Create the first
+administrator from the host:
 
 ```bash
-docker compose config | grep -A5 AUTH
+docker compose exec app python3 manage.py create-admin --username admin
 ```
 
-If needed, reset the auth files:
+Then refresh the login page. The command prompts for a password with echo
+disabled; the password must be at least 12 characters.
+
+If accounts already exist and the Admin password is lost:
 
 ```bash
-docker compose down
-rm -f data/.credentials data/.auth.json data/.auth_secret
-docker compose up -d --force-recreate
+docker compose exec app python3 manage.py list-users
+docker compose exec app python3 manage.py reset-password --username admin
 ```
+
+The reset command updates the password and invalidates that user's existing
+sessions. It does not need the old password. Avoid deleting `data/pastes.db` to
+fix a login problem because it also removes accounts, saved searches and audit
+history.
+
+## AUTH_PASSWORD is ignored
+
+`AUTH_USER` and `AUTH_PASSWORD` only bootstrap the first Admin while the
+`users` table is empty. Once any account exists they are intentionally ignored
+and never overwrite or reset passwords.
+
+```bash
+docker compose exec app python3 manage.py list-users
+docker compose exec app python3 manage.py reset-password --username admin
+```
+
+Remove `AUTH_USER`/`AUTH_PASSWORD` from the environment after initial setup if
+they are no longer needed.
+
+## I am blocked by a required password change
+
+Accounts created by an Admin, or whose password an Admin reset, must choose a
+new password before using the rest of the app. Sign in with the temporary
+password and complete the Change password prompt. If the user cannot sign in,
+an Admin can reset the password again from **Settings → Users**.
+
+## I get Forbidden or Permission denied
+
+Permissions are assigned by role and enforced by the server:
+
+- **Viewer**: read-only workspace access, own saved searches and own password.
+- **Analyst**: Viewer plus export, single/identical/selected triage, single-event undo and LLM actions.
+- **Admin**: Analyst plus bulk triage, batch undo, report deletion, LLM configuration, Settings, reindex/purge, audit retention, user management and Admin audit.
+
+Ask an Admin to adjust the account role if the action is part of the user's
+responsibilities. See [Permissions and role policy](../developer-guide/permissions.md).
+
+## Login fails after upgrading from 1.x
+
+Check `docker compose logs app` for the legacy migration message. If migration
+did not produce a usable password, try the old admin password once more and
+then use `manage.py list-users` and `manage.py reset-password`. Full steps are
+in the [2.0 upgrade guide](upgrade.md). Do not remove the database.
 
 ## No results after adding files
 
 - Confirm files are directly inside a source folder.
 - Confirm files are at least 32 bytes.
 - Check `GET /api/index-status`.
-- Run a standard reindex from Config.
-- Check the Config tab's indexed file and paste counts.
+- Run a standard reindex from **Settings → Maintenance**.
+- Check **Settings → Storage** for indexed file and paste counts.
 
 ## Indexing appears stuck
 
@@ -68,7 +104,7 @@ filters show only the current result set.
 
 ## LLM features are disabled
 
-- Confirm an OpenRouter key is set in Config.
+- Confirm an OpenRouter key is set in **Settings → LLM** (Admin only).
 - Check `/api/llm/config`.
 - Check the OpenRouter error in the UI or logs.
 - Invalid keys, rate limits and provider errors are reported without changing
@@ -84,6 +120,7 @@ filters show only the current result set.
 
 ## Saved search counts stay at Pending evaluation
 
+- Saved searches are personal to the signed-in account. Check that you are signed in as the account that created the saved search.
 - Saved searches are counted in the background, not when the panel opens.
 - A new or edited saved search is picked up within about 15 seconds.
 - Existing saved searches are re-evaluated one at a time after indexing runs.
@@ -120,4 +157,4 @@ After the index is built, this value should drop sharply.
 
 ## Disk space is low
 
-The Config tab shows free space and inodes for the data and temp volumes. Free space or move `data/` to a larger local disk. Large reindexes need extra headroom for temporary sort files.
+**Settings → Storage** shows free space and inodes for the data and temp volumes. Free space or move `data/` to a larger local disk. Large reindexes need extra headroom for temporary sort files.

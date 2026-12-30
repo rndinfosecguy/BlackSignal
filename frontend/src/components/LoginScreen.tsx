@@ -3,10 +3,11 @@ import { login } from '../lib/auth'
 import Button from '../ui/Button'
 
 interface Props {
-  onLogin: (username: string) => void
+  setupRequired?: boolean
+  onLogin: (username: string, role: string, mustChangePassword: boolean) => void
 }
 
-export default function LoginScreen({ onLogin }: Props) {
+export default function LoginScreen({ setupRequired = false, onLogin }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -20,7 +21,11 @@ export default function LoginScreen({ onLogin }: Props) {
     setError(null)
     const res = await login(username.trim(), password)
     if (res.ok) {
-      onLogin(res.username || username.trim())
+      onLogin(
+        res.username || username.trim(),
+        res.role || '',
+        Boolean(res.must_change_password),
+      )
     } else {
       setError(res.error || 'Login failed')
       setBusy(false)
@@ -37,6 +42,15 @@ export default function LoginScreen({ onLogin }: Props) {
           <div className="text-heading font-semibold text-ink">Sign in</div>
           <div className="text-meta text-subtle mt-0.5">BlackSignal &middot; Paste Intelligence System</div>
         </div>
+
+        {setupRequired && (
+          <div role="status"
+            className="rounded-control border border-warning/30 bg-warning/5 px-3 py-2 text-label leading-relaxed text-warning">
+            No administrator account exists yet. From the host, run{' '}
+            <code>docker compose exec app python3 manage.py create-admin --username admin</code>,
+            then refresh this page.
+          </div>
+        )}
 
         <div>
           <label htmlFor="username" className="mb-1 block text-meta text-muted">Username</label>

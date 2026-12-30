@@ -4,6 +4,7 @@ import type { TriageEvent } from '../hooks/usePastes'
 import Button from '../ui/Button'
 import EmptyState from '../ui/EmptyState'
 import LoadingState from '../ui/LoadingState'
+import { hasCapability } from '../lib/permissions'
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: 'Manual',
@@ -64,6 +65,7 @@ interface EventCardProps {
   hideUndo?: boolean
   filtered?: boolean
   undoBusy: number | null
+  canUndo?: boolean
   onUndo: (eventId: number, pasteId: string) => void
   onToggleHistory?: (pasteId: string) => void
   onOpenPaste?: (id: string) => void
@@ -71,7 +73,7 @@ interface EventCardProps {
 
 function EventCard({
   ev, grouped, groupCount = 1, expanded = false, nested = false,
-  showPaste = false, hideUndo = false, filtered = false, undoBusy, onUndo,
+  showPaste = false, hideUndo = false, filtered = false, undoBusy, canUndo = true, onUndo,
   onToggleHistory, onOpenPaste,
 }: EventCardProps) {
   const oldOpt = statusOf(ev.old_status)
@@ -123,7 +125,7 @@ function EventCard({
               {expanded ? 'Hide history' : 'History'}
             </Button>
           )}
-          {ev.undoable && !hideUndo && (
+          {ev.undoable && !hideUndo && canUndo && (
             <Button variant="danger" size="sm" onClick={() => onUndo(ev.id, ev.paste_id)}
               disabled={undoBusy === ev.id}>
               {undoBusy === ev.id ? 'Undoing...' : 'Undo'}
@@ -173,6 +175,7 @@ interface RunCardProps {
   eventsMoreLoading: boolean
   eventsMoreError: string | null
   undoBusy: boolean
+  canUndoBatch?: boolean
   onToggle: (batchId: string) => void
   onLoadMore: (batchId: string) => void
   onUndo: (batchId: string) => void
@@ -181,7 +184,7 @@ interface RunCardProps {
 
 function RunCard({
   ev, expanded, events, eventsLoading, eventsHasMore, eventsMoreLoading,
-  eventsMoreError, undoBusy, onToggle, onLoadMore, onUndo, onOpenPaste,
+  eventsMoreError, undoBusy, canUndoBatch = false, onToggle, onLoadMore, onUndo, onOpenPaste,
 }: RunCardProps) {
   const batchId = ev.batch_id
   const pasteCount = ev.paste_count ?? 1
@@ -221,7 +224,7 @@ function RunCard({
           <Button variant="ghost" size="sm" onClick={() => onToggle(batchId)}>
             {expanded ? 'Hide events' : 'Show events'}
           </Button>
-          {activeCount > 0 && (
+          {activeCount > 0 && canUndoBatch && (
             <Button variant="danger" size="sm" onClick={() => onUndo(batchId)}
               disabled={undoBusy}>
               {undoBusy ? 'Undoing...' : 'Undo'}
@@ -302,6 +305,7 @@ function RunCard({
 }
 
 interface Props {
+  role?: string
   onOpenPaste?: (id: string) => void
 }
 
@@ -311,7 +315,9 @@ interface BatchPageState {
   error: string | null
 }
 
-export default function TriageActivity({ onOpenPaste }: Props) {
+export default function TriageActivity({ role = 'viewer', onOpenPaste }: Props) {
+  const canUndoEvents = hasCapability(role, 'undo_single')
+  const canUndoBatch = hasCapability(role, 'undo_batch')
   const [events, setEvents] = useState<TriageEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -714,6 +720,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                     eventsMoreLoading={batchPages[key]?.loadingMore ?? false}
                     eventsMoreError={batchPages[key]?.error ?? null}
                     undoBusy={undoBatchBusy === ev.batch_id}
+                    canUndoBatch={canUndoBatch}
                     onToggle={batchId => toggleBatchEvents(batchId)}
                     onLoadMore={batchId => void loadMoreBatchEvents(batchId)}
                     onUndo={batchId => void handleUndoBatch(batchId)}
@@ -728,6 +735,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                   ev={ev}
                   grouped={false}
                   undoBusy={undoBusy}
+                  canUndo={canUndoEvents}
                   onUndo={handleUndo}
                   onOpenPaste={onOpenPaste}
                 />
@@ -747,6 +755,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                   expanded={isExpanded}
                   filtered={!!source}
                   undoBusy={undoBusy}
+                  canUndo={canUndoEvents}
                   onUndo={handleUndo}
                   onToggleHistory={togglePasteHistory}
                   onOpenPaste={onOpenPaste}
@@ -763,6 +772,7 @@ export default function TriageActivity({ onOpenPaste }: Props) {
                         nested
                         hideUndo={h.id === ev.id}
                         undoBusy={undoBusy}
+                        canUndo={canUndoEvents}
                         onUndo={handleUndo}
                       />
                     ))}

@@ -18,7 +18,7 @@ Then start BlackSignal normally:
 docker compose up -d --build
 ```
 
-Do not mount Scavenger's entire `data/` directory. BlackSignal must use its own `data/` for its database, reports, settings and auth files.
+Do not mount Scavenger's entire `data/` directory. BlackSignal must use its own `data/` for its database, reports, settings, accounts and session signing secret.
 
 ## Source folders
 

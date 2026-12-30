@@ -4,8 +4,9 @@
 #
 # Dropping the tables inside SQLite is proportional to database size: on a
 # 10 GB file it can take minutes. Deleting the database file is constant time.
-# This script stops the stack, removes the database (and its WAL files) and
-# starts it again. Settings, reports and credentials under data/ are kept.
+# This script stops the stack, preserves accounts and audit history in a purge
+# marker, removes the database (and its WAL files) and starts it again.
+# Settings, reports and accounts under data/ are kept.
 #
 # Usage:
 #   ./purge.sh          # ask for confirmation
@@ -41,7 +42,7 @@ fi
 if [ "${1:-}" != "--yes" ] && [ "${PURGE_YES:-}" != "1" ]; then
     size="$(du -h "$DB" | cut -f1)"
     echo "This deletes the indexed paste database ($size at $DB) and starts a full reindex."
-    echo "Settings, reports, credentials and raw_pastes are kept."
+    echo "Settings, reports, accounts, audit history and raw_pastes are kept."
     read -r -p "Continue? [y/N] " answer
     case "$answer" in
         [yY]|[yY][eE][sS]) ;;
@@ -51,6 +52,13 @@ fi
 
 echo "Stopping BlackSignal..."
 "${COMPOSE[@]}" stop
+
+echo "Preserving accounts and audit history..."
+if ! "${COMPOSE[@]}" run --rm -T --no-deps --entrypoint python3 app manage.py prepare-purge; then
+    echo "Could not preserve accounts and audit history; the database was not deleted." >&2
+    echo "Rebuild the image with 'docker compose build' and try again." >&2
+    exit 1
+fi
 
 echo "Removing the database..."
 rm -f "$DB" "$DB-wal" "$DB-shm" "$DB-journal"

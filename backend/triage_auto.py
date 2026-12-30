@@ -198,7 +198,8 @@ def find_candidates(run_id: str, min_confidence: float = 0.9,
 
 def apply_candidates(run_id: str, categories: list[str],
                      actor: str = "system", min_confidence: float = 0.9,
-                     max_groups: int = 100) -> dict:
+                     max_groups: int = 100,
+                     actor_user_id: int | None = None) -> dict:
     """Re-check eligibility and apply one selected-category batch for a run."""
     selected = [c for c in categories if c in CATEGORIES]
     if not selected:
@@ -232,7 +233,8 @@ def apply_candidates(run_id: str, categories: list[str],
     batch_id = uuid.uuid4().hex
     model = groups[0].get("model") or ""
     result = database.apply_auto_triage_groups(
-        groups, batch_id=batch_id, model=model, actor=actor
+        groups, batch_id=batch_id, model=model, actor=actor,
+        actor_user_id=actor_user_id,
     )
     result["candidate_groups"] = len(groups)
     result["candidate_pastes"] = sum(g["paste_count"] for g in groups)

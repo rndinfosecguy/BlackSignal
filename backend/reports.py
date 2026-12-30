@@ -156,7 +156,9 @@ def _apply_usage(meta: dict, usage: dict | None) -> None:
 
 
 def save_single(paste_meta: dict, markdown: str, model: str | None = None,
-                analysis: dict | None = None, usage: dict | None = None) -> str:
+                analysis: dict | None = None, usage: dict | None = None,
+                created_by: str | None = None,
+                created_by_user_id: int | None = None) -> str:
     """Persist a single-paste analysis. Returns the new report id."""
     report_id = _new_id()
     path = os.path.join(base_dir(), report_id)
@@ -179,6 +181,10 @@ def save_single(paste_meta: dict, markdown: str, model: str | None = None,
         "paste_id": paste_id,
         "model": model,
     }
+    if created_by:
+        meta["created_by"] = created_by
+    if created_by_user_id is not None:
+        meta["created_by_user_id"] = int(created_by_user_id)
     risk = analysis.get("risk") if isinstance(analysis, dict) else None
     if isinstance(risk, dict):
         meta["risk_level"] = risk.get("level")
@@ -219,6 +225,10 @@ def save_batch(meta_fields: dict, markdown: str,
         "filters": meta_fields.get("filters"),
         "model": model,
     }
+    if meta_fields.get("created_by"):
+        meta["created_by"] = meta_fields["created_by"]
+    if meta_fields.get("created_by_user_id") is not None:
+        meta["created_by_user_id"] = int(meta_fields["created_by_user_id"])
     narrative = analysis.get("narrative") if isinstance(analysis, dict) else None
     risk = narrative.get("risk") if isinstance(narrative, dict) else None
     if isinstance(risk, dict):

@@ -6,15 +6,16 @@ BlackSignal keeps runtime state under `data/`:
 
 ```text
 data/
-├── pastes.db          # SQLite database
-├── settings.json      # API key and runtime settings
+├── pastes.db          # SQLite database (pastes, accounts, saved searches, audit)
+├── settings.json      # runtime settings (API key configuration)
 ├── reports/           # archived LLM reports
-├── .credentials       # operator credentials
-├── .auth.json         # password hash
 └── .auth_secret       # session signing secret
 ```
 
-`raw_pastes/` is input data. Back it up separately if it is not already managed elsewhere.
+`raw_pastes/` is input data. Back it up separately if it is not already managed elsewhere. For changes between releases, see [Upgrading to 2.0](upgrade.md).
+
+Legacy `data/.credentials` and `data/.auth.json` files from single-account
+versions are migrated into the `users` table once and removed at startup.
 
 ## Backup
 
@@ -30,7 +31,8 @@ If shutting down the container does not suit your use case use SQLite's backup c
 sqlite3 data/pastes.db ".backup '/backup/pastes.db'"
 ```
 
-Then copy `settings.json`, `reports/` and the auth files.
+Then copy `settings.json`, `reports/` and `.auth_secret` if you back up those
+separately from the database.
 
 ## Restore
 

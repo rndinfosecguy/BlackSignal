@@ -218,7 +218,7 @@ def _call_llm(messages: list, temperature: float = 0.3,
     """
     key = settings.get_openrouter_key()
     if not key:
-        raise ValueError("OpenRouter not configured - add a key in the Config tab")
+        raise ValueError("OpenRouter not configured - add a key in the Settings tab")
 
     resolved_model = model or get_report_model()
     payload = {

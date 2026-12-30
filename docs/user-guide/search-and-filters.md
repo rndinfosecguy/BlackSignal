@@ -41,6 +41,7 @@ Add indicators from the investigation tray in a paste detail, or pass `indicator
 
 The **Saved searches** button stores the current filter definition under a name.
 
+- Saved searches are personal to the signed-in account.
 - The UI requires at least one filter or search term before saving.
 - Counts are calculated in the background, not during the request.
 - An existing saved search is evaluated after each indexing run.
