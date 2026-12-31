@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+import uuid
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
@@ -44,15 +45,25 @@ _report_progress = {
     "cancelled": False,
     "usage": None,
     "_per_paste_files": None,
+    "_run_token": None,
 }
 
 # Keys that must never be serialized to the status endpoint / clients.
-_INTERNAL_REPORT_KEYS = ("_per_paste_files",)
+_INTERNAL_REPORT_KEYS = ("_per_paste_files", "_run_token")
 
 
 def get_report_progress() -> dict:
     with _report_progress_lock:
         return {k: v for k, v in _report_progress.items() if k not in _INTERNAL_REPORT_KEYS}
+
+
+def get_report_run_token() -> str | None:
+    with _report_progress_lock:
+        return _report_progress.get("_run_token")
+
+
+def _report_owned(token: str | None) -> bool:
+    return token is None or _report_progress.get("_run_token") == token
 
 
 def get_report_files() -> list[dict] | None:
@@ -64,20 +75,31 @@ def get_report_files() -> list[dict] | None:
 
 def reset_report_progress() -> None:
     with _report_progress_lock:
-        _report_progress.update(running=False, current=0, total=0, phase="", final_report=None, error=None, cancelled=False, usage=None, _per_paste_files=None)
+        _report_progress.update(
+            running=False, current=0, total=0, phase="", final_report=None,
+            error=None, cancelled=False, usage=None, _per_paste_files=None,
+            _run_token=None,
+        )
 
 
-def _set_report_running(total: int) -> None:
+def _set_report_running(total: int, token: str | None = None) -> bool:
     with _report_progress_lock:
-        _report_progress.update(running=True, current=0, total=total, phase="analyzing", final_report=None, error=None, cancelled=False, usage=None, _per_paste_files=None)
+        if not _report_owned(token):
+            return False
+        if _report_progress.get("cancelled"):
+            return False
+        _report_progress.update(
+            running=True, current=0, total=total, phase="analyzing",
+            final_report=None, error=None, usage=None, _per_paste_files=None,
+        )
+        return True
 
 
 def begin_report() -> bool:
     """Atomically claim the report slot before doing any expensive work.
 
-    Returns False if a report is already running. This closes the check-then-act
-    race in the HTTP handler, which spends time counting/fetching before it
-    spawns the worker thread.
+    Returns False if a report is already running. Cancellation keeps the slot
+    reserved until the worker acknowledges it and exits.
     """
     with _report_progress_lock:
         if _report_progress["running"]:
@@ -85,21 +107,34 @@ def begin_report() -> bool:
         _report_progress.update(
             running=True, current=0, total=0, phase="preparing",
             final_report=None, error=None, cancelled=False, usage=None,
-            _per_paste_files=None,
+            _per_paste_files=None, _run_token=uuid.uuid4().hex,
         )
         return True
 
 
-def _set_report_progress(current: int, phase: str = "") -> None:
+def _set_report_progress(current: int, phase: str = "",
+                         token: str | None = None) -> bool:
     with _report_progress_lock:
+        if not _report_owned(token) or _report_progress.get("cancelled"):
+            return False
         _report_progress["current"] = current
         if phase:
             _report_progress["phase"] = phase
+        return True
 
 
 def _set_report_done(report: str, per_paste_files: list[dict] | None = None,
-                     usage: dict | None = None) -> None:
+                     usage: dict | None = None,
+                     token: str | None = None) -> bool:
     with _report_progress_lock:
+        if not _report_owned(token):
+            return False
+        if _report_progress.get("cancelled"):
+            _report_progress.update(
+                running=False, final_report=None, phase="cancelled",
+                cancelled=True, usage=usage, _per_paste_files=None, error=None,
+            )
+            return False
         _report_progress.update(
             running=False,
             final_report=report,
@@ -108,32 +143,72 @@ def _set_report_done(report: str, per_paste_files: list[dict] | None = None,
             usage=usage,
             _per_paste_files=per_paste_files,
         )
+        return True
 
 
-def _set_report_error(error: str, usage: dict | None = None) -> None:
+def _set_report_error(error: str, usage: dict | None = None,
+                      token: str | None = None) -> bool:
     with _report_progress_lock:
-        _report_progress.update(running=False, phase="error", error=error)
+        if not _report_owned(token):
+            return False
+        if _report_progress.get("cancelled"):
+            _report_progress.update(
+                running=False, phase="cancelled", cancelled=True,
+                final_report=None, error=None, _per_paste_files=None,
+            )
+        else:
+            _report_progress.update(
+                running=False, phase="error", error=error, final_report=None,
+                _per_paste_files=None,
+            )
         if usage is not None:
             _report_progress["usage"] = usage
+        return True
 
 
-def _set_report_usage(usage: dict | None) -> None:
+def _set_report_cancelled(token: str | None = None) -> bool:
+    with _report_progress_lock:
+        if not _report_owned(token):
+            return False
+        _report_progress.update(
+            running=False, phase="cancelled", cancelled=True,
+            final_report=None, _per_paste_files=None, error=None,
+        )
+        return True
+
+
+def _set_report_usage(usage: dict | None, token: str | None = None) -> None:
     if usage is None:
         return
     with _report_progress_lock:
+        if not _report_owned(token):
+            return
         _report_progress["usage"] = usage
 
 
-def cancel_report() -> None:
-    """Signal the report generation to stop. Sets cancelled flag and clears running state."""
+def cancel_report() -> bool:
+    """Request cancellation without freeing the slot while the worker runs."""
     with _report_progress_lock:
-        _report_progress.update(running=False, phase="cancelled", cancelled=True, final_report=None, _per_paste_files=None)
+        if not _report_progress.get("running"):
+            return False
+        _report_progress.update(
+            cancelled=True, phase="cancelling", final_report=None,
+            _per_paste_files=None,
+        )
+        return True
 
 
-def is_report_cancelled() -> bool:
-    """Check if the user has requested cancellation."""
+def is_report_cancelled(token: str | None = None) -> bool:
+    """Check cancellation (a stale worker token is treated as cancelled)."""
     with _report_progress_lock:
-        return _report_progress.get("cancelled", False)
+        if not _report_owned(token):
+            return True
+        return bool(_report_progress.get("cancelled"))
+
+
+def is_report_run_active(token: str | None = None) -> bool:
+    with _report_progress_lock:
+        return _report_owned(token) and bool(_report_progress.get("running"))
 
 
 def is_configured() -> bool:
@@ -298,7 +373,7 @@ def _call_llm(messages: list, temperature: float = 0.3,
 
 def _fallback_markdown(raw: str, title: str | None = None) -> str:
     """Render a stored report when the model failed to produce valid JSON."""
-    out = ["# BlackSignal — LLM Analysis", ""]
+    out = ["# BlackSignal - LLM Analysis", ""]
     if title:
         out += [f"**Paste**: `{title}`", ""]
     out += [
@@ -451,12 +526,37 @@ _triage_progress = {
     "auto_applied_categories": [],
     "auto_batch_id": None,
     "auto_run_id": None,
+    "_run_token": None,
 }
+_INTERNAL_TRIAGE_KEYS = ("_run_token",)
 
 
 def get_triage_progress() -> dict:
     with _triage_lock:
-        return dict(_triage_progress)
+        return {
+            k: v for k, v in _triage_progress.items()
+            if k not in _INTERNAL_TRIAGE_KEYS
+        }
+
+
+def get_triage_run_token() -> str | None:
+    with _triage_lock:
+        return _triage_progress.get("_run_token")
+
+
+def _triage_owned(token: str | None) -> bool:
+    return token is None or _triage_progress.get("_run_token") == token
+
+
+def reset_triage_progress() -> None:
+    with _triage_lock:
+        _triage_progress.update(
+            running=False, current=0, total=0, phase="", error=None,
+            cancelled=False, cached=0, suggested=0, run_id=None, usage=None,
+            auto_preview=None, auto_applied_groups=0, auto_applied_pastes=0,
+            auto_applied_categories=[], auto_batch_id=None, auto_run_id=None,
+            _run_token=None,
+        )
 
 
 def begin_triage(total: int, run_id: str | None = None) -> bool:
@@ -471,27 +571,37 @@ def begin_triage(total: int, run_id: str | None = None) -> bool:
             auto_max_groups=settings.get_triage_auto_max_per_run(),
             auto_applied_groups=0, auto_applied_pastes=0,
             auto_applied_categories=[], auto_batch_id=None, auto_run_id=None,
+            _run_token=uuid.uuid4().hex,
         )
         return True
 
 
 def set_triage_auto_preview(preview: dict | None, min_confidence: float,
-                            run_id: str | None = None) -> None:
+                            run_id: str | None = None,
+                            token: str | None = None) -> bool:
     """Publish per-category candidate counts for the completion prompt."""
     with _triage_lock:
+        if not _triage_owned(token):
+            return False
+        if token is not None and _triage_progress.get("cancelled"):
+            return False
         _triage_progress.update(
             auto_preview=preview,
             auto_min_confidence=float(min_confidence),
             auto_run_id=run_id,
         )
+        return True
 
 
 def set_triage_auto_applied(applied_groups: int = 0, applied_pastes: int = 0,
                             batch_id: str | None = None,
                             categories: list[str] | None = None,
-                            run_id: str | None = None) -> None:
+                            run_id: str | None = None,
+                            token: str | None = None) -> bool:
     """Publish the result of a user-confirmed auto-apply batch."""
     with _triage_lock:
+        if not _triage_owned(token):
+            return False
         _triage_progress.update(
             auto_applied_groups=int(applied_groups or 0),
             auto_applied_pastes=int(applied_pastes or 0),
@@ -499,18 +609,24 @@ def set_triage_auto_applied(applied_groups: int = 0, applied_pastes: int = 0,
             auto_batch_id=batch_id,
             auto_run_id=run_id,
         )
+        return True
 
 
-def set_triage_usage(usage: dict | None) -> None:
+def set_triage_usage(usage: dict | None, token: str | None = None) -> None:
     """Attach the aggregate tracked usage for the current triage run."""
     with _triage_lock:
+        if not _triage_owned(token):
+            return
         _triage_progress["usage"] = usage
 
 
 def set_triage_progress(current: int, phase: str | None = None,
                          cached: int | None = None,
-                         suggested: int | None = None) -> None:
+                         suggested: int | None = None,
+                         token: str | None = None) -> bool:
     with _triage_lock:
+        if not _triage_owned(token) or _triage_progress.get("cancelled"):
+            return False
         _triage_progress["current"] = current
         if phase:
             _triage_progress["phase"] = phase
@@ -518,26 +634,50 @@ def set_triage_progress(current: int, phase: str | None = None,
             _triage_progress["cached"] = cached
         if suggested is not None:
             _triage_progress["suggested"] = suggested
+        return True
 
 
-def finish_triage(error: str | None = None) -> None:
+def finish_triage(error: str | None = None, token: str | None = None) -> bool:
     with _triage_lock:
-        _triage_progress.update(
-            running=False,
-            phase="error" if error else "complete",
-            error=error,
-            current=_triage_progress["total"],
-        )
+        if not _triage_owned(token):
+            return False
+        cancelled = bool(_triage_progress.get("cancelled"))
+        if cancelled:
+            _triage_progress.update(
+                running=False,
+                phase="cancelled",
+                error=None,
+                cancelled=True,
+                current=_triage_progress["total"],
+            )
+        else:
+            _triage_progress.update(
+                running=False,
+                phase="error" if error else "complete",
+                error=error,
+                current=_triage_progress["total"],
+            )
+        return True
 
 
-def cancel_triage() -> None:
+def cancel_triage() -> bool:
     with _triage_lock:
-        _triage_progress.update(running=False, phase="cancelled", cancelled=True)
+        if not _triage_progress.get("running"):
+            return False
+        _triage_progress.update(cancelled=True, phase="cancelling")
+        return True
 
 
-def is_triage_cancelled() -> bool:
+def is_triage_cancelled(token: str | None = None) -> bool:
     with _triage_lock:
-        return _triage_progress.get("cancelled", False)
+        if not _triage_owned(token):
+            return True
+        return bool(_triage_progress.get("cancelled"))
+
+
+def is_triage_run_active(token: str | None = None) -> bool:
+    with _triage_lock:
+        return _triage_owned(token) and bool(_triage_progress.get("running"))
 
 
 _TRIAGE_CANDIDATE_RE = re.compile(

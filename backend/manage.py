@@ -53,7 +53,7 @@ def cmd_create_admin(args: argparse.Namespace) -> int:
     _require_valid_password(password)
     hashed = auth.hash_password(password)
     try:
-        database.create_user(
+        user = database.create_user(
             args.username,
             hashed["password_hash"],
             hashed["password_salt"],
@@ -65,6 +65,17 @@ def cmd_create_admin(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"Could not create admin: {exc}", file=sys.stderr)
         return 1
+    database.log_admin_audit_event(
+        "user.create",
+        actor="manage.py",
+        target_type="user",
+        target_id=str(user["id"]),
+        metadata={
+            "username": user["username"],
+            "role": "admin",
+            "source": "cli",
+        },
+    )
     print(f"Created admin user '{args.username}'.")
     return 0
 
@@ -86,6 +97,16 @@ def cmd_reset_password(args: argparse.Namespace) -> int:
     if not updated:
         print(f"Could not update user '{user['username']}'.", file=sys.stderr)
         return 1
+    database.log_admin_audit_event(
+        "user.password_reset",
+        actor="manage.py",
+        target_type="user",
+        target_id=str(user["id"]),
+        metadata={
+            "username": user["username"],
+            "source": "cli",
+        },
+    )
     print(f"Password reset for '{user['username']}'. Existing sessions were invalidated.")
     return 0
 

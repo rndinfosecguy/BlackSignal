@@ -149,7 +149,7 @@ Technical and context rules (important):
 
 REPAIR_PROMPT = (
     "Your previous reply was not valid JSON. Reply again with ONLY the JSON object "
-    "matching the requested schema — no markdown fences, no explanation."
+    "matching the requested schema - no markdown fences, no explanation."
 )
 
 BATCH_SYSTEM_PROMPT = """You are a security analyst writing the narrative for a report that aggregates structured findings from multiple pastes. You receive a compact JSON summary of findings and cross-paste correlations.

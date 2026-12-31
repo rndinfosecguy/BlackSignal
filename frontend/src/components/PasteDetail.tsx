@@ -491,14 +491,20 @@ export default function PasteDetail({
 
   const handleCopy = () => {
     if (!paste) return
+    if (!navigator.clipboard?.writeText) {
+      showToast('Could not copy paste content')
+      return
+    }
     navigator.clipboard.writeText(paste.content).then(() => {
       setCopied(true); setTimeout(() => setCopied(false), 2000)
-    }).catch(() => {})
+    }).catch(() => {
+      showToast('Could not copy paste content')
+    })
   }
 
   const handleCopyId = () => {
     if (!paste) return
-    if (!navigator.clipboard) {
+    if (!navigator.clipboard?.writeText) {
       showToast('Could not copy paste ID')
       return
     }

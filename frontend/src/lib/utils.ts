@@ -3,7 +3,7 @@
 /**
  * Render basic markdown to HTML. Handles headings, bold, inline code,
  * bullet lists, paragraphs, and code blocks. Safe for our controlled
- * LLM output — no user content passes through.
+ * LLM output - no user content passes through.
  */
 export function renderMarkdown(text: string): string {
   const esc = (s: string) =>
@@ -11,7 +11,7 @@ export function renderMarkdown(text: string): string {
 
   let html = esc(text)
 
-  // Code blocks (```...```) — render before other inline patterns
+  // Code blocks (```...```) - render before other inline patterns
   html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_m, _lang, code) => {
     return `<pre class="hljs" style="font-family:var(--font-mono);font-size:13px;line-height:1.7;background:#131313;border:1px solid #222;border-radius:6px;padding:12px;overflow-x:auto;margin:8px 0;">${esc(code.trim())}</pre>`
   })
@@ -29,7 +29,7 @@ export function renderMarkdown(text: string): string {
   // Bullet lists (- item)
   html = html.replace(/^- (.+)$/gm, '<li style="color:#aaa;margin:2px 0 2px 16px;list-style:disc;">$1</li>')
 
-  // Line breaks — wrap consecutive non-empty lines in paragraphs, and render
+  // Line breaks - wrap consecutive non-empty lines in paragraphs, and render
   // markdown tables (consecutive lines starting with '|') as real tables.
   const lines = html.split('\n')
   const wrapped: string[] = []

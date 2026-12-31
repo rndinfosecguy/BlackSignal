@@ -36,10 +36,19 @@ MIN_PASSWORD_LENGTH = 12
 # Login brute-force throttling (in-memory, per client IP and per IP+username)
 _MAX_FAILURES = 10
 _FAILURE_WINDOW = 300  # seconds
+_MAX_RATE_ENTRIES = 10_000
 
 _rate_lock = threading.Lock()
 _failures: dict[str, list] = {}  # ip -> [count, first_ts]
 _credential_failures: dict[tuple[str, str], list] = {}  # (ip, username) -> [count, first_ts]
+_password_change_failures: dict[tuple[str, int], list] = {}  # (ip, user_id) -> [count, first_ts]
+
+_DUMMY_PASSWORD_USER = {
+    "password_algorithm": PASSWORD_ALGORITHM,
+    "password_salt": "00" * 16,
+    "password_iterations": PBKDF2_ITERATIONS,
+    "password_hash": "00" * 64,
+}
 
 
 class ThrottledAuthError(Exception):
@@ -213,11 +222,18 @@ def verify_password(password: str, user: dict | None) -> bool:
 
 
 def verify_credentials(username: str, password: str) -> dict | None:
-    """Return the active user record on valid credentials, else None."""
+    """Return the active user record on valid credentials, else None.
+
+    Missing users still pay one PBKDF2 derivation so response timing does not
+    reveal whether a username exists. Inactive users are verified normally
+    before being rejected for the same reason.
+    """
     user = database.get_user_by_username(username)
-    if not user or not user.get("active"):
+    if not user:
+        verify_password(password or "", _DUMMY_PASSWORD_USER)
         return None
-    if not verify_password(password, user):
+    valid = verify_password(password, user)
+    if not valid or not user.get("active"):
         return None
     return user
 
@@ -436,7 +452,18 @@ def _bucket_limited(store: dict, key, now: float) -> bool:
     return count >= _MAX_FAILURES
 
 
+def _prune_expired(store: dict, now: float) -> None:
+    expired = [key for key, entry in store.items() if now - entry[1] > _FAILURE_WINDOW]
+    for key in expired:
+        store.pop(key, None)
+
+
 def _register_bucket(store: dict, key, now: float) -> None:
+    if key not in store and len(store) >= _MAX_RATE_ENTRIES:
+        _prune_expired(store, now)
+        if len(store) >= _MAX_RATE_ENTRIES:
+            oldest_key = min(store, key=lambda k: store[k][1])
+            store.pop(oldest_key, None)
     entry = store.get(key)
     if not entry or now - entry[1] > _FAILURE_WINDOW:
         store[key] = [1, now]
@@ -472,10 +499,31 @@ def reset_failures(ip: str, username: str = "") -> None:
             _credential_failures.pop(key, None)
 
 
+def is_password_change_limited(ip: str, user_id: int) -> bool:
+    now = time.monotonic()
+    key = (ip or "unknown", int(user_id))
+    with _rate_lock:
+        return _bucket_limited(_password_change_failures, key, now)
+
+
+def register_password_change_failure(ip: str, user_id: int) -> None:
+    now = time.monotonic()
+    key = (ip or "unknown", int(user_id))
+    with _rate_lock:
+        _register_bucket(_password_change_failures, key, now)
+
+
+def reset_password_change_failures(ip: str, user_id: int) -> None:
+    key = (ip or "unknown", int(user_id))
+    with _rate_lock:
+        _password_change_failures.pop(key, None)
+
+
 def reset_rate_limits() -> None:
     with _rate_lock:
         _failures.clear()
         _credential_failures.clear()
+        _password_change_failures.clear()
 
 
 def check_credentials_throttled(username: str, password: str, ip: str) -> dict | None:

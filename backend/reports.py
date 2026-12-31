@@ -220,7 +220,7 @@ def save_batch(meta_fields: dict, markdown: str,
         "id": report_id,
         "type": "batch",
         "created_at": _now_iso(),
-        "title": f"Report — {paste_count} paste{'s' if paste_count != 1 else ''}",
+        "title": f"Report - {paste_count} paste{'s' if paste_count != 1 else ''}",
         "paste_count": paste_count,
         "filters": meta_fields.get("filters"),
         "model": model,
@@ -362,12 +362,12 @@ def build_zip(report_id: str) -> bytes | None:
                 if os.path.isfile(fp):
                     pastes.append(name)
         readme = (
-            "# BlackSignal — LLM Report Bundle\n\n"
-            "- `report.md` — the aggregated security report.\n"
-            "- `pastes/` — one markdown analysis per analyzed paste.\n"
-            "- `pastes.json` — source, ID and metadata for every paste included.\n"
-            "- `analysis.json` — structured findings, correlations and narrative.\n"
-            "- `meta.json` — report metadata.\n\n"
+            "# BlackSignal - LLM Report Bundle\n\n"
+            "- `report.md` - the aggregated security report.\n"
+            "- `pastes/` - one markdown analysis per analyzed paste.\n"
+            "- `pastes.json` - source, ID and metadata for every paste included.\n"
+            "- `analysis.json` - structured findings, correlations and narrative.\n"
+            "- `meta.json` - report metadata.\n\n"
             f"Created: {meta.get('created_at', '?')}\n"
             f"Pastes bundled: {len(pastes)}\n"
         )

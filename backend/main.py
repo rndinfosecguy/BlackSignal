@@ -28,7 +28,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     backfill_meta_first_seen, backfill_fts_rowid, TRIAGE_STATUSES, \
     get_related_pastes, get_indicator_pastes, get_indicator_status, \
     backfill_paste_indicators, INDICATOR_MAX_VALUE, \
-    ensure_order_indexes, sanitize_oversized_secret_details, \
+    ensure_order_indexes, sanitize_oversized_secret_details_page, \
     save_triage_suggestion, set_triage_suggestion_run, find_suggestion_by_hash, \
     get_triage_suggestion, delete_triage_suggestion, \
     ensure_content_groups, record_llm_usage, get_llm_usage_run, get_llm_usage_summary, \
@@ -40,6 +40,7 @@ from database import init_db, build_filter_conditions, search_pastes, search_pas
     list_saved_searches, create_saved_search, update_saved_search, \
     delete_saved_search, evaluate_next_saved_search, \
     get_user_by_id, get_user_by_username, mark_user_login, list_users, \
+    invalidate_user_sessions, \
     public_user, update_user_account, create_user as create_user_record, \
     VALID_USER_ROLES, log_admin_audit_event, get_admin_audit_events, \
     count_admin_audit_events, get_admin_audit_events_page, \
@@ -103,6 +104,40 @@ def _parse_bool(v: str | None) -> bool | None:
     return v.lower() in ('1', 'true', 'yes')
 
 
+def _strict_bool(value, label: str) -> bool | None:
+    """Parse a JSON filter boolean without treating ``\"false\"`` as true."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "":
+            return None
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+    raise HTTPException(status_code=400, detail=f"{label} must be a boolean")
+
+
+def _filter_str_list(value, label: str) -> list[str] | None:
+    """Validate an optional list-of-strings body filter."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise HTTPException(status_code=400, detail=f"{label} must be a list of strings")
+    return value or None
+
+
+def _filter_optional_str(value, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{label} must be a string")
+    return value
+
+
 MAX_INDICATOR_FILTERS = 20
 MAX_SELECTED_EXPORT = 500
 
@@ -119,14 +154,44 @@ def _selected_export_ids(ids):
 
 
 def _indicator_filters(types, values):
-    """Pair repeated indicator_type/indicator_value params in order."""
-    if not types or not values:
+    """Validate and pair repeated indicator_type/indicator_value params."""
+    # Support direct calls that omit FastAPI ``Query(...)`` defaults.
+    if types is not None and not isinstance(types, (list, tuple, str)) and hasattr(types, "default"):
+        types = types.default
+    if values is not None and not isinstance(values, (list, tuple, str)) and hasattr(values, "default"):
+        values = values.default
+    if types is None and values is None:
         return None
-    pairs = [
-        (str(t).strip(), str(v))
-        for t, v in zip(types, values)
-        if str(t).strip() and str(v)
-    ]
+    if types is None:
+        types = []
+    if values is None:
+        values = []
+    if (
+        isinstance(types, str) or isinstance(values, str)
+        or not isinstance(types, (list, tuple))
+        or not isinstance(values, (list, tuple))
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="indicator_type and indicator_value must be lists",
+        )
+    if not types and not values:
+        return None
+    if len(types) != len(values):
+        raise HTTPException(
+            status_code=400,
+            detail="indicator_type and indicator_value must be provided in pairs",
+        )
+    pairs = []
+    for raw_type, raw_value in zip(types, values):
+        indicator_type = str(raw_type).strip() if raw_type is not None else ""
+        indicator_value = str(raw_value) if raw_value is not None else ""
+        if not indicator_type or not indicator_value:
+            raise HTTPException(
+                status_code=400,
+                detail="indicator_type and indicator_value must be non-empty",
+            )
+        pairs.append((indicator_type, indicator_value))
     if len(pairs) > MAX_INDICATOR_FILTERS:
         raise HTTPException(
             status_code=400,
@@ -393,7 +458,7 @@ def _cleanup_fast_purge() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if AUTH_DISABLED:
-        logger.warning("AUTH_DISABLED is set — API authentication is DISABLED. Do not use in production.")
+        logger.warning("AUTH_DISABLED is set - API authentication is DISABLED. Do not use in production.")
 
     # Prepare the session signing secret before serving (idempotent).
     try:
@@ -581,13 +646,18 @@ async def lifespan(app: FastAPI):
             # for every finding. These are served as truncated details until
             # this finishes, so process them before the order index build.
             compacted = 0
+            after_id = None
             while True:
                 _wait_for_index_idle()
-                n = _retry_locked(sanitize_oversized_secret_details)
-                if not n:
-                    break
+                n, after_id = _retry_locked(
+                    sanitize_oversized_secret_details_page,
+                    after_id=after_id,
+                )
                 compacted += n
-                time.sleep(0.05)
+                if after_id is None:
+                    break
+                if n:
+                    time.sleep(0.05)
             if compacted:
                 logger.info(
                     "Compacted oversized detection payloads: %d pastes", compacted
@@ -749,11 +819,11 @@ async def auth_middleware(request: Request, call_next):
         except auth.ThrottledAuthError:
             return JSONResponse(
                 status_code=429,
-                content={"detail": "Too many failed attempts — try again later"},
+                content={"detail": "Too many failed attempts - try again later"},
                 headers={"Retry-After": "60"},
             )
     if not user:
-        # JSON 401 without WWW-Authenticate — never trigger a browser popup.
+        # JSON 401 without WWW-Authenticate - never trigger a browser popup.
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     if not permissions.role_has_capability(user["role"], capability):
         return JSONResponse(status_code=403, content={"detail": "Forbidden"})
@@ -763,6 +833,15 @@ async def auth_middleware(request: Request, call_next):
     request.state.user_id = int(user["id"])
     request.state.user_role = user["role"]
     return await call_next(request)
+
+
+@app.middleware("http")
+async def api_no_store_middleware(request: Request, call_next):
+    """Keep all API responses out of browser/proxy caches, including errors."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/api/health")
@@ -803,7 +882,7 @@ def api_auth_login(request: Request, body: dict = Body(...)):
     try:
         user = auth.check_credentials_throttled(username, password, ip)
     except auth.ThrottledAuthError:
-        raise HTTPException(status_code=429, detail="Too many failed attempts — try again later")
+        raise HTTPException(status_code=429, detail="Too many failed attempts - try again later")
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
@@ -831,7 +910,7 @@ def api_auth_session(request: Request):
         except auth.ThrottledAuthError:
             return JSONResponse(
                 status_code=429,
-                content={"detail": "Too many failed attempts — try again later"},
+                content={"detail": "Too many failed attempts - try again later"},
                 headers={"Retry-After": "60", "Cache-Control": "no-store"},
             )
     if user:
@@ -868,8 +947,17 @@ def api_auth_change_password(request: Request, body: dict = Body(...)):
 
     current_password = str(body.get("current_password") or "")
     new_password = str(body.get("new_password") or "")
+    ip = auth.client_ip(request)
+    if auth.is_password_change_limited(ip, user["id"]):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed password attempts - try again later",
+            headers={"Retry-After": "60"},
+        )
     if not auth.verify_password(current_password, user):
+        auth.register_password_change_failure(ip, user["id"])
         raise HTTPException(status_code=400, detail="Current password is incorrect")
+    auth.reset_password_change_failures(ip, user["id"])
     error = auth.password_policy_error(new_password)
     if error:
         raise HTTPException(status_code=400, detail=error)
@@ -901,9 +989,13 @@ def api_auth_change_password(request: Request, body: dict = Body(...)):
 
 
 @app.post("/api/auth/logout")
-def api_auth_logout():
+def api_auth_logout(request: Request):
+    user = auth.verify_session_token(request.cookies.get(auth.SESSION_COOKIE))
+    if user:
+        invalidate_user_sessions(user["id"])
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(auth.SESSION_COOKIE, path="/")
+    resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
@@ -1238,6 +1330,8 @@ def api_pastes_export(
 ):
     import json as jsonlib
 
+    if format not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="Invalid export format")
     query = normalize_fts_query(q)
     has_sec = _parse_bool(has_secrets)
     inc_content = _parse_bool(include_content)
@@ -1391,6 +1485,9 @@ def api_paste_triage(paste_id: str, request: Request, body: dict = Body(...)):
         raise HTTPException(status_code=400, detail="Provide a status and/or note")
     if status is not None and status not in TRIAGE_STATUSES:
         raise HTTPException(status_code=400, detail="Invalid triage status")
+    if status == "new" and note is None:
+        # Resetting triage clears the prior note, matching bulk reset.
+        note = ""
     if note is not None:
         note = str(note)
         if len(note) > 2000:
@@ -1438,9 +1535,15 @@ def api_paste_triage_identical(paste_id: str, request: Request, body: dict = Bod
 @app.post("/api/triage/bulk")
 def api_triage_bulk(request: Request, body: dict = Body(...)):
     """Triage every paste matching the supplied filters in one batch."""
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Request body must be an object")
     status = body.get("status")
     note = body.get("note") or ""
-    filters = body.get("filters") or {}
+    filters = body.get("filters")
+    if filters is None:
+        filters = {}
+    if not isinstance(filters, dict):
+        raise HTTPException(status_code=400, detail="filters must be an object")
     if status not in TRIAGE_STATUSES:
         raise HTTPException(status_code=400, detail="Invalid triage status")
     note = str(note)
@@ -1448,25 +1551,37 @@ def api_triage_bulk(request: Request, body: dict = Body(...)):
         raise HTTPException(status_code=400, detail="Note is too long (max 2000 characters)")
     if status == "new":
         note = ""
+
+    q = _filter_optional_str(filters.get("q"), "filters.q") or ""
+    source = _filter_str_list(filters.get("source"), "filters.source")
+    content_type = _filter_str_list(filters.get("content_type"), "filters.content_type")
+    has_secrets = _strict_bool(filters.get("has_secrets"), "filters.has_secrets")
+    secret_types = _filter_str_list(filters.get("secret_type"), "filters.secret_type")
+    triage_status = _filter_str_list(filters.get("triage_status"), "filters.triage_status")
+    stale = bool(_strict_bool(filters.get("stale"), "filters.stale"))
+    date_from = _filter_optional_str(filters.get("date_from"), "filters.date_from")
+    date_to = _filter_optional_str(filters.get("date_to"), "filters.date_to")
+    indicators = _indicator_filters(
+        filters.get("indicator_type"),
+        filters.get("indicator_value"),
+    )
+
     if is_index_running():
         raise HTTPException(status_code=409, detail="Bulk triage is not available while indexing")
     _reserve_triage_start()
     try:
         try:
             conditions, params = build_filter_conditions(
-                query=normalize_fts_query(filters.get("q") or ""),
-                source=filters.get("source") or None,
-                content_type=filters.get("content_type") or None,
-                has_secrets=filters.get("has_secrets"),
-                secret_types=filters.get("secret_type") or None,
-                date_from=filters.get("date_from"),
-                date_to=filters.get("date_to"),
-                triage_status=filters.get("triage_status") or None,
-                stale=bool(filters.get("stale")),
-                indicators=_indicator_filters(
-                    filters.get("indicator_type") or [],
-                    filters.get("indicator_value") or [],
-                ),
+                query=normalize_fts_query(q),
+                source=source,
+                content_type=content_type,
+                has_secrets=has_secrets,
+                secret_types=secret_types,
+                date_from=date_from,
+                date_to=date_to,
+                triage_status=triage_status,
+                stale=stale,
+                indicators=indicators,
             )
         except QueryError:
             raise HTTPException(status_code=400, detail="Invalid search query")
@@ -1766,19 +1881,37 @@ def api_indexer_info_set(request: Request, body: dict = Body(...)):
 
 @app.post("/api/reindex")
 def api_reindex(request: Request, mode: str = Query("standard", description="'standard', 'comprehensive', or 'purge'")):
+    if mode not in ("standard", "comprehensive", "purge"):
+        raise HTTPException(status_code=400, detail="Invalid reindex mode")
     clear_cache()
-    if is_index_running():
+    if is_index_running() or not reserve_index_run():
         raise HTTPException(status_code=409, detail="An index run is already in progress")
     actor_user_id, actor = _actor_context(request)
     if mode == "purge":
         def _purge():
-            set_index_running(True, phase="purging database")
-            clear_all_data()
-            index_all_pastes(scan_limit=None)
-        threading.Thread(target=_purge, daemon=True).start()
+            try:
+                set_index_running(True, phase="purging database")
+                clear_all_data()
+            except Exception:
+                logger.exception("Purge reindex failed")
+                set_index_running(False)
+                release_index_run()
+                return
+            index_all_pastes(scan_limit=None, lock_reserved=True)
+        target = _purge
+        worker_kwargs = {}
     else:
         scan_limit = 0 if mode == "comprehensive" else None
-        threading.Thread(target=index_all_pastes, daemon=True, kwargs={"scan_limit": scan_limit}).start()
+        target = index_all_pastes
+        worker_kwargs = {"scan_limit": scan_limit, "lock_reserved": True}
+    try:
+        thread = threading.Thread(target=target, daemon=True, kwargs=worker_kwargs)
+        thread.start()
+    except Exception:
+        logger.exception("Could not start reindex worker")
+        set_index_running(False)
+        release_index_run()
+        raise HTTPException(status_code=500, detail="Could not start reindex")
     log_admin_audit_event(
         "index.reindex_start",
         actor_user_id=actor_user_id, actor=actor,
@@ -1810,7 +1943,7 @@ def api_fast_purge(request: Request):
         raise HTTPException(
             status_code=403, detail="Fast purge is not enabled on this instance"
         )
-    if not reserve_index_run():
+    if is_index_running() or not reserve_index_run():
         raise HTTPException(status_code=409, detail="An index run is already in progress")
 
     actor_user_id, actor = _actor_context(request)
@@ -1888,7 +2021,7 @@ def api_llm_summarize(paste_id: str, request: Request):
     markdown = result["markdown"]
     usage = get_llm_usage_run(run_id)
 
-    # Persist to the report archive (best-effort — never fail the analysis).
+    # Persist to the report archive (best-effort - never fail the analysis).
     report_id = None
     try:
         report_id = reports.save_single(
@@ -2074,6 +2207,8 @@ def api_llm_report(
     content_type: list[str] = Query([], description="Content type filter (repeatable)"),
     has_secrets: str = Query(None, description="Only pastes with secrets ('true' or 'false')"),
     secret_type: list[str] = Query([], description="Secret type filters (OR)"),
+    indicator_type: list[str] | None = None,
+    indicator_value: list[str] | None = None,
     triage_status: list[str] = Query([], description="Triage status filter (OR)"),
     stale: bool = Query(False, description="Only pastes changed since they were triaged"),
     date_from: str = Query(None, description="Filter by first_seen >= (YYYY-MM-DD)"),
@@ -2082,11 +2217,12 @@ def api_llm_report(
     if not llm.is_configured():
         raise HTTPException(status_code=400, detail="OpenRouter not configured")
 
-    # Count first — cheap COUNT with no row content — so an unfiltered run over a
+    # Count first - cheap COUNT with no row content - so an unfiltered run over a
     # large database fails fast instead of materializing every paste into memory.
     query_norm = normalize_fts_query(q)
     has_sec = _parse_bool(has_secrets)
     secret_types = secret_type if secret_type else None
+    indicators = _indicator_filters(indicator_type, indicator_value)
     try:
         total = count_pastes(
             query=query_norm,
@@ -2098,6 +2234,7 @@ def api_llm_report(
             date_to=date_to,
             triage_status=triage_status or None,
             stale=stale,
+            indicators=indicators,
         )
     except QueryError:
         raise HTTPException(status_code=400, detail="Invalid search query")
@@ -2106,7 +2243,7 @@ def api_llm_report(
     if total > MAX_REPORT_PASTES:
         raise HTTPException(
             status_code=400,
-            detail=f"{total} pastes match — narrow your filters (max {MAX_REPORT_PASTES})",
+            detail=f"{total} pastes match - narrow your filters (max {MAX_REPORT_PASTES})",
         )
 
     # Claim the run atomically before any expensive work. Without this, two
@@ -2130,6 +2267,7 @@ def api_llm_report(
             limit=MAX_REPORT_PASTES,
             triage_status=triage_status or None,
             stale=stale,
+            indicators=indicators,
         ))
     except QueryError:
         llm.reset_report_progress()
@@ -2147,200 +2285,258 @@ def api_llm_report(
     report_ctx = {"feature": "report", "run_id": run_id}
     report_model = llm.get_report_model()
     actor_user_id, actor = _actor_context(request)
-    log_admin_audit_event(
-        "llm.report_start",
-        actor_user_id=actor_user_id, actor=actor,
-        target_type="llm_run", target_id=run_id,
-        metadata={"total": total},
-    )
+    try:
+        log_admin_audit_event(
+            "llm.report_start",
+            actor_user_id=actor_user_id, actor=actor,
+            target_type="llm_run", target_id=run_id,
+            metadata={"total": total},
+        )
+    except Exception:
+        logger.exception("Failed to log report start audit")
+
+    token = llm.get_report_run_token()
 
     def _generate():
-        llm._set_report_running(total)
-        per_paste_files: list[dict] = []
-        used_names: set = set()
-        pastes_meta: list = []
-        structured_findings: list = []
-        regex_findings: list = []
-        seen = set()
-        analysed = 0
+        if llm.is_report_cancelled(token):
+            llm._set_report_cancelled(token)
+            return
+        if not llm._set_report_running(total, token):
+            if llm.is_report_cancelled(token):
+                llm._set_report_cancelled(token)
+            return
+        try:
+            per_paste_files: list[dict] = []
+            used_names: set = set()
+            pastes_meta: list = []
+            structured_findings: list = []
+            regex_findings: list = []
+            seen = set()
+            analysed = 0
 
-        for i, row in enumerate(rows):
-            if llm.is_report_cancelled():
-                llm._set_report_usage(get_llm_usage_run(run_id))
-                return
-            if llm.get_report_progress().get("phase") == "error":
-                llm._set_report_usage(get_llm_usage_run(run_id))
-                return
-            pid = row.get("id", "unknown")
-            row_source = row.get("source", "?")
-            filename = row.get("filename", pid)
-            # Content is fetched lazily (one paste at a time) so we never hold all
-            # paste bodies in memory simultaneously.
-            paste = get_paste_by_id(pid)
-            content = (paste or {}).get("content", "") or ""
-            row_type = row.get("content_type", "?")
-            row_has_secrets = row.get("has_secrets", 0)
-            row_has_passwords = row.get("has_passwords", 0)
-            secret_types = row.get("secret_types", [])
-            secrets_detail = row.get("secrets_detail") or []
-            title = f"{row_source}:{filename}"
+            for i, row in enumerate(rows):
+                if llm.is_report_cancelled(token):
+                    llm._set_report_usage(get_llm_usage_run(run_id), token)
+                    llm._set_report_cancelled(token)
+                    return
+                if not llm.is_report_run_active(token):
+                    return
+                pid = row.get("id", "unknown")
+                row_source = row.get("source", "?")
+                filename = row.get("filename", pid)
+                # Content is fetched lazily (one paste at a time) so we never hold all
+                # paste bodies in memory simultaneously.
+                paste = get_paste_by_id(pid)
+                content = (paste or {}).get("content", "") or ""
+                row_type = row.get("content_type", "?")
+                row_has_secrets = row.get("has_secrets", 0)
+                row_has_passwords = row.get("has_passwords", 0)
+                secret_types = row.get("secret_types", [])
+                secrets_detail = row.get("secrets_detail") or []
+                title = f"{row_source}:{filename}"
 
-            entry = {
-                "id": pid,
-                "source": row_source,
-                "filename": filename,
-                "content_type": row_type,
-                "size": row.get("size", 0),
-                "has_secrets": bool(row_has_secrets),
-                "has_passwords": bool(row_has_passwords),
-                "secret_types": secret_types,
-                "first_seen": row.get("first_seen"),
-                "findings": 0,
-            }
-            pastes_meta.append(entry)
-
-            for sd in secrets_detail:
-                match = (sd.get("match") or "").strip()
-                if not match:
-                    continue
-                key = (row_source, pid, sd.get("type", "?"), match)
-                if key in seen:
-                    continue
-                seen.add(key)
-                regex_findings.append({
-                    "source": row_source,
+                entry = {
                     "id": pid,
+                    "source": row_source,
                     "filename": filename,
-                    "type": sd.get("type", "?"),
-                    "line": sd.get("line", 0),
-                    "match": match,
-                })
+                    "content_type": row_type,
+                    "size": row.get("size", 0),
+                    "has_secrets": bool(row_has_secrets),
+                    "has_passwords": bool(row_has_passwords),
+                    "secret_types": secret_types,
+                    "first_seen": row.get("first_seen"),
+                    "findings": 0,
+                }
+                pastes_meta.append(entry)
 
-            out_name = reports.safe_filename(
-                f"{row_source}_{filename}" if filename else f"{row_source}_{pid}",
-                used_names,
-            )
+                for sd in secrets_detail:
+                    match = (sd.get("match") or "").strip()
+                    if not match:
+                        continue
+                    key = (row_source, pid, sd.get("type", "?"), match)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    regex_findings.append({
+                        "source": row_source,
+                        "id": pid,
+                        "filename": filename,
+                        "type": sd.get("type", "?"),
+                        "line": sd.get("line", 0),
+                        "match": match,
+                    })
+
+                out_name = reports.safe_filename(
+                    f"{row_source}_{filename}" if filename else f"{row_source}_{pid}",
+                    used_names,
+                )
+
+                try:
+                    result = llm.summarize_paste(
+                        pid, content, title=title,
+                        usage_ctx={**report_ctx, "paste_id": pid},
+                        model=report_model,
+                    )
+                    if llm.is_report_cancelled(token):
+                        llm._set_report_usage(get_llm_usage_run(run_id), token)
+                        llm._set_report_cancelled(token)
+                        return
+                    structured = result.get("analysis") if result.get("structured") else None
+                    if structured:
+                        entry["findings"] = len(structured.get("findings") or [])
+                        for f in structured.get("findings") or []:
+                            structured_findings.append({
+                                **f,
+                                "paste_id": pid,
+                                "source": row_source,
+                                "filename": filename,
+                            })
+                        analysed += 1
+                    per_paste_files.append({"filename": out_name, "content": result["markdown"]})
+                except (ValueError, RuntimeError) as e:
+                    fail_entry = (
+                        f"# BlackSignal - LLM Analysis\n\n**Paste**: `{title}`\n\n"
+                        f"## Analysis Failed\n\n*{e}*\n"
+                    )
+                    per_paste_files.append({"filename": out_name, "content": fail_entry})
+                if not llm._set_report_progress(i + 1, token=token):
+                    if llm.is_report_cancelled(token):
+                        llm._set_report_usage(get_llm_usage_run(run_id), token)
+                        llm._set_report_cancelled(token)
+                    return
+
+            if llm.is_report_cancelled(token):
+                llm._set_report_usage(get_llm_usage_run(run_id), token)
+                llm._set_report_cancelled(token)
+                return
+            if not llm._set_report_progress(total, phase="aggregating", token=token):
+                if llm.is_report_cancelled(token):
+                    llm._set_report_usage(get_llm_usage_run(run_id), token)
+                    llm._set_report_cancelled(token)
+                return
+            if not per_paste_files:
+                llm._set_report_error(
+                    "No summaries could be generated", get_llm_usage_run(run_id),
+                    token,
+                )
+                return
+
+            filters = {
+                "q": q,
+                "source": source,
+                "content_type": content_type,
+                "has_secrets": has_secrets,
+                "secret_type": secret_type,
+                "indicator_type": [t for t, _ in (indicators or [])],
+                "indicator_value": [v for _, v in (indicators or [])],
+                "triage_status": triage_status,
+                "stale": stale,
+                "date_from": date_from,
+                "date_to": date_to,
+            }
+
+            # Deterministic aggregation: dedupe values across pastes and correlate
+            # entities that appear in more than one paste.
+            deduped = analysis.dedupe_findings(structured_findings)
+            correlations = analysis.correlate(structured_findings)
+
+            compact = _json.dumps({
+                "paste_count": len(pastes_meta),
+                "analysed": analysed,
+                "filters": {k: v for k, v in filters.items() if v},
+                "findings": [
+                    {
+                        "severity": f.get("severity"),
+                        "kind": f.get("kind"),
+                        "category": f.get("category"),
+                        "title": f.get("title"),
+                        "relationship": f.get("relationship"),
+                        "entities": f.get("entities", []),
+                        "pastes": len(f.get("pastes", [])),
+                    }
+                    for f in deduped[:150]
+                ],
+                "correlations": [
+                    {"type": c["type"], "value": c["value"], "pastes": len(c["pastes"])}
+                    for c in correlations[:100]
+                ],
+            }, separators=(",", ":"))
 
             try:
-                result = llm.summarize_paste(
-                    pid, content, title=title,
-                    usage_ctx={**report_ctx, "paste_id": pid},
-                    model=report_model,
+                narrative = llm.summarize_batch(
+                    compact, usage_ctx=report_ctx, model=report_model
                 )
-                structured = result.get("analysis") if result.get("structured") else None
-                if structured:
-                    entry["findings"] = len(structured.get("findings") or [])
-                    for f in structured.get("findings") or []:
-                        structured_findings.append({
-                            **f,
-                            "paste_id": pid,
-                            "source": row_source,
-                            "filename": filename,
-                        })
-                    analysed += 1
-                per_paste_files.append({"filename": out_name, "content": result["markdown"]})
             except (ValueError, RuntimeError) as e:
-                fail_entry = (
-                    f"# BlackSignal — LLM Analysis\n\n**Paste**: `{title}`\n\n"
-                    f"## Analysis Failed\n\n*{e}*\n"
+                llm._set_report_error(
+                    str(e), get_llm_usage_run(run_id), token
                 )
-                per_paste_files.append({"filename": out_name, "content": fail_entry})
-            llm._set_report_progress(i + 1)
+                return
+            if llm.is_report_cancelled(token):
+                llm._set_report_usage(get_llm_usage_run(run_id), token)
+                llm._set_report_cancelled(token)
+                return
+            # The rating is derived from the identified findings (and correlations).
+            narrative["risk"] = analysis.compute_risk(deduped, correlations)
 
-        if llm.is_report_cancelled():
-            llm._set_report_usage(get_llm_usage_run(run_id))
-            return
-        llm._set_report_progress(total, phase="aggregating")
-        if not per_paste_files:
+            report_text = render.render_batch(
+                narrative,
+                deduped,
+                correlations,
+                pastes_meta,
+                filters=filters,
+                total_analyzed=len(pastes_meta),
+                regex_findings_markdown=_build_detailed_findings(regex_findings),
+            )
+            if llm.is_report_cancelled(token):
+                llm._set_report_usage(get_llm_usage_run(run_id), token)
+                llm._set_report_cancelled(token)
+                return
+            usage = get_llm_usage_run(run_id)
+            if not llm._set_report_done(
+                report_text, per_paste_files, usage=usage, token=token
+            ):
+                return
+
+            # Persist to the report archive (best-effort - never fail the run).
+            try:
+                reports.save_batch(
+                    {
+                        "filters": filters,
+                        "created_by": actor,
+                        "created_by_user_id": actor_user_id,
+                    },
+                    report_text,
+                    per_paste_files,
+                    model=report_model,
+                    pastes=pastes_meta,
+                    analysis={
+                        "narrative": narrative,
+                        "findings": deduped,
+                        "correlations": correlations,
+                        "analysed": analysed,
+                    },
+                    usage=usage,
+                )
+            except Exception:
+                logger.exception("Failed to archive batch report")
+        except Exception as exc:
+            logger.exception("LLM report generation failed")
+            usage = get_llm_usage_run(run_id)
+            llm._set_report_usage(usage, token)
             llm._set_report_error(
-                "No summaries could be generated", get_llm_usage_run(run_id)
+                str(exc) or exc.__class__.__name__, usage, token
             )
-            return
-
-        filters = {
-            "q": q,
-            "source": source,
-            "content_type": content_type,
-            "has_secrets": has_secrets,
-            "secret_type": secret_type,
-            "triage_status": triage_status,
-            "stale": stale,
-            "date_from": date_from,
-            "date_to": date_to,
-        }
-
-        # Deterministic aggregation: dedupe values across pastes and correlate
-        # entities that appear in more than one paste.
-        deduped = analysis.dedupe_findings(structured_findings)
-        correlations = analysis.correlate(structured_findings)
-
-        compact = _json.dumps({
-            "paste_count": len(pastes_meta),
-            "analysed": analysed,
-            "filters": {k: v for k, v in filters.items() if v},
-            "findings": [
-                {
-                    "severity": f.get("severity"),
-                    "kind": f.get("kind"),
-                    "category": f.get("category"),
-                    "title": f.get("title"),
-                    "relationship": f.get("relationship"),
-                    "entities": f.get("entities", []),
-                    "pastes": len(f.get("pastes", [])),
-                }
-                for f in deduped[:150]
-            ],
-            "correlations": [
-                {"type": c["type"], "value": c["value"], "pastes": len(c["pastes"])}
-                for c in correlations[:100]
-            ],
-        }, separators=(",", ":"))
-
-        try:
-            narrative = llm.summarize_batch(
-                compact, usage_ctx=report_ctx, model=report_model
-            )
-        except (ValueError, RuntimeError) as e:
-            llm._set_report_error(str(e), get_llm_usage_run(run_id))
-            return
-        # The rating is derived from the identified findings (and correlations).
-        narrative["risk"] = analysis.compute_risk(deduped, correlations)
-
-        report_text = render.render_batch(
-            narrative,
-            deduped,
-            correlations,
-            pastes_meta,
-            filters=filters,
-            total_analyzed=len(pastes_meta),
-            regex_findings_markdown=_build_detailed_findings(regex_findings),
-        )
-        usage = get_llm_usage_run(run_id)
-        llm._set_report_done(report_text, per_paste_files, usage=usage)
-
-        # Persist to the report archive (best-effort — never fail the run).
-        try:
-            reports.save_batch(
-                {
-                    "filters": filters,
-                    "created_by": actor,
-                    "created_by_user_id": actor_user_id,
-                },
-                report_text,
-                per_paste_files,
-                model=report_model,
-                pastes=pastes_meta,
-                analysis={
-                    "narrative": narrative,
-                    "findings": deduped,
-                    "correlations": correlations,
-                    "analysed": analysed,
-                },
-                usage=usage,
-            )
-        except Exception:
-            logger.exception("Failed to archive batch report")
-    threading.Thread(target=_generate, daemon=True).start()
+        finally:
+            if llm.is_report_run_active(token):
+                llm._set_report_error(
+                    "Report generation stopped unexpectedly", token=token
+                )
+    try:
+        threading.Thread(target=_generate, daemon=True).start()
+    except Exception:
+        logger.exception("Could not start report worker")
+        llm._set_report_error("Could not start report worker", token=token)
+        raise HTTPException(status_code=500, detail="Could not start report worker")
     return {"status": "started", "total": total}
 
 
@@ -2352,10 +2548,11 @@ def api_llm_report_status():
 @app.post("/api/llm/report-cancel")
 def api_llm_report_cancel():
     llm.cancel_report()
-    return {"status": "cancelled"}
+    return {"status": "cancelling" if llm.get_report_progress().get("running") else "cancelled"}
 
 
-def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
+def _run_triage_suggestions(ids: list[str], run_id: str,
+                            token: str | None = None) -> None:
     """Background worker: generate triage suggestions for a list of paste ids."""
     cached = 0
     suggested = 0
@@ -2367,10 +2564,16 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
             cost_usd=0.0, cost_status="cached",
         )
 
+    def _finish_cancelled() -> None:
+        llm.set_triage_usage(get_llm_usage_run(run_id), token)
+        llm.finish_triage(token=token)
+
     try:
         for i, pid in enumerate(ids, 1):
-            if llm.is_triage_cancelled():
-                llm.set_triage_usage(get_llm_usage_run(run_id))
+            if llm.is_triage_cancelled(token):
+                _finish_cancelled()
+                return
+            if not llm.is_triage_run_active(token):
                 return
             paste = get_paste_by_id(pid)
             if not paste:
@@ -2386,7 +2589,12 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                 set_triage_suggestion_run(pid, run_id)
                 _record_cached(pid)
                 cached += 1
-                llm.set_triage_progress(i, cached=cached, suggested=suggested)
+                if not llm.set_triage_progress(
+                    i, cached=cached, suggested=suggested, token=token
+                ):
+                    if llm.is_triage_cancelled(token):
+                        _finish_cancelled()
+                    return
                 continue
 
             copy = find_suggestion_by_hash(
@@ -2411,6 +2619,9 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                 except Exception as exc:
                     logger.warning("Triage suggestion failed for %s: %s", pid, exc)
                     res = None
+                if llm.is_triage_cancelled(token):
+                    _finish_cancelled()
+                    return
                 if res:
                     save_triage_suggestion(
                         pid, content_hash, res["suggestion"], res["confidence"],
@@ -2418,10 +2629,15 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                         run_id=run_id,
                     )
                     suggested += 1
-            llm.set_triage_progress(i, cached=cached, suggested=suggested)
+            if not llm.set_triage_progress(
+                i, cached=cached, suggested=suggested, token=token
+            ):
+                if llm.is_triage_cancelled(token):
+                    _finish_cancelled()
+                return
 
-        if llm.is_triage_cancelled():
-            llm.set_triage_usage(get_llm_usage_run(run_id))
+        if llm.is_triage_cancelled(token):
+            _finish_cancelled()
             return
 
         # Prepare per-category counts for the completion prompt. Nothing is
@@ -2432,7 +2648,9 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
                 run_id, min_confidence=min_confidence,
                 max_groups=settings.get_triage_auto_max_per_run(),
             )
-            llm.set_triage_auto_preview(preview, min_confidence, run_id)
+            llm.set_triage_auto_preview(
+                preview, min_confidence, run_id, token=token
+            )
             logger.info(
                 "Triage auto-apply preview: %s",
                 preview.get("categories", {}),
@@ -2440,12 +2658,17 @@ def _run_triage_suggestions(ids: list[str], run_id: str) -> None:
         except Exception:
             logger.exception("Auto-apply preview failed (non-fatal)")
 
-        llm.set_triage_usage(get_llm_usage_run(run_id))
-        llm.finish_triage()
+        llm.set_triage_usage(get_llm_usage_run(run_id), token)
+        llm.finish_triage(token=token)
     except Exception as exc:
         logger.exception("Triage suggestion run failed")
-        llm.set_triage_usage(get_llm_usage_run(run_id))
-        llm.finish_triage(str(exc))
+        llm.set_triage_usage(get_llm_usage_run(run_id), token)
+        llm.finish_triage(str(exc), token=token)
+    finally:
+        if llm.is_triage_run_active(token):
+            llm.finish_triage(
+                "Triage suggestion run stopped unexpectedly", token=token
+            )
 
 
 @app.post("/api/llm/triage")
@@ -2507,15 +2730,26 @@ def api_llm_triage(
     if not llm.begin_triage(len(rows), run_id=run_id):
         raise HTTPException(status_code=409, detail="A triage run is already in progress")
 
+    token = llm.get_triage_run_token()
     ids = [row["id"] for row in rows]
     actor_user_id, actor = _actor_context(request)
-    log_admin_audit_event(
-        "llm.triage_start",
-        actor_user_id=actor_user_id, actor=actor,
-        target_type="llm_run", target_id=run_id,
-        metadata={"run_size": len(ids), "requested_limit": limit},
-    )
-    threading.Thread(target=_run_triage_suggestions, args=(ids, run_id), daemon=True).start()
+    try:
+        log_admin_audit_event(
+            "llm.triage_start",
+            actor_user_id=actor_user_id, actor=actor,
+            target_type="llm_run", target_id=run_id,
+            metadata={"run_size": len(ids), "requested_limit": limit},
+        )
+        threading.Thread(
+            target=_run_triage_suggestions,
+            args=(ids, run_id, token),
+            daemon=True,
+        ).start()
+    except Exception:
+        logger.exception("Could not start triage worker")
+        llm.set_triage_usage(get_llm_usage_run(run_id), token)
+        llm.finish_triage("Could not start triage worker", token=token)
+        raise HTTPException(status_code=500, detail="Could not start triage worker")
     return {"status": "started", "total": len(ids), "run_id": run_id}
 
 
@@ -2526,8 +2760,8 @@ def api_llm_triage_status():
 
 @app.post("/api/llm/triage-cancel")
 def api_llm_triage_cancel():
-    llm.cancel_triage()
-    return {"status": "cancelled"}
+    active = llm.cancel_triage()
+    return {"status": "cancelling" if active else "cancelled"}
 
 
 @app.post("/api/llm/triage/auto-preview")
@@ -2661,18 +2895,18 @@ def api_dismiss_triage_suggestion(paste_id: str):
 def api_llm_report_download():
     """Backward-compatible alias: download the newest archived batch report."""
     for meta in reports.list_reports():
-        if meta.get("type") == "batch":
-            data = reports.build_zip(meta["id"])
-            if data is not None:
-                return Response(
-                    content=data,
-                    media_type="application/zip",
-                    headers={
-                        "Content-Disposition": 'attachment; filename="blacksignal-llm-report.zip"',
-                        "Content-Length": str(len(data)),
-                    },
-                )
-            break
+        if meta.get("type") != "batch":
+            continue
+        data = reports.build_zip(meta["id"])
+        if data is not None:
+            return Response(
+                content=data,
+                media_type="application/zip",
+                headers={
+                    "Content-Disposition": 'attachment; filename="blacksignal-llm-report.zip"',
+                    "Content-Length": str(len(data)),
+                },
+            )
     raise HTTPException(status_code=404, detail="No completed report available")
 
 
@@ -2811,40 +3045,44 @@ def _raw_directory_stats(path: str) -> tuple[int, int, int]:
     total_size = 0
     total_count = 0
     indexable = 0
+
+    def add_file(full: str, is_source_dir: bool) -> None:
+        nonlocal total_size, total_count, indexable
+        total_count += 1
+        try:
+            st = os.lstat(full)
+        except OSError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                total_size += os.stat(full).st_size
+            except OSError:
+                pass
+        else:
+            total_size += st.st_size
+            if is_source_dir and stat.S_ISREG(st.st_mode):
+                indexable += 1
+
     try:
         for dirpath, _dirnames, filenames in os.walk(root):
             is_source_dir = dirpath != root and os.path.dirname(dirpath) == root
             for fn in filenames:
-                full = os.path.join(dirpath, fn)
-                total_count += 1
-                try:
-                    st = os.lstat(full)
-                except OSError:
-                    continue
-                if stat.S_ISLNK(st.st_mode):
-                    try:
-                        total_size += os.stat(full).st_size
-                    except OSError:
-                        pass
-                else:
-                    total_size += st.st_size
-                    if is_source_dir and stat.S_ISREG(st.st_mode):
-                        indexable += 1
+                add_file(os.path.join(dirpath, fn), is_source_dir)
     except OSError:
         pass
 
     # walk_pastes() follows a symlinked top-level source directory. os.walk
-    # does not descend it, so count its direct regular files explicitly.
+    # does not descend it, so account for its files explicitly.
     try:
         with os.scandir(root) as entries:
             for entry in entries:
                 if not entry.is_symlink() or not entry.is_dir(follow_symlinks=True):
                     continue
                 try:
-                    with os.scandir(entry.path) as source_entries:
-                        for source_entry in source_entries:
-                            if source_entry.is_file(follow_symlinks=False):
-                                indexable += 1
+                    for dirpath, _dirnames, filenames in os.walk(entry.path):
+                        is_source_dir = dirpath == entry.path
+                        for fn in filenames:
+                            add_file(os.path.join(dirpath, fn), is_source_dir)
                 except OSError:
                     pass
     except OSError:

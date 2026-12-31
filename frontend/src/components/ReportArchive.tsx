@@ -86,7 +86,7 @@ export default function ReportArchive({ role = 'viewer' }: { role?: string }) {
     try {
       await fetch(`/api/reports/${encodeURIComponent(id)}`, { method: 'DELETE' })
     } catch {
-      /* ignore — refresh below reflects reality */
+      /* ignore - refresh below reflects reality */
     }
     setConfirmDelete(null)
     load()

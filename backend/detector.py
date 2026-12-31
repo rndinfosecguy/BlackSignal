@@ -46,7 +46,7 @@ SLACK_TOKEN_RE = re.compile(r'xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{2
 
 # ── Weakened patterns ────────────────────────────────────────────────────────
 
-# JWT: broad base64-like pattern — kept but noisy.
+# JWT: broad base64-like pattern - kept but noisy.
 JWT_RE = re.compile(r'eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+')
 
 # Discord: dropped the short NT prefix, kept only the distinctive mfa. prefix.
@@ -76,13 +76,13 @@ INSERT_INTO_RE = re.compile(
 # GitHub personal access token (pat_ prefix, not covered by GITHUB_TOKEN_RE).
 GITHUB_PAT_RE = re.compile(r'github_pat_[A-Za-z0-9_]{20,}')
 
-# PHP mysqli_connect call — often contains hardcoded credentials.
+# PHP mysqli_connect call - often contains hardcoded credentials.
 MYSQLI_CONNECT_RE = re.compile(
     r'mysqli_connect\s*\([^;]+',
     re.IGNORECASE
 )
 
-# WordPress config file — matches actual WP-specific define() calls within the file,
+# WordPress config file - matches actual WP-specific define() calls within the file,
 # not just filename mentions.
 WPCONFIG_RE = re.compile(
     r"""define\s*\(\s*['"](?:DB_NAME|DB_USER|DB_PASSWORD|DB_HOST|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT|WP_LOCALE|WP_DEBUG|DB_CHARSET|DB_COLLATE)['"]"""
@@ -110,7 +110,7 @@ _TECHNICAL_LOCAL_PARTS = frozenset({
     'daemon', 'support',
 })
 
-# Characters valid in base64 encoding — used to detect base64 blob embeddings.
+# Characters valid in base64 encoding - used to detect base64 blob embeddings.
 _BASE64_CHARS = set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=')
 
 # ── Personal data patterns ────────────────────────────────────────────────────
@@ -151,7 +151,7 @@ SEARCH_TERM_PATTERNS = []
 
 
 def _luhn_check(digits: str) -> bool:
-    """Luhn checksum — real credit card numbers pass, random digits don't."""
+    """Luhn checksum - real credit card numbers pass, random digits don't."""
     if not digits.isdigit():
         return False
     # Reject all-same-digit (00000…, 11111…)
@@ -234,7 +234,7 @@ SCAN_PATTERNS = [
 
 def scan_content(content, scan_limit=None):
     """Scan paste content for secrets. 
-    scan_limit — max characters to scan (None = default 200K, 0 = unlimited)."""
+    scan_limit - max characters to scan (None = default 200K, 0 = unlimited)."""
     findings = []
 
     if scan_limit == 0:
@@ -248,7 +248,7 @@ def scan_content(content, scan_limit=None):
     for i, line in enumerate(lines, 1):
         # Yield the GIL periodically. Indexing runs as CPU-bound threads in the
         # same process as the web server (no multiprocessing by design), and the
-        # `re` engine holds the GIL while matching — without explicit yield points
+        # `re` engine holds the GIL while matching - without explicit yield points
         # heavy scans can starve the ASGI event loop and stall API calls such as
         # /api/index-status during a large index run.
         if (i & 255) == 0:
@@ -269,20 +269,20 @@ def scan_content(content, scan_limit=None):
 
                 # ── Credit card: Luhn + heuristic filters ────────────────
                 if name == "credit_card":
-                    # Skip if preceded by '.' — decimal fraction, not a CC
+                    # Skip if preceded by '.' - decimal fraction, not a CC
                     if match.start() > 0 and line[match.start() - 1] == '.':
                         continue
-                    # Skip if preceded by a letter — part of SVG path or code identifier
+                    # Skip if preceded by a letter - part of SVG path or code identifier
                     if match.start() > 0 and line[match.start() - 1].isalpha():
                         continue
                     # Skip if match has 5+ small groups separated by spaces (SVG coords, not CC)
                     parts = group.split(' ')
                     if len(parts) >= 5 and all(len(p) <= 3 for p in parts):
                         continue
-                    # Skip if preceded by '-' and match contains '-' — embedded in SID/ID
+                    # Skip if preceded by '-' and match contains '-' - embedded in SID/ID
                     if '-' in group and match.start() > 0 and line[match.start() - 1] == '-':
                         continue
-                    # Skip if followed by '-' — inside a subtraction or negative number
+                    # Skip if followed by '-' - inside a subtraction or negative number
                     if match.end() < len(line) and line[match.end()] == '-':
                         after = match.end() + 1
                         if after < len(line) and (line[after].isdigit() or line[after] in '(d'):
@@ -318,7 +318,7 @@ def scan_content(content, scan_limit=None):
                 elif name == "email:password":
                     colon_idx = group.find(':')
                     if colon_idx != -1:
-                        # Skip double colon (::) — protocol/version separator, not a password
+                        # Skip double colon (::) - protocol/version separator, not a password
                         if colon_idx + 1 < len(group) and group[colon_idx + 1] == ':':
                             continue
                         pw_side = group[colon_idx + 1:].strip()

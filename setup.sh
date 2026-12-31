@@ -42,7 +42,7 @@ if [ "$COMPOSE_READY" -eq 0 ] \
 fi
 
 if [ "$COMPOSE_READY" -eq 0 ]; then
-    echo "    Compose package not available — installing the CLI plugin binary…"
+    echo "    Compose package not available - installing the CLI plugin binary…"
     ARCH=$(uname -m)
     case "$ARCH" in
         x86_64)  ARCH=x86_64 ;;

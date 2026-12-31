@@ -31,7 +31,7 @@ _index_progress = {
     "phase": "",
 }
 
-# Last reindex result — stored by index_all_pastes, read by /api/last-reindex.
+# Last reindex result - stored by index_all_pastes, read by /api/last-reindex.
 # Always holds the last *successful* run's counts plus attempt/error metadata.
 _last_reindex_result = {}
 
@@ -119,9 +119,9 @@ def _warm_os_cache():
 
 
 def _process_single(f, scan_limit=None):
-    """Read, detect and scan a single file — runs in a worker thread.
-    scan_limit — max chars to scan (None = default 200K, 0 = unlimited)."""
-    # Skip tiny files — realistically can't contain meaningful secrets
+    """Read, detect and scan a single file - runs in a worker thread.
+    scan_limit - max chars to scan (None = default 200K, 0 = unlimited)."""
+    # Skip tiny files - realistically can't contain meaningful secrets
     if f["size"] < 32:
         return {"id": f["id"], "skipped": True}
     try:
@@ -135,7 +135,7 @@ def _process_single(f, scan_limit=None):
         has_passwords, has_secrets, findings = scan_content(content, scan_limit=scan_limit)
         # Determine if the file was fully scanned
         if scan_limit == 0:
-            fully_scanned = 1  # comprehensive — full content scanned
+            fully_scanned = 1  # comprehensive - full content scanned
         else:
             effective_limit = 200000 if scan_limit is None else scan_limit
             fully_scanned = 1 if len(content) <= effective_limit else 0
@@ -156,20 +156,24 @@ def _process_single(f, scan_limit=None):
         return {"id": f["id"], "error": str(e)}
 
 
-def index_all_pastes(scan_limit=None, incremental=False):
+def index_all_pastes(scan_limit=None, incremental=False, lock_reserved=False):
     """Index all paste files. 
-    scan_limit — max chars to scan per file (None = default 200K, 0 = unlimited).
-    incremental — when True, skip files whose mtime hasn't changed since last index."""
-    if not _index_lock.acquire(blocking=False):
-        logger.info("Index already in progress, skipping")
-        return
-
-    started = time.monotonic()
-    _last_reindex_result["last_attempt_at"] = _now_iso()
-    _last_reindex_result.pop("last_error", None)
-    _last_reindex_result.pop("last_error_at", None)
+    scan_limit - max chars to scan per file (None = default 200K, 0 = unlimited).
+    incremental - when True, skip files whose mtime hasn't changed since last index.
+    lock_reserved - the caller already holds ``_index_lock`` and transfers its
+    ownership to this run (used by API-triggered reindex workers)."""
+    acquired = False
+    if not lock_reserved:
+        if not _index_lock.acquire(blocking=False):
+            logger.info("Index already in progress, skipping")
+            return
+        acquired = True
 
     try:
+        started = time.monotonic()
+        _last_reindex_result["last_attempt_at"] = _now_iso()
+        _last_reindex_result.pop("last_error", None)
+        _last_reindex_result.pop("last_error_at", None)
         _index_progress.update(running=True, current=0, total=0, phase="scanning")
         files = walk_pastes()
         indexed_ids = get_indexed_ids()
@@ -213,10 +217,10 @@ def index_all_pastes(scan_limit=None, incremental=False):
             for f in files:
                 if f["id"] in indexed_ids and f["id"] in indexed_mtimes:
                     if f["modified_at"] == indexed_mtimes[f["id"]]:
-                        indexed_ids.add(f["id"])  # keep it in the indexed set — skip it
+                        indexed_ids.add(f["id"])  # keep it in the indexed set - skip it
                         skip_count += 1
                     else:
-                        # mtime changed — remove from indexed_ids so it gets re-processed
+                        # mtime changed - remove from indexed_ids so it gets re-processed
                         indexed_ids.discard(f["id"])
             if skip_count:
                 logger.info("Incremental: skipping %d unchanged files", skip_count)
@@ -418,7 +422,8 @@ def index_all_pastes(scan_limit=None, incremental=False):
         _last_reindex_result["last_error_at"] = _now_iso()
     finally:
         _index_progress.update(running=False, current=0, total=0, phase="")
-        _index_lock.release()
+        if acquired or lock_reserved:
+            release_index_run()
 
 
 scheduler = AsyncIOScheduler()

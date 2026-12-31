@@ -280,7 +280,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUserna
     return () => { cancelled = true }
   }, [usageDays])
 
-  // Indexer state changes at runtime (reindex runs, interval changes) — keep the
+  // Indexer state changes at runtime (reindex runs, interval changes) - keep the
   // in-memory endpoints fresh while this tab is open instead of a one-shot read.
   useEffect(() => {
     let cancelled = false
@@ -753,7 +753,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUserna
             className="flex items-center justify-between p-4 rounded-panel border border-line cursor-pointer hover:bg-info/5 focus-visible:bg-info/5 transition-all">
             <div>
               <div className="text-body font-medium text-info">Standard reindex</div>
-              <div className="text-meta text-subtle mt-1">200K limit per file — quick, respects size limits</div>
+              <div className="text-meta text-subtle mt-1">200K limit per file - quick, respects size limits</div>
             </div>
             <span className="text-info text-lg">▶</span>
           </div>
@@ -762,7 +762,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUserna
             <summary className="text-body font-medium text-warning cursor-pointer">Comprehensive reindex</summary>
             <div className="mt-3 text-meta text-subtle leading-relaxed">
               Disables the file size limit and scans the full content of every paste.
-              The additional detections depend on your data — pastes with many large files
+              The additional detections depend on your data - pastes with many large files
               will benefit more. It can take significantly longer; for large datasets it
               could take hours.
             </div>
@@ -835,7 +835,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUserna
             </div>
             <div>
               <div className="text-meta text-subtle mb-1"
-                title="Regular files directly inside each source folder — the files the indexer will scan.">
+                title="Regular files directly inside each source folder - the files the indexer will scan.">
                 Indexable files
               </div>
               <div className="text-body text-ink">{dbStats.indexable_files_count.toLocaleString()}</div>
@@ -852,7 +852,7 @@ export default function ConfigTab({ onReindex, onFastPurgeStarted, currentUserna
             </div>
             <div>
               <div className="text-meta text-subtle mb-1"
-                title="All files under raw_pastes, recursively — including nested folders and files outside source folders, which the indexer ignores.">
+                title="All files under raw_pastes, recursively - including nested folders and files outside source folders, which the indexer ignores.">
                 Files on disk (recursive)
               </div>
               <div className="text-body text-ink">{dbStats.raw_files_total.toLocaleString()}</div>

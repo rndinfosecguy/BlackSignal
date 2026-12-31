@@ -1180,6 +1180,18 @@ def update_user_password(
     return cur.rowcount > 0
 
 
+def invalidate_user_sessions(user_id: int) -> bool:
+    """Invalidate every existing session token for a user."""
+    conn = get_conn()
+    cur = conn.execute(
+        "UPDATE users SET session_version = session_version + 1, updated_at = ? "
+        "WHERE id = ?",
+        (_now_iso(), int(user_id)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
 def mark_user_login(user_id: int) -> None:
     conn = get_conn()
     now = _now_iso()
@@ -2387,7 +2399,7 @@ def count_pastes(query=None, source=None, content_type=None,
                  has_secrets=None, secret_types=None,
                  date_from=None, date_to=None, triage_status=None,
                  stale=None, indicators=None) -> int:
-    """Cheap COUNT of pastes matching the filters — no row content is loaded.
+    """Cheap COUNT of pastes matching the filters - no row content is loaded.
 
     Use this to enforce limits before materializing results."""
     conn = get_conn()
@@ -2430,7 +2442,7 @@ def export_pastes(query=None, source=None, content_type=None,
     content_col = ", p.content" if include_content else ""
     limit_sql = ""
     if limit is not None:
-        # Cast to int defensively — never interpolate caller strings into SQL.
+        # Cast to int defensively - never interpolate caller strings into SQL.
         limit_sql = f" LIMIT {int(limit)}"
     data_sql = f"""
         SELECT p.id, p.filename, p.source, p.content_type, p.size,
@@ -3534,29 +3546,36 @@ def get_paste_by_id(paste_id):
     return None
 
 
-def sanitize_oversized_secret_details(
-    max_bytes: int = SECRETS_DETAIL_MAX_BYTES, batch: int = 10
-) -> int:
-    """Rebuild detection JSON for rows bloated by uncapped `line_text` copies.
+def sanitize_oversized_secret_details_page(
+    max_bytes: int = SECRETS_DETAIL_MAX_BYTES,
+    batch: int = 10,
+    after_id: Optional[str] = None,
+) -> tuple[int, Optional[str]]:
+    """Compact one cursor page of oversized detection payloads.
 
-    Rows written before the detector capped `line_text` can carry a copy of a
-    very long line for every finding. The largest one here is over 200 MB.
-    Parsing those payloads is slow and memory hungry, so this re-scans the
-    stored content instead (the same 200K window used at index time) and
-    rewrites the JSON. The finding types must match the existing
-    `secret_types`, otherwise the row is left alone and keeps being served as
-    a truncated detail rather than risking inconsistent counters.
-
-    Runs in the startup background thread. Returns the number of rows fixed.
+    Returns ``(fixed_count, next_after_id)``. Using an ``id`` cursor ensures
+    rows that cannot be safely rewritten (finding types differ from the stored
+    ``secret_types``) cannot pin the same head-of-table batch forever.
     """
+    batch = max(1, int(batch))
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT id, content, secret_types FROM pastes "
-        "WHERE LENGTH(COALESCE(secrets_detail, '')) > ? LIMIT ?",
-        (max_bytes, batch),
-    ).fetchall()
+    if after_id is None:
+        rows = conn.execute(
+            "SELECT id, content, secret_types FROM pastes "
+            "WHERE LENGTH(COALESCE(secrets_detail, '')) > ? "
+            "ORDER BY id LIMIT ?",
+            (max_bytes, batch),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, content, secret_types FROM pastes "
+            "WHERE LENGTH(COALESCE(secrets_detail, '')) > ? AND id > ? "
+            "ORDER BY id LIMIT ?",
+            (max_bytes, after_id, batch),
+        ).fetchall()
     if not rows:
-        return 0
+        return 0, None
+    next_after_id = rows[-1]["id"] if len(rows) >= batch else None
     from detector import scan_content
 
     fixed = 0
@@ -3571,7 +3590,32 @@ def sanitize_oversized_secret_details(
         )
         conn.commit()
         fixed += 1
-    return fixed
+    return fixed, next_after_id
+
+
+def sanitize_oversized_secret_details(
+    max_bytes: int = SECRETS_DETAIL_MAX_BYTES, batch: int = 10
+) -> int:
+    """Rebuild detection JSON for all rows bloated by uncapped `line_text`.
+
+    Rows written before the detector capped `line_text` can carry a copy of a
+    very long line for every finding. Parsing those payloads is slow and memory
+    hungry, so this re-scans the stored content instead (the same 200K window
+    used at index time) and rewrites the JSON. Finding types that differ from
+    the stored ``secret_types`` are skipped (truncated-detail fallback) while
+    scanning continues to later rows.
+
+    Returns the number of rows fixed.
+    """
+    fixed = 0
+    after_id = None
+    while True:
+        page_fixed, after_id = sanitize_oversized_secret_details_page(
+            max_bytes=max_bytes, batch=batch, after_id=after_id,
+        )
+        fixed += page_fixed
+        if after_id is None:
+            return fixed
 
 
 def _page_payload(page, per_page, total, rows):
@@ -4370,7 +4414,7 @@ def get_llm_usage_summary(days: int = 30) -> dict:
 
 
 def clear_all_data():
-    """Delete all indexed pastes and FTS entries — used for purge reindex.
+    """Delete all indexed pastes and FTS entries - used for purge reindex.
     Uses DROP TABLE instead of DELETE FROM for fast execution on large databases."""
 
     conn = get_conn()

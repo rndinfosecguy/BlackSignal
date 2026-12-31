@@ -47,7 +47,7 @@ def detect_content_type(filepath: str, content: str) -> str:
             "DELETE ", "DROP ", "PROCEDURE ", "FUNCTION ")):
         return "sql"
 
-    # Heuristic didn't match — fall back to python-magic on the in-memory
+    # Heuristic didn't match - fall back to python-magic on the in-memory
     # content rather than re-opening the file (avoids an extra D-state window).
     try:
         mime = magic.from_buffer(content, mime=True)

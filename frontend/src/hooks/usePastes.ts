@@ -285,7 +285,7 @@ export function usePastes(initialFilters: FilterState = {}) {
             }
           }
         }
-        // Index just completed — refresh data and show result
+        // Index just completed - refresh data and show result
         if (justFinished && dataLoaded) {
           const current = lastFilterRef.current
           if (current.groupBy) {
@@ -309,7 +309,7 @@ export function usePastes(initialFilters: FilterState = {}) {
       }
       if (!cancelled) {
         // Fast retry while indexing, before the first load, or when the request
-        // failed (data is null) — e.g. the backend was still starting up.
+        // failed (data is null) - e.g. the backend was still starting up.
         const fast = !dataLoaded || !data || data.running || wasRunning
         timeout = setTimeout(poll, fast ? 3000 : 60000)
       }

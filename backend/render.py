@@ -54,12 +54,12 @@ def _sev(severity: str) -> str:
 
 def _lines_of(finding: dict) -> str:
     lines = [str(e.get("line")) for e in finding.get("evidence", []) if e.get("line")]
-    return ", ".join(lines) if lines else "—"
+    return ", ".join(lines) if lines else "-"
 
 
 def _entities(finding: dict) -> str:
     parts = [f"{e.get('type', 'other')}=`{_cell(e.get('value'))}`" for e in finding.get("entities", [])]
-    return ", ".join(parts) if parts else "—"
+    return ", ".join(parts) if parts else "-"
 
 
 def _sorted_findings(findings: list[dict]) -> list[dict]:
@@ -74,7 +74,7 @@ def render_single(analysis: dict, title: str | None = None) -> str:
     ordered = _sorted_findings(findings)
     risk = analysis.get("risk") or {}
 
-    out: list[str] = ["# BlackSignal — LLM Analysis", ""]
+    out: list[str] = ["# BlackSignal - LLM Analysis", ""]
     if title:
         out.append(f"**Paste**: `{_cell(title)}`")
         out.append("")
@@ -147,7 +147,7 @@ def render_batch(
     risk = (narrative or {}).get("risk") or {}
     total = total_analyzed if total_analyzed is not None else len(pastes)
 
-    out: list[str] = ["# BlackSignal — LLM Security Report", ""]
+    out: list[str] = ["# BlackSignal - LLM Security Report", ""]
     out.append(f"**Pastes analyzed**: {total}")
     if filters:
         fparts = []
@@ -155,6 +155,10 @@ def render_batch(
             value = filters.get(key)
             if value:
                 fparts.append(f"{key}={value}")
+        indicator_types = filters.get("indicator_type") or []
+        indicator_values = filters.get("indicator_value") or []
+        for indicator_type, indicator_value in zip(indicator_types, indicator_values):
+            fparts.append(f"indicator={indicator_type}:{indicator_value}")
         if fparts:
             out.append(f"**Filters**: {', '.join(fparts)}")
     out += ["", "---", ""]
@@ -181,7 +185,7 @@ def render_batch(
             where = ", ".join(
                 f"`{p.get('source')}:{p.get('id')}`" for p in c.get("pastes", [])
             )
-            out.append(f"- **{c.get('type')}** `{_cell(c.get('value'))}` — seen in {len(c.get('pastes', []))} pastes: {where}")
+            out.append(f"- **{c.get('type')}** `{_cell(c.get('value'))}` - seen in {len(c.get('pastes', []))} pastes: {where}")
     else:
         out.append("No cross-paste correlations detected.")
     out.append("")
@@ -204,7 +208,7 @@ def render_batch(
         for i, f in enumerate(ordered, 1):
             where = ", ".join(
                 f"{p.get('source')}:{p.get('id')}" for p in f.get("pastes", [])
-            ) or "—"
+            ) or "-"
             rows.append([
                 i, _sev(f.get("severity")), f.get("kind", "standalone"),
                 f.get("category", "other"), f.get("title", ""), where, _lines_of(f),

@@ -45,7 +45,7 @@ export async function login(
       must_change_password: data.must_change_password,
     }
   } catch {
-    return { ok: false, error: 'Network error — please try again' }
+    return { ok: false, error: 'Network error - please try again' }
   }
 }
 

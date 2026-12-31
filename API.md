@@ -1,6 +1,6 @@
 # BlackSignal API
 
-Current version: **2.0.0**
+Current version: **2.0.1**
 
 The API is same-origin only - there is no CORS support. Browsers must reach it through the same host/port as the SPA (or a reverse proxy); `curl` and other non-browser clients are unaffected.
 
@@ -63,7 +63,7 @@ Terms such as detection type, indicator and pivot are defined in the [glossary](
 | POST | `/api/reindex` | Trigger a manual re-index. Accepts `?mode=standard` (default), `?mode=comprehensive` (no size limit), or `?mode=purge` (clear indexed data + full reindex). A purge preserves accounts, saved searches, LLM usage and audit history. Returns 409 when an index run is active; Admin-only |
 | POST | `/api/purge/fast` | Fast purge for large databases. Preserves accounts, triage audit history and admin audit history in a protected purge marker, deletes the database file, restarts the backend and restores the preserved tables before reindexing. Requires Docker (or `FAST_PURGE=1`). Returns `{ status: "restarting", mode: "fast-purge" }`; 403 when unavailable and 409 while an index run is active; Admin-only |
 | GET | `/api/db-stats` | Database stats: `{ db_size_bytes, paste_count, raw_pastes_size_bytes, raw_files_total, indexable_files_count, triage_events_count, triage_audit_retention_days, admin_audit_events_count, admin_audit_retention_days, data_disk, temp_disk }` - `indexable_files_count` mirrors the indexer walk; `raw_files_total` is recursive. `data_disk`/`temp_disk` contain `total_bytes`, `free_bytes`, `used_bytes`, `free_percent`, `inodes_total`, `inodes_free` |
-| GET | `/api/version` | App version: `{ version: "2.0.0" }` |
+| GET | `/api/version` | App version: `{ version: "2.0.1" }` |
 | GET | `/api/health` | Unauthenticated health probe. Returns `200` with `{ "status": "ok" }` when the database is reachable, or `503` with `{ "status": "error" }` when database access fails. Responses include `Cache-Control: no-store` |
 | GET | `/api/last-reindex` | Last reindex result: `{ indexed, deleted, skipped, total, finished_at, duration_seconds, last_attempt_at, last_error? }` or `{}` if none. Counts are from the last **successful** run; failure details are included without discarding them. |
 | POST | `/api/auth/login` | Public. Sign in. Body: `{ "username": "...", "password": "..." }` - sets the session cookie and returns `{ ok: true, username, role, must_change_password }`. Failed attempts are rate-limited with `429` |

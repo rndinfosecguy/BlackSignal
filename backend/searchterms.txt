@@ -1,3 +1,3 @@
 # Custom search terms for sensitive data detection
-# Add one term per line — each line is treated as a case-insensitive substring search
+# Add one term per line - each line is treated as a case-insensitive substring search
 # Lines starting with # are ignored

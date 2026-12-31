@@ -81,7 +81,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
   const [showOverlay, setShowOverlay] = useState(false)
   const [overlayView, setOverlayView] = useState<string | null>(null)
 
-  // Pending state — mutable closure object held alive by useRef
+  // Pending state - mutable closure object held alive by useRef
   const drawerRef = useRef<HTMLDivElement | null>(null)
   const pending = useRef({
     sources: [...activeSources],
@@ -197,7 +197,7 @@ export default function FilterChips({ sources, types, secretTypes, activeSources
     pills.push({ key: 'date', label: dl, dotColor: 'var(--color-accent)', onRemove: () => { onDateFromChange(''); onDateToChange('') }, filterId: 'date' })
   }
 
-  // Dummy use of pendingVer to silence unused-variable warning — it drives re-render
+  // Dummy use of pendingVer to silence unused-variable warning - it drives re-render
   void pendingVer
 
   const pillView: Record<string, string | undefined> = {

@@ -31,6 +31,7 @@ import { hasCapability } from './lib/permissions'
 import { usePastes, startTriage, fetchTriageProgress, cancelTriageRun, applyTriageAuto, previewTriageAuto } from './hooks/usePastes'
 import { buildUrlSearch, parseUrlState, sameFilterUrlState } from './lib/urlState'
 import type { UrlState } from './lib/urlState'
+import { buildLlmReportSearch } from './lib/llmReport'
 import type { FilterState, TriageRunProgress } from './hooks/usePastes'
 
 type Overrides = Partial<FilterState>
@@ -283,7 +284,14 @@ function MainApp({ username, role, onLogout }: MainAppProps) {
   const autoPreviewReqId = useRef(0)
   const needsTriagePrevSort = useRef('')
 
-  // Watch for new reindex results — show a toast until dismissed
+  useEffect(() => () => {
+    if (reportPollRef.current) {
+      clearInterval(reportPollRef.current)
+      reportPollRef.current = null
+    }
+  }, [])
+
+  // Watch for new reindex results - show a toast until dismissed
   useEffect(() => {
     if (!lastReindexResult) return
     const parts: string[] = []
@@ -819,19 +827,21 @@ function MainApp({ username, role, onLogout }: MainAppProps) {
     setShowLlmReport(true)
 
     // Build the same query string as the export links
-    const params: string[] = []
-    if (query) params.push(`q=${encodeURIComponent(query)}`)
-    activeSources.forEach(s => params.push(`source=${encodeURIComponent(s)}`))
-    activeTypes.forEach(t => params.push(`content_type=${encodeURIComponent(t)}`))
-    activeSecretTypes.forEach(st => params.push(`secret_type=${encodeURIComponent(st)}`))
-    activeTriageStatuses.forEach(ts => params.push(`triage_status=${encodeURIComponent(ts)}`))
-    if (staleOnly) params.push('stale=true')
-    if (hasSecrets) params.push('has_secrets=true')
-    if (dateFrom) params.push(`date_from=${encodeURIComponent(dateFrom)}`)
-    if (dateTo) params.push(`date_to=${encodeURIComponent(dateTo)}`)
+    const reportSearch = buildLlmReportSearch({
+      query,
+      sources: activeSources,
+      types: activeTypes,
+      secretTypes: activeSecretTypes,
+      indicators: activeIndicators,
+      triageStatuses: activeTriageStatuses,
+      staleOnly,
+      hasSecrets,
+      dateFrom,
+      dateTo,
+    })
 
     try {
-      const res = await fetch(`/api/llm/report${params.length > 0 ? '?' + params.join('&') : ''}`, { method: 'POST' })
+      const res = await fetch(`/api/llm/report${reportSearch}`, { method: 'POST' })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`)
       if (data.status === 'done') {
@@ -855,18 +865,20 @@ function MainApp({ username, role, onLogout }: MainAppProps) {
             })
           } else {
             clearInterval(poll)
+            if (reportPollRef.current === poll) reportPollRef.current = null
             setLlmReportRunning(false)
             setLlmReportUsage(pd.usage ?? null)
             if (pd.final_report) {
               setLlmReportResult(pd.final_report)
             } else if (pd.error) {
               setLlmReportError(pd.error)
-            } else {
+            } else if (!pd.cancelled) {
               setLlmReportError('Report generation failed')
             }
           }
         } catch {
           clearInterval(poll)
+          if (reportPollRef.current === poll) reportPollRef.current = null
           setLlmReportRunning(false)
           setLlmReportError('Failed to poll report status')
         }
@@ -970,10 +982,13 @@ function MainApp({ username, role, onLogout }: MainAppProps) {
   }
 
   const handleCancelTriage = async () => {
-    await cancelTriageRun()
+    try {
+      await cancelTriageRun()
+    } catch {
+      // The polling loop reconciles with the backend status.
+    }
     setConfirmTriageCancel(false)
     setTriageStarting(false)
-    setTriageRunning(false)
     setShowTriageModal(false)
   }
 
@@ -1699,15 +1714,12 @@ function MainApp({ username, role, onLogout }: MainAppProps) {
             </div>
             <div className="flex items-center gap-3 justify-center">
               <button onClick={() => {
-                // Tell the backend to cancel
+                // Keep the poll running until the backend worker exits so a
+                // new report cannot be started while the old run still owns
+                // the report slot.
                 fetch('/api/llm/report-cancel', { method: 'POST' }).catch(() => {})
                 setConfirmLlmCancel(false)
-                if (reportPollRef.current) {
-                  clearInterval(reportPollRef.current)
-                  reportPollRef.current = null
-                }
                 setShowLlmReport(false)
-                setLlmReportRunning(false)
               }}
                 className="text-body px-5 py-2 rounded-control transition-all cursor-pointer"
                 style={{ border: '1px solid var(--color-accent)', color: 'var(--color-accent)', backgroundColor: 'transparent' }}>

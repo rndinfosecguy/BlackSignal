@@ -6,6 +6,45 @@ Dates are based on commit timestamps (UTC+1).
 
 ---
 
+## [2.0.1] - 2026-12-31
+
+### Fixed
+- LLM report and triage cancellation now keeps the run slot reserved until the
+  worker exits (`phase="cancelling"`), and per-run ownership tokens prevent
+  stale workers from overwriting a newer run. Cancelling during final report
+  aggregation no longer archives the report, and unexpected worker exceptions
+  always clear the running state.
+- Purge and API-triggered reindexes now reserve the index lock atomically before
+  starting their worker, transfer lock ownership safely, and always release the
+  lock and progress state on failure. Invalid reindex modes return `400`.
+- Batch LLM reports now honor and record exact `indicator_type`/`indicator_value`
+  filters, matching the paste list and export scope.
+- Indicator filters now require paired, non-empty values. Malformed bulk-triage
+  filters are rejected instead of returning `500` or coercing `"false"` to true.
+- Resetting a single paste's triage state now clears its previous note.
+- Report archive download falls back to older batch reports when the newest
+  archive is unreadable. Invalid export formats return `400`.
+- Oversized secret-detail compaction now uses a stable `id` cursor so rows that
+  cannot be rewritten no longer block later rows.
+- Raw directory stats now include files under symlinked top-level source
+  directories.
+- Frontend copy actions guard unavailable clipboard APIs, and LLM report polling
+  is cleared on unmount. Report/triage cancellation UI waits for worker completion
+  before allowing a new run.
+
+### Security
+- Logout now increments `session_version`, invalidating existing session tokens
+  for that account.
+- Backend middleware sets `Cache-Control: no-store` on all `/api` responses.
+- In-memory authentication rate-limit stores are bounded, and current-password
+  change attempts are throttled separately from login.
+- Unknown usernames still perform a dummy password derivation to reduce timing
+  differences.
+- CLI account creation and password resets now write sanitized admin audit
+  events.
+
+---
+
 ## [2.0.0] - 2026-12-29
 
 ### Added
